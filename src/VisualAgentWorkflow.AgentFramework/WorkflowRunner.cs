@@ -1374,6 +1374,16 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 : activeFrame ?? graphEntryFrame;
         }
 
+        /// <summary>
+        /// Body passes one iteration draws from the run's pass pool. Decision 0070 slice (b) enablement review,
+        /// increment 1 (option 1): the plan's charge, which is 1 for every production plan and 1 plus the Sequence
+        /// outputs for the internal body-local barrier plan. Only a barrier plan, never built in production, charges more.
+        /// </summary>
+        private int ChargedPasses(string loopNodeId) =>
+            plan is not null && plan.RegionsByLoopNodeId.ContainsKey(loopNodeId)
+                ? plan.ChargedPassesPerIteration(loopNodeId)
+                : 1;
+
         public StructuredActivationFrame CreateBodyPass(string loopNodeId, int iteration, int maximumIterations,
             string item, ImmutableSortedDictionary<string, string> parameters,
             StructuredActivationFrame? parentFrame, string itemDataType = WorkflowDataTypes.String)
@@ -1391,7 +1401,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                     $"Loop '{loopNodeId}' will not admit pass {iteration} because the run requested an abandonable stop.");
             // One atomic draw: the activation and the body pass are taken together or not at all.
             if (!runBudget.Reservation.TryReserve(reservationAccount,
-                    new WorkflowReservationRequest(Activations: 1, BodyPasses: 1), out var outcome))
+                    new WorkflowReservationRequest(Activations: 1, BodyPasses: ChargedPasses(loopNodeId)), out var outcome))
                 throw outcome == WorkflowReservationOutcome.ActivationsExhausted
                     ? new StructuredActivationBudgetExceededException()
                     : new LoopBodyPassBudgetExceededException();
@@ -1413,7 +1423,8 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         public void RegisterRestoredPass(StructuredActivationFrame frame)
         {
             if (!runBudget.Reservation.TryReserve(reservationAccount,
-                    new WorkflowReservationRequest(Activations: 1, BodyPasses: 1, ActivationsExemptFromAccountCap: true)))
+                    new WorkflowReservationRequest(Activations: 1, BodyPasses: ChargedPasses(frame.LoopNodeId),
+                        ActivationsExemptFromAccountCap: true)))
                 throw new LoopBodyPassBudgetExceededException();
             runBudget.EvidenceBudget.RegisterLoopScope(string.IsNullOrEmpty(loopEvidenceScopePrefix)
                 ? frame.ScopeId : $"{loopEvidenceScopePrefix}/{frame.ScopeId}");
@@ -1515,6 +1526,15 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
             throw new GraphDataEvaluationException(nodeId, $"JSON input does not match its declared object shape: {problem}",
                 new InvalidOperationException(problem));
         return input;
+    }
+
+    /// <summary>Boundary check and canonical spelling of a shaped json Output (Decision 0082 boundary extension): a value that does not fit fails the run here.</summary>
+    private static string CanonicalizeShapedOutput(string nodeId, JsonObjectShape shape, string value)
+    {
+        if (!JsonObjectShapes.TryCanonicalize(shape, value, out var canonical, out var problem))
+            throw new GraphDataEvaluationException(nodeId, $"JSON output does not match its declared object shape: {problem}",
+                new InvalidOperationException(problem));
+        return canonical;
     }
 
     private sealed class GraphDataEvaluationException(string nodeId, string message, Exception innerException)
@@ -2285,8 +2305,8 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         {
             var configuration = node.ObjectGet ?? throw new InvalidOperationException("The object get node is not configured.");
             var edge = definition.Connections.Single(connection => connection.Value.Target.NodeId == nodeId && connection.Value.Target.PortId == "in");
-            var shape = definition.Nodes[edge.Value.Source.NodeId]?.InputShape
-                ?? throw new GraphDataEvaluationException(nodeId, "Object get requires a shaped JSON Input source.",
+            var shape = JsonObjectShapes.SourceShape(definition, edge.Value.Source)
+                ?? throw new GraphDataEvaluationException(nodeId, "Object get requires a shaped JSON source.",
                     new InvalidOperationException("The source declares no object shape."));
             var json = ResolveJsonInput(nodeId, "in", evaluated, cache, active);
             if (!JsonObjectShapes.TryReadField(shape, json, configuration.FieldId, out var value, out var error))
@@ -2573,7 +2593,8 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         Func<string, GraphMessage, IReadOnlyCollection<string>>? dispatchTargetResolver = null,
         TimeProvider? timeProvider = null,
         WorkflowRunBudget? inheritedRunBudget = null,
-        string? admissionScopeFallback = null)
+        string? admissionScopeFallback = null,
+        StructuredActivationFrameOwner? passScopeFrameOwner = null)
         // BuildWorkflow creates a fresh executor set for each run; these instances may process branch messages concurrently within that run.
         : Executor<GraphMessage, GraphMessage>(id, declareCrossRunShareable: true)
     {
@@ -2776,6 +2797,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
             // Frame cancellation (Decision 0070 slice 2): link the frame's token only when the activation has a frame,
             // so unframed work and every run without a frame cancel see the framework token unchanged.
             CancellationTokenSource? frameLink = null;
+            var passScopeCancellation = false;
             var runToken = cancellationToken;
             try
             {
@@ -2786,6 +2808,17 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 {
                     frameLink = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken,
                         activationFrameOwner.GetFrameToken(handlingFrame.ScopeId));
+                    cancellationToken = frameLink.Token;
+                }
+                else if (passScopeFrameOwner is not null && admissionScopeFallback is not null &&
+                    received.ActivationFrame is null)
+                {
+                    // Decision 0070 slice (b) enablement review, increment 2 (internal pass-scope seam only): a Sequence
+                    // route carries no activation frame, so its executors observe the pass scope's frame token. The
+                    // parent scope's cancellation reaches it too (CancelFrame cancels descendants).
+                    passScopeCancellation = true;
+                    frameLink = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken,
+                        passScopeFrameOwner.GetFrameToken(admissionScopeFallback));
                     cancellationToken = frameLink.Token;
                 }
                 async ValueTask Dispatch(GraphMessage outgoing, string target, CancellationToken token)
@@ -2813,6 +2846,15 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 if (dispatchAdmissionOwner is not null && ResolveContinuationTargets(completed) is { Count: > 0 } targets)
                     completed = completed with { DispatchTicketId = dispatchAdmissionOwner.Admit(targets, completed.ActivationFrame?.ScopeId ?? admissionScopeFallback) };
                 return completed;
+            }
+            catch (OperationCanceledException) when (passScopeCancellation && !runToken.IsCancellationRequested &&
+                frameLink!.Token.IsCancellationRequested)
+            {
+                // A pass-scoped Sequence route cannot end quietly: its output never reaches the collector, so the pass
+                // would not settle. Fail the seam run explicitly instead of continuing (HandleCoreAsync already recorded
+                // NodeCancelled and the output's Cancelled terminal).
+                throw new InvalidOperationException(
+                    $"Sequence route work in pass scope '{admissionScopeFallback}' was cancelled with its frame; the pass cannot settle.");
             }
             catch (OperationCanceledException) when (frameLink is not null && !runToken.IsCancellationRequested &&
                 frameLink.Token.IsCancellationRequested)
@@ -3295,6 +3337,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 {
                     NodeTypes.Input when node.InputDataType == "json" => NormalizeJson(Id, RequireShape(Id, node, message)),
                     NodeTypes.BooleanBranch => string.Empty,
+                    NodeTypes.Output when node.OutputShape is { } outputShape && node.OutputDataType == WorkflowDataTypes.Json => CanonicalizeShapedOutput(Id, outputShape, message),
                     NodeTypes.Input or NodeTypes.Output or NodeTypes.Condition or NodeTypes.Merge or NodeTypes.Approval or NodeTypes.Loop or NodeTypes.ForEach or NodeTypes.Break or NodeTypes.LoopBody or NodeTypes.VariableGet or NodeTypes.VariableSet or NodeTypes.Wait => message,
                     NodeTypes.Terminate => string.Empty,
                     NodeTypes.JsonSelectString => SelectJsonText(message, node.JsonPropertySelection!.Pointer),

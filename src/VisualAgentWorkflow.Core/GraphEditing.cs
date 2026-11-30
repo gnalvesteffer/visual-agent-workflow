@@ -1168,7 +1168,7 @@ public static class GraphEditing
             existing with { InputDataType = node.InputDataType, InputShape = node.InputShape } == node)
             return WorkflowDraftEditing.ValidateEdit(definition with { Nodes = definition.Nodes.SetItem(id, node) });
         if (existing.Type == node.Type && existing.Type == NodeTypes.Output &&
-            existing with { OutputDataType = node.OutputDataType } == node)
+            existing with { OutputDataType = node.OutputDataType, OutputShape = node.OutputShape } == node)
             return WorkflowDraftEditing.ValidateEdit(definition with { Nodes = definition.Nodes.SetItem(id, node) });
         if (existing.Type == node.Type && existing.Type is NodeTypes.Wait or NodeTypes.ObjectGet or NodeTypes.Condition or NodeTypes.Approval or NodeTypes.Loop or NodeTypes.ForEach or NodeTypes.StringConstant or NodeTypes.BooleanConstant or NodeTypes.IntegerConstant or NodeTypes.NumberConstant or NodeTypes.ArrayLiteral)
             return WorkflowDraftEditing.ValidateEdit(definition with { Nodes = definition.Nodes.SetItem(id, node) });
@@ -1278,6 +1278,28 @@ public static class GraphEditing
         });
     }
 
+    /// <summary>
+    /// Declares the shape of a json Output as a copy of the shape its data wire guarantees (a shaped Input, or a call whose child
+    /// Output is shaped), so the Output is compatible by construction. Field IDs are preserved; nothing is typed by hand.
+    /// </summary>
+    public static WorkflowDefinition SetOutputShapeFromSource(WorkflowDefinition definition, string outputId)
+    {
+        if (!definition.Nodes.TryGetValue(outputId, out var output) || output.Type != NodeTypes.Output || output.OutputDataType != WorkflowDataTypes.Json)
+            throw new ArgumentException("A JSON object shape belongs to a json Output node in a schema 2.0 workflow.", nameof(outputId));
+        var edge = definition.Connections.Values.FirstOrDefault(connection => connection.Target.NodeId == outputId && connection.Target.PortId == "in");
+        var shape = edge is null ? null : JsonObjectShapes.SourceShape(definition, edge.Source)
+            ?? throw new ArgumentException("Connect the Output to a shaped JSON Input or to a call whose child Output declares a shape first.", nameof(outputId));
+        return ReplaceNode(definition, outputId, output with { OutputShape = shape });
+    }
+
+    /// <summary>Removes the declared shape of a json Output; the Output then accepts any valid JSON again.</summary>
+    public static WorkflowDefinition RemoveOutputShape(WorkflowDefinition definition, string outputId)
+    {
+        if (!definition.Nodes.TryGetValue(outputId, out var output) || output.Type != NodeTypes.Output)
+            throw new ArgumentException("Choose an Output node.", nameof(outputId));
+        return ReplaceNode(definition, outputId, output with { OutputShape = null });
+    }
+
     /// <summary>Sets an Input or Output boundary type (null or "string" means text). A shape never outlives a json Input type.</summary>
     public static WorkflowDefinition SetBoundaryType(WorkflowDefinition definition, string id, string? type)
     {
@@ -1285,7 +1307,7 @@ public static class GraphEditing
         var stored = type == WorkflowDataTypes.String ? null : type;
         return ReplaceNode(definition, id, node.Type == NodeTypes.Input
             ? node with { InputDataType = stored, InputShape = stored == WorkflowDataTypes.Json ? node.InputShape : null }
-            : node with { OutputDataType = stored });
+            : node with { OutputDataType = stored, OutputShape = stored == WorkflowDataTypes.Json ? node.OutputShape : null });
     }
 
     /// <summary>
@@ -1349,15 +1371,12 @@ public static class GraphEditing
         return WithShape(definition, inputId, input, fields.SetItem(index, fields[index] with { Required = required }));
     }
 
-    /// <summary>The fields an object get node can read: those of the shaped Input connected directly to its <c>in</c> pin.</summary>
+    /// <summary>The fields an object get node can read: those of the shaped Input, or of the shaped child Output behind a workflow call, connected directly to its <c>in</c> pin.</summary>
     public static ImmutableArray<JsonObjectFieldShape> ObjectGetFieldChoices(WorkflowDefinition definition, string nodeId)
     {
         ArgumentNullException.ThrowIfNull(definition);
         var source = definition.Connections.Values.FirstOrDefault(edge => edge.Target.NodeId == nodeId && edge.Target.PortId == "in");
-        return source is not null && definition.Nodes.TryGetValue(source.Source.NodeId, out var node) &&
-               node is { Type: NodeTypes.Input, InputShape: { Fields.IsDefault: false } shape }
-            ? shape.Fields
-            : [];
+        return source is not null && JsonObjectShapes.SourceShape(definition, source.Source) is { } shape ? shape.Fields : [];
     }
 
     /// <summary>Selects the field an object get node reads; the output type is derived from the connected shape, never typed.</summary>
@@ -1466,9 +1485,18 @@ public static class GraphEditing
 
     private static WorkflowDefinition Checked(WorkflowDefinition definition)
     {
+        definition = DropStaleOutputShapes(definition);
         WorkflowValidator.ThrowIfInvalid(definition);
         return definition;
     }
+
+    /// <summary>A shape never outlives its json boundary type: edits that retype an Output (many reset it from the wire) clear a leftover shape.</summary>
+    internal static WorkflowDefinition DropStaleOutputShapes(WorkflowDefinition definition) =>
+        definition.Nodes is { } nodes && nodes.Values.Any(node => node is { Type: NodeTypes.Output, OutputShape: not null } && node.OutputDataType != WorkflowDataTypes.Json)
+            ? definition with { Nodes = nodes.ToImmutableSortedDictionary(entry => entry.Key,
+                entry => entry.Value is { Type: NodeTypes.Output, OutputShape: not null } output && output.OutputDataType != WorkflowDataTypes.Json ? output with { OutputShape = null } : entry.Value,
+                StringComparer.Ordinal) }
+            : definition;
     private static string NewId(string prefix) => prefix + "-" + Guid.NewGuid().ToString("N");
     private static ConnectionDefinition Link(string source, string port, string target) => new(new(source, port), new(target, "in"), "data");
     private static KeyValuePair<string, ConnectionDefinition> Outgoing(WorkflowDefinition definition, string id, string port) =>

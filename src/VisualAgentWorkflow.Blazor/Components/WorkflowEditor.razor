@@ -201,13 +201,37 @@
                         </select></label>
                         @if (WorkflowDataTypes.IsPrimitiveArrayType(node.OutputDataType))
                         { <p class="vaw-help">Returns a JSON array value with exact @ArrayElementTypeLabel(node.OutputDataType) element typing; limited to 64 items and 16 KiB.</p> }
+                        @if (node.OutputDataType == WorkflowDataTypes.Json)
+                        {
+                            var outputShapeFields = node.OutputShape is { Fields.IsDefault: false } declaredOutputShape ? declaredOutputShape.Fields : [];
+                            var connectedShape = Definition.Connections.Values.FirstOrDefault(edge => edge.Target.NodeId == id && edge.Target.PortId == "in") is { } outputEdge
+                                ? JsonObjectShapes.SourceShape(Definition, outputEdge.Source) : null;
+                            <fieldset class="vaw-object-shape" disabled="@Disabled">
+                                <legend>Output shape (@outputShapeFields.Length of @JsonObjectShapeLimits.MaximumFields fields)</legend>
+                                @if (outputShapeFields.IsEmpty)
+                                { <p class="vaw-help">No shape: any valid JSON is returned. Copy the connected shape to return a closed object whose field IDs a calling workflow can read with Get object field.</p> }
+                                else
+                                {
+                                    <ul class="vaw-help" aria-label="Output shape fields">
+                                        @foreach (var outputField in outputShapeFields)
+                                        { <li @key="outputField.Id"><code>@outputField.Id</code> @outputField.Name · @outputField.Type@(outputField.Required ? "" : " · optional")</li> }
+                                    </ul>
+                                    <p class="vaw-help">The value is checked against this shape and returned with its keys in field ID order. Fields are edited on the connected shaped Input.</p>
+                                }
+                                <button type="button" disabled="@(Disabled || connectedShape is null)" @onclick="() => Edit(() => GraphEditing.SetOutputShapeFromSource(Definition, id))">@(outputShapeFields.IsEmpty ? "Use the connected shape" : "Replace with the connected shape")</button>
+                                @if (connectedShape is null)
+                                { <p class="vaw-help">Wire this Output from a shaped JSON Input, or from a workflow call whose child Output declares a shape, to copy it.</p> }
+                                @if (!outputShapeFields.IsEmpty)
+                                { <button type="button" disabled="@Disabled" @onclick="() => Edit(() => GraphEditing.RemoveOutputShape(Definition, id))">Remove output shape</button> }
+                            </fieldset>
+                        }
                     }
                     else if (node.Type == NodeTypes.ObjectGet)
                     {
                         var choices = GraphEditing.ObjectGetFieldChoices(Definition, id);
                         var selectedField = node.ObjectGet is { } getConfiguration ? choices.FirstOrDefault(choice => choice.Id == getConfiguration.FieldId) : null;
                         @if (choices.IsEmpty)
-                        { <p class="vaw-help">Wire the <strong>in</strong> pin directly from a JSON Input that declares an object shape, then pick the field to read.</p> }
+                        { <p class="vaw-help">Wire the <strong>in</strong> pin directly from a JSON Input that declares an object shape, or from a workflow call whose child Output declares one, then pick the field to read.</p> }
                         else if (!ReadOnly)
                         {
                             <label>Field

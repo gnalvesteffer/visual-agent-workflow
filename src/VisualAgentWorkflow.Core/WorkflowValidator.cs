@@ -481,6 +481,20 @@ public static class WorkflowValidator
                 else if (JsonObjectShapes.Validate(node.InputShape) is { } shapeProblem)
                     Error("object.shape", $"nodes.{id}.inputShape", shapeProblem);
             }
+            if (node.OutputShape is not null)
+            {
+                if (node.Type != NodeTypes.Output || node.OutputDataType != WorkflowDataTypes.Json || definition.SchemaVersion != WorkflowSchemaVersions.UnifiedWorkflowGraph)
+                    Error("object.shape.unexpected", $"nodes.{id}.outputShape", "Only a schema 2.0 Output node of type json may declare a JSON object shape.");
+                else if (JsonObjectShapes.Validate(node.OutputShape) is { } outputShapeProblem)
+                    Error("object.shape", $"nodes.{id}.outputShape", outputShapeProblem);
+                else if (IncomingShape(definition, id, "in") is { } outputSource &&
+                         JsonObjectShapes.CheckCompatible(outputSource, node.OutputShape) is { } outputMismatch)
+                    Error("object.shape.incompatible", $"nodes.{id}.outputShape", $"The connected source shape is not compatible with this Output's shape. {outputMismatch}");
+            }
+            if (node.Type == NodeTypes.WorkflowCall && definition.SchemaVersion == WorkflowSchemaVersions.UnifiedWorkflowGraph &&
+                JsonObjectShapes.CallInputShape(node) is { } childInputShape && IncomingShape(definition, id, "in") is { } callSource &&
+                JsonObjectShapes.CheckCompatible(callSource, childInputShape) is { } callMismatch)
+                Error("object.shape.incompatible", $"nodes.{id}.workflowCall", $"The connected source shape is not compatible with the pinned child's input shape. {callMismatch}");
             if (node.Type == NodeTypes.ObjectGet)
             {
                 if (definition.SchemaVersion != WorkflowSchemaVersions.UnifiedWorkflowGraph)
@@ -492,12 +506,12 @@ public static class WorkflowValidator
                     var source = definition.Connections.Values.FirstOrDefault(edge => edge?.Target?.NodeId == id && edge.Target.PortId == "in");
                     if (source is not null)
                     {
-                        definition.Nodes.TryGetValue(source.Source.NodeId, out var sourceNode);
-                        var field = sourceNode is { Type: NodeTypes.Input } ? JsonObjectShapes.Find(sourceNode.InputShape, objectGet.FieldId) : null;
-                        if (sourceNode?.Type != NodeTypes.Input || sourceNode.InputShape is null)
-                            Error("object.get.source", $"nodes.{id}", "Object get reads a shaped JSON Input directly; connect it to an Input that declares a JSON object shape.");
+                        var sourceShape = JsonObjectShapes.SourceShape(definition, source.Source);
+                        var field = JsonObjectShapes.Find(sourceShape, objectGet.FieldId);
+                        if (sourceShape is null)
+                            Error("object.get.source", $"nodes.{id}", "Object get reads a shaped JSON object directly; connect it to an Input that declares a JSON object shape, or to a workflow call whose child Output declares one.");
                         else if (field is null)
-                            Error("object.get.source", $"nodes.{id}.objectGet.fieldId", $"The connected Input shape declares no field '{objectGet.FieldId}'.");
+                            Error("object.get.source", $"nodes.{id}.objectGet.fieldId", $"The connected shape declares no field '{objectGet.FieldId}'.");
                         else if (field.Type != objectGet.DataType)
                             Error("object.get.source", $"nodes.{id}.objectGet.dataType", $"Field '{field.Id}' is {field.Type} in the connected shape, not {objectGet.DataType}.");
                     }
@@ -3173,6 +3187,11 @@ public static class WorkflowValidator
     private static bool ValidBinding(ToolBindingRequest tool) =>
         !string.IsNullOrWhiteSpace(tool.BindingId) && tool.BindingId.Length <= 128 &&
         ValidHash(tool.ContractHash) && (tool.DescriptionHash is null || ValidHash(tool.DescriptionHash));
+
+    private static JsonObjectShape? IncomingShape(WorkflowDefinition definition, string nodeId, string portId) =>
+        definition.Connections.Values.FirstOrDefault(edge => edge?.Kind == "data" && edge.Target?.NodeId == nodeId && edge.Target.PortId == portId) is { } incoming
+            ? JsonObjectShapes.SourceShape(definition, incoming.Source)
+            : null;
 
     private static bool HasSupportedWorkflowCallContract(WorkflowDefinition definition)
     {

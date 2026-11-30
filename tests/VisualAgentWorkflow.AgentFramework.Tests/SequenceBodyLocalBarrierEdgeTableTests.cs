@@ -13,7 +13,7 @@ public sealed class SequenceBodyLocalBarrierEdgeTableTests
     private static ConnectionDefinition Execution(string from, string fromPin, string to, string toPin) =>
         new(new(from, fromPin), new(to, toPin), "execution");
 
-    private static WorkflowDefinition BarrierWorkflow()
+    internal static WorkflowDefinition BarrierWorkflow()
     {
         var nodes = ImmutableSortedDictionary.CreateBuilder<string, NodeDefinition>(StringComparer.Ordinal);
         nodes["input"] = new(NodeTypes.Input, "1.0.0");

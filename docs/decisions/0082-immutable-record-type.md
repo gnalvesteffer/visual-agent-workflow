@@ -329,107 +329,50 @@ three-role review before any code.
 
 ## Shaped json first slice (2026-11-25)
 
-Status: **implemented** (Core, runner, tests, docs). This is the smallest slice of the P5 alternative. Records remain
-deferred and unimplemented. The three-role review that P5 asks for before accepting either alternative was not run for this
-slice; the slice was scoped by the delegating brief to the narrowest carrier and treated as a reversible, additive change.
+Status: **implemented** (Core, runner, Studio inspector, tests, docs). Records (`record<id@rev>`, `core.record.make`, `core.record.get`) remain deferred pending P1-P4 and are untouched. The three-role adversarial review **ran on 2026-11-30** (proponent, opponent and adjudicator as distinct roles). Outcome: the Output carrier, the lenient-unshaped-source rule and canonical-form Output emission are accepted; the opponent's two real defects are fixed (B1, B2 below).
 
-### Old-reader measurement (P3, measured first)
+### Carrier chosen: Output (not workflow parameters or interface fields)
 
-`UnknownNodeAnnotationTests` characterizes the current Core reader, in the style of `UnknownEventKindTests`. The measurement was
-taken before any shape code existed, using the real future names (`inputShape` on a node and `core.object.get`), then the names
-were swapped for ones that stay unknown:
-
-- `WorkflowJson` reads definitions with `UnmappedMemberHandling = Disallow`. An unknown optional property on a node, or on a
-  nested annotation object, throws `JsonException` in both `Deserialize` and `DeserializeDraft`. **Nothing is silently dropped,
-  so the forward-compatibility hazard that P5 feared does not exist for definitions.** This is the only place a
-  `WorkflowDefinition` is deserialized (the other `Disallow` readers cover layouts, graph functions, interfaces, templates, the
-  clipboard, dependency closures and draft promotion).
-- An unknown node type fails validation (`Deserialize` and `DeserializeDraft` throw; `NodeTypes.IsSupported` is false).
-
-**Compatibility decision: no schema or capability gate.** An older 2.0 reader rejects a definition that uses the annotation or
-the node, with a parse or validation error, rather than running it without the constraint. Gating would add a version for no
-extra safety. The cost is that the failure message is the generic unmapped-member or unsupported-node error, not one that names
-the feature; a named diagnostic is not built. A later test (`ShapedJsonPersistenceTests`) sends a shaped definition through
-draft read/write, strict read/write, package export and import, the file run journal and the SQLite run store: both
-`inputShape` and `objectGet` survive and the content hash is identical on every path. Not measured: a current reader
-against an unknown annotation inside the stores and package import (they share the `WorkflowJson` readers, which reject it in
-the unit tests); the design catalog (`SqliteWorkflowCatalog`) publication path; and playback of a run whose stored
-definition an old reader cannot parse (historical runs are unaffected, since no existing definition uses the feature).
-
-### What shipped
+The Output node already carries `outputDataType`, is the single typed value a pinned child hands to its caller, and `WorkflowPorts` already derives a call's `out` pin from it. Workflow parameters are text scalars, and interface operations declare fields with their own `WorkflowInterfaceDataField` contract and signature hashing; both need a separate admission story and stay out. Function ports have no shape carrier either (see "Studio" below).
 
 | Piece | Where | Behavior |
 |---|---|---|
-| `JsonObjectShape` / `JsonObjectFieldShape` | `WorkflowJsonObjectShape.cs` | `fields: [{ id, name, type, required }]`, all four JSON properties required on read; flat; types `string`, `integer`, `number`, `boolean` only. |
-| `NodeDefinition.InputShape` | `WorkflowDefinition.cs` | Optional, omitted when null, so every existing definition hash is unchanged. Valid only on a schema 2.0 `core.input` with `inputDataType: "json"`. |
-| `core.object.get` | contracts, port catalog, validator, runner | Pure, data-evaluation node. Input `in` (json), output `out` typed by `objectGet.dataType`. Dynamic pin identity kind `ObjectFieldType`. Schema 2.0 only. |
-| Boundary validation | `JsonObjectShapes.ValidateValue`, runner `RequireShape` | Rejects non-object, duplicate key, undeclared key, missing required key, wrong type (null, `3.5` for integer, string for boolean), non-finite number, over 16,384 characters, depth over 32. Runs when the shaped Input executes and when its pure value is first resolved. |
-| Validator | `WorkflowValidator.cs` | Shape well-formedness (1 to 32 fields, unique valid IDs, supported types, name 1 to 128 characters); an `objectGet` must name a field of the directly connected shaped Input with the same type. Incomplete connections are draftable and never publishable. |
+| `NodeDefinition.OutputShape` | `WorkflowDefinition.cs` | Optional `outputShape`, omitted when null so every existing definition hash is unchanged. Valid only on a schema 2.0 `core.output` with `outputDataType: "json"`; otherwise non-draftable `object.shape.unexpected`. Same `JsonObjectShape` type and well-formedness rules as `inputShape` (1-32 flat scalar fields, stable IDs). |
+| Fail closed | `WorkflowJson` readers | Unmapped members are rejected, a missing `required` or an unknown field type (for example `record<x@1>`) is rejected on read; no schema or capability gate, for the same measured reason as the first slice. |
+| Compatibility | `JsonObjectShapes.CheckCompatible` | Closed objects, so shapes must declare exactly the same field IDs with the same scalar types. Display names and declaration order are ignored. A source field that may be omitted cannot feed a target field that is required; the reverse is allowed. Error code `object.shape.incompatible` (draftable, never publishable). |
+| Where it is checked | `WorkflowValidator` | (1) A shaped Output against the shape of its directly wired source; (2) a pinned `core.workflow-call`'s `in` wire against the child entry Input's `inputShape`. |
+| Shape sources | `JsonObjectShapes.SourceShape` | The `out` pin of a shaped Input, or of a workflow call whose single child Output (schema 2.0) declares a shape. No other node, including JSON projection, merge and variables, guarantees a shape. |
+| `core.object.get` over a call | validator, runner, `GraphEditing.ObjectGetFieldChoices` | The reader may now be wired to a shaped Input **or** to a call whose pinned child Output is shaped, so a parent reads typed fields by field ID across the call boundary. |
+| Runtime at the Output | `WorkflowRunner` | A shaped Output validates its value and emits it in canonical form; a value that does not fit fails the run at the Output with the field-specific error. |
+| Canonical form | `JsonObjectShapes.TryCanonicalize` | Keys ordered by ordinal field ID, scalars written by `WorkflowCanonicalValueEncoding` (round-trip `R` numbers, `-0` is `0`, uppercase `\uXXXX` escapes, no Unicode normalization, no whitespace). The 16,384-character cap applies to the canonical text, so a value that fits as input can still be rejected after escaping. |
+| Pin integrity | existing | The child is embedded and pinned by `contentHash`; `outputShape` is part of the hashed definition, so editing a pinned child's shape breaks the pin instead of silently changing the parent. |
+| Editing | `GraphEditing` | `SetOutputShapeFromSource` copies the wired source shape (so the Output is compatible by construction) and `RemoveOutputShape` clears it. `SetBoundaryType` and a post-edit pass drop an Output shape when the Output stops being json. |
 
-Design choices and why:
+### Conservative choices that need review
 
-- **Carrier: the schema 2.0 `json` Input node.** It is the one place where a caller-supplied value enters a graph, it already
-  has a json-typed boundary and a `typeVersion`, and the property is omitted when absent. The other carriers named by P5
-  (Output, workflow parameters, variables, function ports, workflow-call fields) each need their own admission and
-  compatibility story and are left out.
-- **Fields are addressed by `id`, which is also the JSON key.** `name` is display-only: renaming it changes the definition hash
-  but not any node, edge or accepted value (`Renaming_a_field_display_name_does_not_change_wiring_or_validity`).
-- **`core.object.get` stores the field type, and the validator proves it equals the shape.** Pin types therefore derive from the
-  node alone, like `ArrayElementType`, with no graph-context lookup in the port catalog. The cost is that changing a field's
-  type in a shape fails validation of every reader node until each is updated.
-- **The source must be the shaped Input directly.** Shape-to-shape compatibility through other nodes is the weakness the table
-  below lists; this slice does not try to solve it.
-- **Optional fields exist but are weak.** `required: false` permits omission at the boundary; reading an omitted field fails
-  the node with `Field 'x' is absent from the object.` There is no default or presence test yet.
-- **Fail closed for a shape the reader does not understand.** A missing or extra shape-field property, an unknown field type
-  such as `record<x@1>`, `object` or `array<string>`, or an unknown node property is rejected on read; there is no downgrade
-  to plain `json`.
-- A missing `required` property on a shape field is a read error (`[JsonRequired]`), not an implicit `false`.
+1. **Unshaped source into a shaped Output or a shaped child Input is allowed**, with the run-time check as the only guard. Rejecting it statically would invalidate definitions that were valid under the first slice (an unshaped parent calling a shaped child). Alternative: require a compatible shaped source everywhere a shape is declared.
+2. **A shape does not propagate through other nodes.** Only direct wires from a shaped Input or a shaped call output carry a shape. A `core.json.project` or merge result is "json" and must pass the run-time check at a shaped Output. Alternative: a shape-preserving node set (variable get/set, branch merge).
+3. **Output canonicalization changes the emitted text** (sorted keys, normalized numbers) for shaped Outputs only. Shaped Inputs still pass the caller's text through unchanged, so the first slice's behavior is untouched. Alternative: leave Output text as given.
+4. **Compatibility ignores display names** but the names are in the hash, so a rename is a content change and a new revision, while wiring is unaffected.
+5. **No migration.** A published parent keeps its pinned child revision, so changing a shaped Output's field type or removing a field affects nobody until a parent re-pins; the re-pinned parent gets `object.get.source` or `object.shape.incompatible` errors until its readers are updated. P4 is unchanged.
+6. **Evidence and redaction (P2)** are unchanged: shaped values are ordinary typed data evidence with no class.
 
-### Decision table update (against P5)
+### Review outcome and lock-in
 
-| Criterion | Shaped `json` as built | Change from P5 |
-|---|---|---|
-| New type-ID family, catalog change, ~21 `IsArrayType` sites | none touched | as predicted |
-| Declaration resolution (P1) | inline on the Input; nothing to resolve | as predicted |
-| Rename-safe typed field access | yes, by `id` | as predicted |
-| Closed object, unknown fields rejected | yes, at the shaped Input only | as predicted |
-| Exact-identity compatibility | none; `object.get` binds to the Input directly | weaker than predicted: no shape equality check exists |
-| Typed `make` node | none; build with JSON projection, whose output is not checked against any shape | as predicted |
-| Migration / revision | none; changing a field type breaks readers at validation | as predicted |
-| Old reader without feature | **rejected on read, not ignored** | **better than P5 predicted; no gate needed** |
-| Canonical bytes | no new encoding; the value is plain JSON text, key order is the caller's | P5 suggested field-ID-sorted keys; not done, so equal objects can hash differently |
-| Evidence and redaction (P2) | values are recorded as ordinary typed data evidence; no class | unchanged; do not feed protected data through a shaped Input |
-| Implementation size | one Core file, one validator block, one runner case, no new schema version | low |
+- **B1 (fixed):** `SourceShape` used `SingleOrDefault` over a pinned child's Outputs and threw for a hand-edited child with two or more. It now yields no shape unless exactly one Output exists, so the validator reports its normal diagnostics (`object.get.source` plus the call-contract hash mismatch) and the runner fails the node cleanly. Regression tests: `ShapedJsonBoundaryTests.A_pinned_child_with_two_outputs_...` and `ShapedJsonBoundaryRuntimeTests.Object_get_over_a_call_whose_child_has_two_outputs_...`.
+- **B2 (fixed):** `SourceShape` also required nothing of the Output's `outputDataType`, though only a json Output is canonicalized at run time. A child Output is a shape source only when it is json. Regression test: `A_pinned_child_whose_string_output_carries_an_output_shape_is_not_a_shape_source`.
+- **B3 (accepted, documented):** readers that predate this slice use `UnmappedMemberHandling.Disallow`, so any definition, package or journal that embeds a shaped child (`outputShape`) is rejected by them with a generic JSON error. This is fail-closed and intentional; a named older-reader diagnostic is deferred.
+- **Not inherited by records:** the closed same-field-ID compatibility rule and the canonical ordinal-key text are contracts of shapes only. True records (P1-P4) may choose different compatibility (for example width or revision-based subtyping) and a different canonical encoding without breaking these.
+
+### Studio
+
+- The json Output inspector shows an **Output shape** section: the declared fields (read-only), **Use the connected shape** / **Replace with the connected shape** and **Remove output shape**. Fields are edited on the shaped Input, never on the Output, which keeps one place where field IDs are minted. The Get object field inspector accepts a call source. Covered by `ShapedJsonEditorRenderingTests` (server-side HTML render). **Not verified in a browser** (no Studio session was driven; focus, narrow layout and screen-reader behavior of the new controls are untested).
+- **Function-port Studio editors were not changed.** A `core.object.get` label there would be inert: function graphs have no shape carrier on their input or output ports (`GraphFunctions` port rules), so the node cannot validate inside a function. Adding that needs function-port shapes first, which is outside this slice.
+
+### Tests
+
+`ShapedJsonBoundaryTests` (Core: validation, compatibility, call boundary, serialization and hash, canonical bytes, editing), `ShapedJsonBoundaryRuntimeTests` (AgentFramework: canonical output, rejection, 16 KiB cap, typed read across a call, child-input rejection), `ShapedJsonPersistenceTests` (package, file journal and SQLite with identical hashes for a parent over a shaped child), `ShapedJsonEditorRenderingTests` (inspector).
 
 ### What remains
 
-1. Review: the fresh proponent, opponent and adjudicator review that P5 requires has not been run.
-2. Studio: done for workflow editing (see the Studio authoring slice below). The Function editors still have no `core.object.get` label or shape editor.
-3. Other carriers: Output, workflow parameters, variables, function ports, workflow-call interface fields, MCP projection.
-4. Checking a JSON projection's output against a shape, and shape-to-shape compatibility (this is what would make an object
-   passable between nodes and workflows).
-5. Canonical key order and hashing of values; nesting; arrays and `json` fields; defaults and presence tests for optional fields.
-6. A named "unsupported feature" diagnostic for older readers, if the generic rejection proves too opaque.
-7. Revisit records only if exact-identity types across workflow boundaries, a typed `make` node, or migration prove necessary.
-
-### Review follow-up (2026-11-25)
-
-- **Editing.** Changing a shaped Input away from json (editor type picker, or removing a JSON selector that collapses the Input
-  to text) now clears `InputShape` (`GraphEditing.SetBoundaryType`, shared by the editor). Before, the leftover shape raised the
-  non-draftable `object.shape.unexpected` and the edit threw. Covered by `ShapedJsonEditingTests`. The Blazor picker itself was
-  not driven in a browser.
-- **Untrusted text.** Caller key names in boundary errors are cut to 64 characters plus an ellipsis, and an unpaired surrogate
-  escape in a key or string value is reported as a boundary error instead of an unhandled `InvalidOperationException`.
-- **Loop frames (pinned limitation).** Inside a For Each body, a shaped Input's pure value is resolved from the frame's current
-  input, which is the loop item, so the item text is validated against the shape and the pass fails. Read a shaped Input only
-  outside loop bodies. Pinned by `A_shaped_input_read_inside_a_for_each_body_validates_the_loop_item_not_the_run_input`.
-
-### Studio authoring slice (2026-11-25)
-
-Status: **implemented**; the adversarial three-role review was not run for it (additive, reversible UI over existing Core contracts).
-
-- Core: pure `GraphEditing` helpers add, remove, move, rename, retype and toggle fields of a json Input's shape, and `SetObjectGetField` selects the field. Field IDs are generated (`field-` plus eight hex digits) and never typed; the display name is trimmed and may not be blank; the 32-field limit and the shape rules are enforced through `ValidateEdit`. Removing the last field removes the shape. Removing or retyping a field that an `objectGet` reads is rejected, not cascaded, so no reader silently changes type. Tests: `ShapedJsonAuthoringTests` (Core) and `ShapedJsonEditorRenderingTests` (Hosting).
-- Studio: shape editor in the json Input inspector, a **Get object field** palette entry, canvas label, icon and summary, and a field picker on the node.
-- Found while driving it in a browser, fixed here: focus fell to the page after Move or Remove (now restored); a rejected inspector edit left the select or input showing the rejected value while the definition kept the old one (the inspector controls are now recreated and focus restored); "Insert For each region" vanished without explanation on a wire that cannot take it (now disabled with the reason); at phone width the editor's inspector resizer took a grid row and squeezed the inspector to about 60 pixels (now hidden, as in the viewer).
-- Not verified in a browser: wait labels in the run viewer (no run was started); narrow layout with the node library open; Studio with a screen reader.
+Shapes on workflow parameters, variables, function ports and interface operation fields; nesting, arrays and `json` fields; shape-preserving nodes; a typed make node; migration; named older-reader diagnostic; the adversarial review. Records stay deferred.

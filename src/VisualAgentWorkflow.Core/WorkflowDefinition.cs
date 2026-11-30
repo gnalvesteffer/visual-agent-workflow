@@ -66,6 +66,9 @@ public sealed record NodeDefinition(string Type, string TypeVersion,
     /// <summary>Optional closed-object shape of a schema 2.0 <c>json</c> Input (Decision 0082, P5). Omitted when absent so existing hashes are unchanged.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public JsonObjectShape? InputShape { get; init; }
+    /// <summary>Optional closed-object shape of a schema 2.0 <c>json</c> Output (Decision 0082, boundary extension). Omitted when absent so existing hashes are unchanged.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonObjectShape? OutputShape { get; init; }
     /// <summary>Field selection of a <see cref="NodeTypes.ObjectGet"/> node.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ObjectGetConfiguration? ObjectGet { get; init; }

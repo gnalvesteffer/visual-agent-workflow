@@ -6549,3 +6549,36 @@ Scope: the eighth unblocker from "Slice (b) reopening review outcome". Slice (b)
 - Terminal runs reconcile as `Terminal` before the gate is consulted, and playback readers are not gated: `SequenceEvidence.TryReconstructPlayback` still refuses a differing scope by its own pin, and `ParallelJoinEvidence` skips scoped events (see the older-reader characterization above). Studio's run snapshot projections are not gated.
 - Nested child runs whose own iterators hold a Sequence pass scope are not matched; only the root definition's iterators are.
 - No older binary was executed. Unblockers 5, 6 and the fresh three-role review remain open.
+
+## Slice (b) enablement review (2026-11-30)
+
+Scope: a three-role adversarial review (proponent, opponent, adjudicator) of enabling slice (b), a Sequence inside a For Each body. Outcome: **NOT YET.** Slice (b) stays closed: `foreach.sequence.unsupported` and `loop.sequence.unsupported` still reject the shape and the runner still refuses an iterator on the Sequence route before `run.started`.
+
+**Verified findings.**
+- The unblocker pieces are unit-level only and have no production callers: `SequenceDispatchEdgeTable.CreateBodyLocal`, `StructuredActivationGraphPlan.TryCreateForBodyLocalSequenceBarrier` and `WorkflowValidator.ValidateBodyLocalSequenceBarrierCandidate` are called only from tests.
+- `AllowForEachSequencePassEvidence` gates recovery and evidence assessment only. It is not read by the validator or the runner.
+- `HandleWithAdmissionAsync` linked the frame cancellation token only when `received.ActivationFrame` was set. A Sequence route's messages carry no frame, so a frame cancel or Break did not reach its executors (fixed on the internal seam by increment 2 below).
+
+**Adjudicated order (every step behind the internal test seam; nothing production-enabled).**
+
+| # | Increment | Gate before the next | Status |
+|---|---|---|---|
+| 1 | Output-activation accounting, option 1: an iteration is charged one pass plus one per Sequence output. Record the user-visible capacity change. | Test proves the plan's charge is what the reservation draws, atomically. | Done on the seam (below). |
+| 2 | Frame-cancellation semantics for Sequence routes: link the pass-scope token for Sequence-route executors; an abandoned or unsettled pass fails the item and the loop, with no silent continue. | Cancel, parent cancel, abandon and failure tests on the seam. | Done on the seam (below). |
+| 3 | Internal-seam runner path that calls `CreateBodyLocal` and `TryCreateForBodyLocalSequenceBarrier` and produces 3 scoped invocations over 3 items. | Three scoped Sequence invocations, one per item. | Open. |
+| 4 | Descendant lineage for scoped outputs. | Lineage tests. | Open. |
+| 5 | Forged-scope rejection checked against the run's plan. | Forged scope refused. | Open. |
+| 6 | Error, pool-exhaustion and race tests, and the production Validate allowlist. | Tests plus allowlist review. | Open. |
+| 7 | Studio explicit "pass-scoped, not rendered" state and exact scope matching in `EventsForNode`. | UI verified in the rendered interface. | Open. |
+| 8 | Only then wire the host option to validator and runner, define checkpoint and resume behavior, and prove end to end: complete, fail on item 2, cancel, abandon, File and SQLite reopen. | Fresh three-role review. | Open. |
+
+**Increment 1 (done on the internal seam).** Option 1 is chosen: `StructuredActivationFrameOwner.CreateBodyPass` and `RegisterRestoredPass` now draw `plan.ChargedPassesPerIteration(loop)` body passes in the same atomic reservation as the activation. That is 1 for every production plan, so production behavior is unchanged, and `1 + outputs` only for a plan from `TryCreateForBodyLocalSequenceBarrier`, which no production path builds. User-visible capacity change once the shape is enabled: the run's 1,024-pass pool admits `1024 / (1 + outputs)` items for a barrier For Each, so a two-output Sequence allows 341 items per run on the pool (the 64-item array cap and the per-owner activation cap bind first for one For Each, but a run with several iterators or child runs shares the pool). This supersedes the earlier "Sequence output activations: not decided" text for option 1; options 2 and 3 are not taken. Tests: `SequenceBarrierPassChargeTests` (written first; three of four failed with the one-pass charge: 2 vs 6 passes used, 1 vs 3 restored, 64 vs 33 admitted).
+
+**Increment 2 (done on the internal seam).** Sequence-route executors built with a pass scope (`sequencePassScopeId`, tests only) now receive the frame owner and link `GetFrameToken(passScope)` into their token, so `CancelFrame` on the pass or any ancestor scope (a Break drain) cancels a running Sequence-route executor. The quiet "frame-cancelled" return used by ordinary pass siblings is not used for a Sequence route, because its output would never reach the collector and the pass would not settle; the executor instead throws, and the seam run ends Failed (never Completed). An abandoned pass (token-ignoring executor past the grace) ends `OutcomeUnknown` and `EnsureFrameSettled` still throws for it, as the existing abandon test pins. A run without a pass scope (production) ignores frame cancellation, unchanged. Tests: `SequenceRoutePassCancellationTests`; the two cancel cases hung and timed out before the change (executors never observed the token); the sibling-scope, no-pass-scope, failure and abandon cases already passed and are characterization.
+
+**Needs review (conservative choices made).**
+- A frame-only cancel of a Sequence route fails the whole seam run. A finer rule (cancel only that item and let a Break continue the loop) is a product decision for increment 8, when the owning For Each decides what a failed pass means.
+- The charge applies only where a plan is supplied; a null-plan owner charges 1.
+- Checkpoint and resume of a charged pass is only exercised through `RegisterRestoredPass` arithmetic; no resume of a barrier run exists.
+
+**Limits.** Nothing here makes a For Each run a Sequence. The charge is unit-proven on the frame owner, not through a For Each run. The cancel path is proven on a single pass-scoped Sequence run, not through three items.

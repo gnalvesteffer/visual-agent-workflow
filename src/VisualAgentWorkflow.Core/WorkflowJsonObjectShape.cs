@@ -65,6 +65,104 @@ public static class JsonObjectShapes
         return null;
     }
 
+    /// <summary>
+    /// Shape-to-shape compatibility for a value that flows from <paramref name="source"/> into <paramref name="target"/>.
+    /// Objects are closed, so the two shapes must declare exactly the same stable field IDs with the same scalar types; display
+    /// names and declaration order are ignored. A field the source may omit cannot feed a field the target requires.
+    /// Returns a clear error or null when compatible.
+    /// </summary>
+    public static string? CheckCompatible(JsonObjectShape source, JsonObjectShape target)
+    {
+        foreach (var field in source.Fields)
+        {
+            var counterpart = Find(target, field.Id);
+            if (counterpart is null) return $"Field '{field.Id}' is declared by the source shape but not by the target shape, so the closed target would reject it.";
+            if (counterpart.Type != field.Type) return $"Field '{field.Id}' is {field.Type} in the source shape but {counterpart.Type} in the target shape.";
+            if (!field.Required && counterpart.Required) return $"Field '{field.Id}' is optional in the source shape but required by the target shape.";
+        }
+        foreach (var field in target.Fields)
+            if (Find(source, field.Id) is null) return $"Field '{field.Id}' is declared by the target shape but not by the source shape.";
+        return null;
+    }
+
+    /// <summary>
+    /// Validates a value against a shape and writes it in canonical form: keys ordered by ordinal field ID, scalars spelled by
+    /// <see cref="WorkflowCanonicalValueEncoding"/>, no insignificant whitespace. The 16 KiB cap applies to the canonical text.
+    /// </summary>
+    public static bool TryCanonicalize(JsonObjectShape shape, string json, out string canonical, out string? error)
+    {
+        canonical = string.Empty;
+        error = ValidateValue(shape, json);
+        if (error is not null) return false;
+        try
+        {
+            using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = JsonObjectShapeLimits.MaximumDepth });
+            using var stream = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(stream))
+            {
+                writer.WriteStartObject();
+                foreach (var property in document.RootElement.EnumerateObject().OrderBy(property => property.Name, StringComparer.Ordinal))
+                {
+                    writer.WritePropertyName(property.Name);
+                    switch (Find(shape, property.Name)!.Type)
+                    {
+                        case WorkflowDataTypes.String: WorkflowCanonicalValueEncoding.WriteString(writer, property.Value.GetString()); break;
+                        case WorkflowDataTypes.Integer: WorkflowCanonicalValueEncoding.WriteInteger(writer, property.Value.GetInt64()); break;
+                        case WorkflowDataTypes.Number: WorkflowCanonicalValueEncoding.WriteNumber(writer, property.Value.GetDouble()); break;
+                        default: WorkflowCanonicalValueEncoding.WriteBoolean(writer, property.Value.GetBoolean()); break;
+                    }
+                }
+                writer.WriteEndObject();
+            }
+            canonical = System.Text.Encoding.UTF8.GetString(stream.ToArray());
+        }
+        catch (InvalidOperationException)
+        {
+            error = "The value contains text that is not valid Unicode (an unpaired surrogate escape).";
+            return false;
+        }
+        if (canonical.Length > JsonObjectShapeLimits.MaximumPayloadCharacters)
+        {
+            error = $"JSON object exceeds {JsonObjectShapeLimits.MaximumPayloadCharacters} characters in canonical form.";
+            canonical = string.Empty;
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// The well-formed object shape a data source guarantees on its <c>out</c> pin: a shaped Input's <c>inputShape</c>, or the
+    /// <c>outputShape</c> of the single Output of a pinned schema 2.0 child behind a workflow call. Other nodes, including pure
+    /// JSON transforms, guarantee no shape. Null when the source declares none.
+    /// </summary>
+    public static JsonObjectShape? SourceShape(WorkflowDefinition definition, PortReference source)
+    {
+        if (source.PortId != "out" || definition.Nodes is null || !definition.Nodes.TryGetValue(source.NodeId, out var node) || node is null) return null;
+        var shape = node.Type switch
+        {
+            NodeTypes.Input => node.InputShape,
+            NodeTypes.WorkflowCall when node.WorkflowCall?.Definition is { SchemaVersion: WorkflowSchemaVersions.UnifiedWorkflowGraph, Nodes: { } childNodes } =>
+                SingleJsonOutputShape(childNodes.Values),
+            _ => null
+        };
+        return shape is not null && Validate(shape) is null ? shape : null;
+    }
+
+    /// <summary>The shape of the only Output, and only when it is json; hand-edited children with several Outputs or a non-json Output yield none.</summary>
+    private static JsonObjectShape? SingleJsonOutputShape(IEnumerable<NodeDefinition?> nodes)
+    {
+        var outputs = nodes.Where(child => child?.Type == NodeTypes.Output).Take(2).ToList();
+        return outputs is [{ OutputDataType: WorkflowDataTypes.Json } only] ? only!.OutputShape : null;
+    }
+
+    public static JsonObjectShape? SourceShape(WorkflowDefinition definition, string nodeId) => SourceShape(definition, new PortReference(nodeId, "out"));
+
+    /// <summary>The shape the pinned child of a workflow call requires on its entry Input; null when the child declares none.</summary>
+    public static JsonObjectShape? CallInputShape(NodeDefinition call) =>
+        call.WorkflowCall?.Definition is { SchemaVersion: WorkflowSchemaVersions.UnifiedWorkflowGraph, Nodes: { } childNodes } child &&
+        childNodes.TryGetValue(child.EntryNodeId, out var entry) && entry is { Type: NodeTypes.Input, InputShape: { } shape } && Validate(shape) is null
+            ? shape : null;
+
     public static JsonObjectFieldShape? Find(JsonObjectShape? shape, string? fieldId) =>
         shape is { Fields.IsDefault: false } ? shape.Fields.FirstOrDefault(field => field is not null && string.Equals(field.Id, fieldId, StringComparison.Ordinal)) : null;
 

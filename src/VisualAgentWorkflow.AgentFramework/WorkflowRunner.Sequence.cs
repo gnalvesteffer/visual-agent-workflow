@@ -537,7 +537,8 @@ public sealed partial class WorkflowRunner
                 inheritedRunBudget: runBudget,
                 // Decision 0070 slice (b) unblocker 4: output-path messages carry no activation frame on the Sequence
                 // route, so node executors admit their continuations in the pass scope (null outside a pass).
-                admissionScopeFallback: passScopeId), StringComparer.Ordinal);
+                admissionScopeFallback: passScopeId,
+                passScopeFrameOwner: passScopeId is null ? null : activationFrameOwner), StringComparer.Ordinal);
         var source = new SequenceProductionSource(plan.SequenceNodeId, plan, coordinator, FlushSequenceEvents, emit,
             gate, sequenceDispatchSession, dispatchAdmissionOwner, passScopeId);
         var collector = new SequenceProductionCollector(SequenceRuntimeExecutors.CollectorNodeId, plan, coordinator,

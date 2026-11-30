@@ -7,6 +7,7 @@ internal static class WorkflowDraftEditing
 
     public static WorkflowDefinition ValidateEdit(WorkflowDefinition edited)
     {
+        edited = GraphEditing.DropStaleOutputShapes(edited);
         WorkflowJson.SerializeDraft(edited);
         return edited;
     }

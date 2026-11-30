@@ -100,6 +100,49 @@ public sealed class ShapedJsonEditorRenderingTests
         Assert.Contains("optional", html);
     }
 
+    private static WorkflowDefinition ShapedPassThrough(bool outputShaped)
+    {
+        var shape = new JsonObjectShape([new("name", "Name", "string", true), new("age", "Age", "integer", false)]);
+        return new(WorkflowSchemaVersions.UnifiedWorkflowGraph, "pass", "input",
+            ImmutableSortedDictionary<string, NodeDefinition>.Empty
+                .Add("input", new(NodeTypes.Input, "1.0.0") { InputDataType = "json", InputShape = shape })
+                .Add("output", new(NodeTypes.Output, "1.0.0") { OutputDataType = "json", OutputShape = outputShaped ? shape : null }),
+            ImmutableSortedDictionary<string, ConnectionDefinition>.Empty.Add("a", new(new("input", "out"), new("output", "in"), "data")))
+        { ExecutionConnections = ImmutableSortedDictionary<string, ConnectionDefinition>.Empty.Add("x", new(new("input", "then"), new("output", "execute"), "execution")) };
+    }
+
+    [Fact]
+    public async Task A_json_output_inspector_offers_the_connected_shape_and_lists_a_declared_one()
+    {
+        var plain = await RenderSelected(ShapedPassThrough(outputShaped: false), "output");
+        Assert.Contains("Output shape (0 of 32 fields)", plain);
+        Assert.Contains("Use the connected shape", plain);
+        Assert.DoesNotContain("Remove output shape", plain);
+        var declared = await RenderSelected(ShapedPassThrough(outputShaped: true), "output");
+        Assert.Contains("Output shape (2 of 32 fields)", declared);
+        Assert.Contains("<code>name</code>", declared);
+        Assert.Contains("Replace with the connected shape", declared);
+        Assert.Contains("Remove output shape", declared);
+    }
+
+    [Fact]
+    public async Task A_json_output_without_a_shaped_source_cannot_copy_a_shape_and_says_how()
+    {
+        var definition = ShapedPassThrough(outputShaped: false);
+        definition = definition with { Nodes = definition.Nodes.SetItem("input", definition.Nodes["input"] with { InputShape = null }) };
+        var html = await RenderSelected(definition, "output");
+        Assert.Contains("Wire this Output from a shaped JSON Input", html);
+        Assert.Matches("<button[^>]*disabled[^>]*>Use the connected shape", html);
+    }
+
+    [Fact]
+    public async Task A_read_only_editor_shows_no_output_shape_controls()
+    {
+        var html = await RenderSelected(ShapedPassThrough(outputShaped: true), "output", readOnly: true);
+        Assert.DoesNotContain("Remove output shape", html);
+        Assert.DoesNotContain("Use the connected shape", html);
+    }
+
     [Fact]
     public async Task An_unconnected_object_get_explains_how_to_connect_instead_of_offering_fields()
     {

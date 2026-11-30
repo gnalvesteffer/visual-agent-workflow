@@ -60,4 +60,70 @@ public sealed class ShapedJsonPersistenceTests
             Directory.Delete(directory, true);
         }
     }
+
+    private static WorkflowDefinition ShapedChild()
+    {
+        var shape = new JsonObjectShape([new("quantity", "Units", "integer", true)]);
+        return new(WorkflowSchemaVersions.UnifiedWorkflowGraph, "shaped-child", "input",
+            ImmutableSortedDictionary<string, NodeDefinition>.Empty
+                .Add("input", new(NodeTypes.Input, "1.0.0") { InputDataType = "json", InputShape = shape })
+                .Add("output", new(NodeTypes.Output, "1.0.0") { OutputDataType = "json", OutputShape = shape }),
+            ImmutableSortedDictionary<string, ConnectionDefinition>.Empty.Add("v", new(new("input", "out"), new("output", "in"), "data")))
+        {
+            ExecutionConnections = ImmutableSortedDictionary<string, ConnectionDefinition>.Empty.Add("x", new(new("input", "then"), new("output", "execute"), "execution"))
+        };
+    }
+
+    [Fact]
+    public void Output_shape_and_a_call_over_a_shaped_child_survive_package_file_and_sqlite_with_the_same_hash()
+    {
+        var child = WorkflowRevision.Create(ShapedChild(), "child");
+        var parent = new WorkflowDefinition(WorkflowSchemaVersions.UnifiedWorkflowGraph, "shaped-parent", "input",
+            ImmutableSortedDictionary<string, NodeDefinition>.Empty
+                .Add("input", new(NodeTypes.Input, "1.0.0") { InputDataType = "json", InputShape = child.Definition.Nodes["input"].InputShape })
+                .Add("call", new(NodeTypes.WorkflowCall, "1.0.0") { WorkflowCall = new(child.Definition.WorkflowId, child.RevisionId, 1, child.ContentHash, child.Definition) })
+                .Add("get", new(NodeTypes.ObjectGet, "1.0.0") { ObjectGet = new("quantity", "integer") })
+                .Add("text", new(NodeTypes.IntegerToString, "1.0.0"))
+                .Add("output", new(NodeTypes.Output, "1.0.0")),
+            ImmutableSortedDictionary<string, ConnectionDefinition>.Empty
+                .Add("a", new(new("input", "out"), new("call", "in"), "data"))
+                .Add("b", new(new("call", "out"), new("get", "in"), "data"))
+                .Add("c", new(new("get", "out"), new("text", "in"), "data"))
+                .Add("d", new(new("text", "out"), new("output", "in"), "data")))
+        {
+            ExecutionConnections = ImmutableSortedDictionary<string, ConnectionDefinition>.Empty
+                .Add("x", new(new("input", "then"), new("call", "execute"), "execution"))
+                .Add("y", new(new("call", "out"), new("output", "execute"), "execution"))
+        };
+        WorkflowValidator.ThrowIfInvalid(parent);
+        void Assert2(WorkflowDefinition actual)
+        {
+            Assert.Equal(WorkflowJson.ComputeHash(parent), WorkflowJson.ComputeHash(actual));
+            Assert.Equal(child.Definition.Nodes["output"].OutputShape!.Fields.AsEnumerable(),
+                actual.Nodes["call"].WorkflowCall!.Definition.Nodes["output"].OutputShape!.Fields.AsEnumerable());
+            Assert.True(WorkflowJson.MatchesHash(actual.Nodes["call"].WorkflowCall!.Definition, actual.Nodes["call"].WorkflowCall!.ContentHash));
+            WorkflowValidator.ThrowIfInvalid(actual);
+        }
+        Assert2(WorkflowJson.Deserialize(WorkflowJson.Serialize(parent)));
+        Assert2(WorkflowPackageJson.Deserialize(WorkflowPackageJson.Serialize(parent, WorkflowLayout.Create(parent))).Definition);
+        var childPackage = WorkflowPackageJson.Deserialize(WorkflowPackageJson.Serialize(child.Definition, WorkflowLayout.Create(child.Definition))).Definition;
+        Assert.Equal(child.ContentHash, WorkflowJson.ComputeHash(childPackage));
+
+        var directory = Path.Combine(Path.GetTempPath(), "vaw-shaped-boundary-" + Guid.NewGuid());
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var revision = WorkflowRevision.Create(parent, "shaped");
+            var fileId = new FileRunJournal(Path.Combine(directory, "runs")).Create(revision, "{}").Header.RunId;
+            Assert2(new FileRunJournal(Path.Combine(directory, "runs")).Get(fileId)!.Header.Definition);
+            var sqlitePath = Path.Combine(directory, "runs.sqlite3");
+            var sqliteId = new SqliteWorkflowRunStore(sqlitePath).Create(revision, "{}").Header.RunId;
+            Assert2(new SqliteWorkflowRunStore(sqlitePath).Get(sqliteId)!.Header.Definition);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(directory, true);
+        }
+    }
 }
