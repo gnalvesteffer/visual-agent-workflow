@@ -40,6 +40,18 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
     /// <summary>Clock for event timestamps and deadlines (Decision 0081). Internal so the public constructor stays exact.</summary>
     internal TimeProvider? Clock { init => clock = value ?? TimeProvider.System; }
 
+    private string? waitScopePrefix;
+    private Guid? waitCallInvocationId;
+
+    /// <summary>
+    /// Evidence scope of the call that created this child runner, as the parent's recorder will prefix the child's own events
+    /// (Decision 0081, "Sub-workflow Wait"). Null for a root run. A Wait in the child records this scope so its events join the child's.
+    /// </summary>
+    internal string? WaitScopePrefix { init => waitScopePrefix = value; }
+
+    /// <summary>Invocation of the call node that created this child runner; recorded with a child Wait. Null for a root run.</summary>
+    internal Guid? WaitCallInvocationId { init => waitCallInvocationId = value; }
+
     /// <summary>
     /// Opt-in bound (null means unbounded, today's behavior) on how long a production Sequence waits for in-flight
     /// outputs after a failure or cancellation before recording them abandoned and ending the run outcome-unknown.
@@ -841,6 +853,8 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 runId, revision, parameters, tools, agents, dataEvaluator, variableStore, emit, gate, null,
                 rootRevision, workflowPath, collaborationOptions, collaborationRuntime, null, boundaryTracker,
                 timeProvider: clock,
+                waitScopePrefix: waitScopePrefix,
+                waitCallInvocationId: waitCallInvocationId,
                 afterNodeStarted: afterNodeStarted,
                 activationBreakNode: proofBreakNodeIds?.Contains(n.Key) == true,
                 proofBreakNodeIds: proofBreakNodeIds,
@@ -2594,7 +2608,9 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         TimeProvider? timeProvider = null,
         WorkflowRunBudget? inheritedRunBudget = null,
         string? admissionScopeFallback = null,
-        StructuredActivationFrameOwner? passScopeFrameOwner = null)
+        StructuredActivationFrameOwner? passScopeFrameOwner = null,
+        string? waitScopePrefix = null,
+        Guid? waitCallInvocationId = null)
         // BuildWorkflow creates a fresh executor set for each run; these instances may process branch messages concurrently within that run.
         : Executor<GraphMessage, GraphMessage>(id, declareCrossRunShareable: true)
     {
@@ -3234,7 +3250,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                         childOutcome = structuredProofWorkflowCall is null
                             ? await ExecuteWorkflowCall(childCall!, message, cancellationToken,
                                 CurrentParameters, activeActivationFrame.Value?.ScopeId ?? scopeId,
-                                callScopeCancellation)
+                                callScopeCancellation, invocation)
                             : await structuredProofWorkflowCall(childCall!, message, CurrentParameters,
                                 activeActivationFrame.Value?.ScopeId ?? scopeId, cancellationToken);
                         callSettlement?.TrySettleChild(childOutcome.OutcomeUnknown
@@ -3323,11 +3339,16 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 if (node.Type == NodeTypes.Wait)
                 {
                     if (gate is not IWorkflowWaitGate waits) throw new InvalidOperationException(WaitUnsupportedMessage);
+                    // Inside a Loop or For Each body only: the iteration and the same evidence scope the node's own events use. A child
+                    // runner prefixes that with the scope of its call (Decision 0081, "Sub-workflow Wait"), exactly as the parent's recorder
+                    // prefixes the child's own events, and names its call path so the host can find the owning definition.
+                    var frameScope = received.ActivationFrame is null ? null : activeActivationFrame.Value?.ScopeId ?? scopeId;
                     await waits.WaitAsync(new WorkflowWaitRequest(Id, invocation,
                         TimeSpan.FromMilliseconds(node.Wait?.DurationMilliseconds ?? throw new InvalidOperationException("A Wait node requires a configured duration.")),
-                        // Inside a Loop or For Each body only: the iteration and the same evidence scope the node's own events use.
                         LoopIteration: received.ActivationFrame is null ? null : received.LoopIteration,
-                        ScopeId: received.ActivationFrame is null ? null : activeActivationFrame.Value?.ScopeId ?? scopeId),
+                        ScopeId: JoinScope(waitScopePrefix, frameScope),
+                        WorkflowPath: workflowPath.IsEmpty ? null : workflowPath,
+                        CallInvocationId: workflowPath.IsEmpty ? null : waitCallInvocationId),
                         cancellationToken);
                 }
                 var resultAvailable = received.HasValue;
@@ -3924,10 +3945,14 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
             (activeRuntime!.IsPhased ? grant.Role == role : grant.Phase == role)
                 ? grant.Channels : null;
 
+        private static string? JoinScope(string? prefix, string? scope) =>
+            prefix is null ? scope : scope is null ? prefix : $"{prefix}/{scope}";
+
         private async Task<WorkflowExecutionResult> ExecuteWorkflowCall(WorkflowCallConfiguration call, string input,
             CancellationToken cancellationToken, IReadOnlyDictionary<string, string>? currentParameters,
             string? currentScopeId,
-            Func<string, CancellationTokenSource?>? callScopeCancellation = null)
+            Func<string, CancellationTokenSource?>? callScopeCancellation = null,
+            Guid? callInvocationId = null)
         {
             var child = WorkflowRevision.Rehydrate(call.RevisionId, call.Definition, "embedded-workflow-prefab", null,
                 DateTimeOffset.UnixEpoch, call.ContentHash);
@@ -3973,7 +3998,12 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                             child.ContentHash, nestedScope, childEvent.Data).Serialize(), nestedScope);
             }
 
-            var runner = new WorkflowRunner(tools, agents, collaborationOptions) { Clock = timeProvider };
+            var runner = new WorkflowRunner(tools, agents, collaborationOptions)
+            {
+                Clock = timeProvider,
+                WaitScopePrefix = JoinScope(waitScopePrefix, childScope),
+                WaitCallInvocationId = callInvocationId
+            };
             var childWorkflowPath = workflowPath.Add(new WorkflowApprovalScope(Id, child.RevisionId, child.ContentHash));
             var childBudgetScopePrefix = string.IsNullOrEmpty(activationFrameOwner?.LoopEvidenceScopePrefix)
                 ? childScope

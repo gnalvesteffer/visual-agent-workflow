@@ -329,7 +329,7 @@ made while implementing it, why, and what was deferred. It does not change the r
 
 - Absolute deadlines and any wall-clock wake condition (the review cut them).
 - Durable timers and resumption after restart, and any checkpoint admission for Wait.
-- Waits in loops, For Each, Fork/Join branches, Sequence outputs, and sub-workflows.
+- Waits in Fork/Join branches and Sequence outputs. (Loop and For Each bodies shipped on 2026-11-25; sub-workflows on 2026-11-30.)
 - A Studio setting for the host bounds. They are constructor options on `LocalWorkflowRuntime`; `AddLocalWorkflowRuntime`
   uses the defaults.
 - Fail-closed reader behavior for unrecognized kinds and a documented minimum reader version.
@@ -541,3 +541,67 @@ The simpler design the review recommends is to reject an approval inside a Seque
 **Test seam.** `WorkflowRunner.ExecuteIgnoringWaitPlacementProofAsync` also ignores `approval.placement`, as it already ignores `wait.placement` and `sequence.path.*`. It stays internal and test-only. The two approval-driven characterization tests in AgentFramework `SequenceOutputWaitFactsTests` are bypass-only: they assert the production rejection and then run through the seam. The `approval.target` hazard still throws through the seam.
 
 **Not verified.** Studio authoring feedback for this diagnostic, and browser behavior. Core unit tests cover the validator and walk; no runtime change was made.
+
+## Sub-workflow Wait (2026-11-30)
+
+Implements the "Sub-workflow" checklist of "What remains before each placement can be enabled": `core.wait` may sit on a legal path of a
+pinned child of a `core.workflow-call` or `core.workflow-interface-call`, at any depth up to `WorkflowCallLimits.MaximumDepth`. Fork/Join
+branch and Sequence output placement stay rejected, inside a child as well as in the caller. The single-slot semantics are unchanged:
+`ControlledRun.ConcurrentWaitLimit` is still 1, and no code path raises it. This section lists what each checklist item found in the code,
+the decisions made, and what still needs review. It does not change the 2026-11-25 ruling.
+
+### Checklist, verified against the code
+
+| # | Item | Finding | Change |
+| --- | --- | --- | --- |
+| 1 | Remove the child rejection in `WorkflowValidator.ValidateNested`. | `ValidateNested` also runs `ValidateDefinition` on every child, and that already applies the full placement walk to the child's own nodes (path prefixed `...workflowCall.definition.`). The extra loop was only the blanket rejection. | The blanket loop is deleted. A Wait in a child Sequence output or Fork branch is still `wait.placement` at its child path, and every other Wait rule (`wait.schema`, `wait.duration`) still applies in a child. Tests pin each. |
+| 1a | Not on the checklist: **the caller's regions.** | A child Wait is safe only if the call is on a sequential path. A call node in a parent Fork branch or Sequence output would let two waits (or one wait plus a sibling) run at once against a limit of 1, which throws mid-run. The child's own placement check cannot see this. | New validator rule: a call node whose pinned child contains a Wait at any depth, and that sits in a Sequence output or Fork/Join branch, is `wait.placement` at `nodes.<callId>`. It uses the same region walk and the same fail-closed no-edge-table branch as a Wait. A call in a Loop or For Each body is allowed, as for a Wait. |
+| 2 | Check `WorkflowWaitClosure` against every way a child can be pinned. | A child is pinned only by `WorkflowCall.Definition` or by `WorkflowInterfaceCall` through `WorkflowInterfaceResolver.ResolveOperation`; the validator, closure, runner and `WorkflowRunDependencyClosure` use the same two. The closure already walked both, bounded by depth, with cycle detection by workflow ID. | The two resolution sites in the closure were folded into one `TryResolveChild` so the closure, the region rule, and the host path check cannot disagree. `Check` now reports `wait.unverifiable` whenever the workflow has **any** wait found (top-level or in a verified child), not only a top-level one, because a skipped child may hide more waits. A workflow with no wait anywhere is admitted exactly as before. |
+| 3 | `ControlledRun.WaitAsync` validates against the child definition. | It looked the node up in `header.Definition` only, so a child Wait ID was rejected as "does not match", and, were it ever to match a root node ID, a request could borrow the root node's duration. | `WorkflowWaitRequest` gains `WorkflowPath` (the existing `WorkflowApprovalScope` list the runner already keeps for approvals). `WorkflowWaitClosure.TryResolveCallPath` walks it from the captured root, requires each step to be a call node pinned to exactly the named revision ID and content hash, re-hashes the embedded definition (`WorkflowJson.MatchesHash`), and enforces the depth limit. The host looks the node up in that owner definition and re-derives the duration there. A request with a call invocation but no path, or whose evidence scope does not name the path's call nodes in order, is refused. A child node ID without its path is refused. |
+| 4 | Pass the child scope and invocation through the call. | `ExecuteWorkflowCall` created the child runner with only a clock, and the host writes wait events directly to the journal (they do not pass through the parent's recorder that prefixes child events). | The child runner gets two internal init properties: the full evidence scope of its call (composed exactly as the parent's recorder prefixes the child's own events, so a wait's scope equals the scope of the same node's `node.started`), and the call node's invocation. The request carries the scope (`ScopeId`, adding the child loop frame when the Wait is in a child Loop body) and `CallInvocationId`; the payload gains a trailing `callInvocationId`, omitted at top level, so a top-level payload is byte-identical. |
+| 5 | `ContainsWait` recurses so the cap and `HoldsWaitCapacity` see child waits. | Already done in "Wait per-wait state" (sub-decision 8) as groundwork; both `LocalWorkflowRuntime` and `ControlledRun.HoldsWaitCapacity` call it, as does the runner's fail-closed gate check. | No code change. It was unreachable while the validator rejected child waits; it is now exercised end to end (cap of 1 refuses a second run whose only wait is in a child, and a top-level wait run and a child wait run share the cap). |
+| 6 | Reconciliation and viewer node lookup. | `WorkflowWorkEvidence` already resolves each event's `ScopeId` to the pinned child definition through `subworkflow.evidence` (commit 44f9a12c), so a child `wait.requested` is checked against the child's nodes, correlated by `waitId`, and needs no new enum value. The viewer's `WaitPlayback` only treats root Wait nodes, but child nodes are not drawn; the call node already showed the latest child event, which for a wait was the raw kind `wait.requested`. | Reconciliation: no code change, pinned by a restart test. Viewer: the call node shows "Child waiting <duration> ... recorded deadline ... (display only)" and "Child wait elapsed/cancelled/interrupted by host shutdown", from the event alone. The reconciliation item still carries no node ID for child work (its public shape has no scope), as for every child work item. |
+| 7 | Multiply the child's loop bounds into the parent budget. | Done in sub-decision 8: `Walk` multiplies the call node's own bound by the child Wait's bound. | No code change; pinned (parent Loop of 4 around a child Loop of 3 charges 12 executions, a For Each parent charges 64, and a budget one second short is rejected `wait.budget`). A runtime test runs the parent-loop case within a 2-minute budget and refuses the 3-iteration variant at admission. |
+
+### Decisions made
+
+| # | Decision | Why |
+| --- | --- | --- |
+| 1 | **A call that reaches a Wait follows the Wait region rule** (rejected in a Sequence output or Fork/Join branch, at any call depth). The alternative, allowing it and raising `ConcurrentWaitLimit`, was not taken. | The checklist did not cover this, and the concurrency work (per-branch slot accounting, pause acknowledgement, budget under concurrency) is still deferred. It is the most conservative option: nothing a user could already build changes, because a child Wait could not exist before. **Needs review** if Fork-branch waits are later enabled; the two rules should be lifted together. |
+| 2 | **Reuse `WorkflowApprovalScope` as the wait call path.** | The runner already maintains it per child, with the revision and hash an approval verifies. One identity format, one verification shape. |
+| 3 | **Attribution is by exact pin plus an ordered scope check**, not by trusting the runner's node ID. The scope check (`WorkflowWaitScope.NamesCalls`, tightened after review, see below) requires the path's call node IDs contiguous and in order, with only loop/For Each frame pairs (`name/number`) before, between and after them. | A forged request cannot name a child the run did not capture. The check accepts a parent loop scope (`loop/2/call`) and a child loop frame (`call/loop/1`) but refuses stray segments. Exact equality is not used because the frame names are composed by the runner from loop IDs inside the child, which the host does not re-derive. |
+| 4 | **Additive public surface only:** two optional properties on `WorkflowWaitRequest`, and the public `WorkflowWaitClosure.TryResolveCallPath` and `WorkflowWaitPlacement.WaitingCallsInsideRegions`. Existing constructors and positional arguments are unchanged. | Compatibility: no schema or wire change, no new event kind, no version gate. An older reader ignores the added payload property. |
+| 5 | **Sequence and For Each runner internals untouched.** The structured-proof child runner (`ExecuteProofWorkflowCall`) is not given a scope prefix. | By instruction. It should fail closed (not tested): a child Wait run through that path would carry a call path but a scope that does not name the call, and the host's scope check would refuse it. The validator already keeps a call that reaches a Wait out of every Sequence output. |
+
+### Limits and things not verified
+
+- Runtime execution of a **WorkflowInterfaceCall** child that waits is not exercised; only its validation, closure, region rule, and call-path resolution are (Core). The existing interface-call execution tests use schema 1.19 children, which cannot hold a Wait. Resolution uses the same `ResolveOperation` the runner uses, so a mismatch would fail closed at the host path check.
+- Reconciliation of an unsettled wait in a **child loop** body at restart is not tested (the settled case is). The scope walk uses prefixes, so it should resolve, but that is reasoning, not evidence.
+- A child's own Fork/Join and Sequence regions stay out of scope, as does any wait behind them.
+- Approvals inside a waiting child, pause with a breakpoint set on a child node ID that also exists at the root, and Studio authoring of a call to a waiting child in a real browser are not verified.
+- No Studio or editor message was changed except the palette hint; the caller-region rule reports `wait.placement` at the call node, which Studio shows as a validation issue on that node (not checked in a browser).
+
+### Verification
+
+Core `SubWorkflowWaitTests` and the updated `WaitNodeTests`; AgentFramework `SubWorkflowWaitExecutionTests` (production runner, child
+runner and `ControlledRun`: elapse, nested scope and `callInvocationId`, child loop scope and iteration, parent-loop bound, pause/resume,
+cancel (running and paused), clean shutdown, per-wait and budget bounds at admission and at the runtime backstop, the cap with a child wait,
+host path validation, restart and reconcile, checkpoint and stepping refusal, runner fail-closed); Hosting `WaitViewerTests` (child wait on the
+call node). No test sleeps for a wait: `ManualTimeProvider` drives the clock.
+
+### Review outcome (2026-11-30)
+
+The three-role review ran on 2026-11-30 (proponent, opponent, adjudicator). Outcome: the design is **accepted, subject to the fixes below**, all of which are now implemented with regression tests that failed before the fix.
+
+| # | Defect found | Fix | Test |
+| --- | --- | --- | --- |
+| 1 | The host scope check accepted any in-order subsequence of the call IDs, and `CallInvocationId` was never validated. | A request with a call path must carry a `CallInvocationId`, and one without a path must not. The scope must be the call node IDs contiguous in order with only frame pairs around them (`WorkflowWaitScope.NamesCalls`). Exact equality was not feasible: the child's loop frame names are runner-internal. | `SubWorkflowWaitTests` scope theories (Core); `SubWorkflowWaitExecutionTests` forged scopes and invocation rules. |
+| 2 | The viewer's `WaitPlayback(id)` matched events by node ID in every scope, so a root Wait and a child Wait with the same ID shared state. | Root nodes match only events whose scope names no call (`WorkflowWaitScope.IsRootScope`: absent, or frame pairs only). A child's events render on its call node as before. | `WaitViewerTests` colliding ids. |
+| 3 | `ControlledRun` cleared `skipBreakpointOnce` at the end of `WaitAsync` by node ID only. | Cleared only when node ID and boundary scope both match, as at the boundary check. | `A_child_wait_does_not_consume_the_breakpoint_skip_of_a_root_node_with_the_same_id`. |
+| 5 | `WorkflowWaitOptions.Check` used `checked` arithmetic and could throw `OverflowException` on a huge duration or nested multipliers. | The per-wait charge, the running total and the closure's multiplier saturate. Overflow reports `wait.bound` and/or `wait.budget` instead. | `A_huge_duration_under_nested_multipliers...`, `Two_huge_waits_saturate...`. |
+
+Known limits recorded, not fixed:
+
+- **Rollback (6).** An older validator rejects a revision that contains a child Wait with `wait.placement`, so a host rollback strands those revisions (they cannot be reopened as valid there). An older viewer shows a child wait event through its generic scoped-event handling on the call node (the raw event kind), not the child-wait text.
+- **Hashing under the lock (4).** `TryResolveCallPath` re-hashes each embedded child definition while `WaitAsync` holds the run's gate lock, once per wait. Acceptable at a waiting-run cap of 1 and shallow depth; cache the verified hash per run later.
+- **Unresolvable interface call (7).** `ValidateNested` skips an interface call it cannot resolve for the Wait rules. The unresolvable call itself is reported as `workflowInterfaceCall.configuration` at `nodes.<id>.workflowInterfaceCall` by `ValidateDefinition` (verified in the validator source), and `WorkflowWaitOptions.Check` independently reports `wait.unverifiable` for any call whose child cannot be inspected when the workflow has a wait. The wait placement rules therefore are not the control that catches it.

@@ -487,30 +487,14 @@ public sealed class WaitNodeTests
     }
 
     [Fact]
-    public void A_wait_inside_a_sub_workflow_is_rejected_in_the_calling_workflow()
+    public void A_wait_inside_a_sub_workflow_is_accepted_in_the_calling_workflow_on_a_legal_path()
     {
+        // Decision 0081, "Sub-workflow Wait (2026-11-30)": the child rejection is lifted. The region rules still apply inside the child.
         var child = WorkflowRevision.Create(TopLevel() with { WorkflowId = "child-wait" }, "test");
         Assert.Empty(WorkflowValidator.Validate(child.Definition));
-        var nodes = ImmutableSortedDictionary.CreateBuilder<string, NodeDefinition>(StringComparer.Ordinal);
-        nodes["input"] = new(NodeTypes.Input, "1.0.0");
-        nodes["call"] = new(NodeTypes.WorkflowCall, "1.0.0")
-        {
-            WorkflowCall = new(child.Definition.WorkflowId, child.RevisionId, 1, child.ContentHash, child.Definition)
-        };
-        nodes["output"] = new(NodeTypes.Output, "1.0.0");
-        var parent = new WorkflowDefinition(WorkflowSchemaVersions.UnifiedWorkflowGraph, "parent", "input", nodes.ToImmutable(),
-            ImmutableSortedDictionary<string, ConnectionDefinition>.Empty
-                .Add("in", new(new("input", "out"), new("call", "in"), "data"))
-                .Add("out", new(new("call", "out"), new("output", "in"), "data")))
-        {
-            ExecutionConnections = ImmutableSortedDictionary<string, ConnectionDefinition>.Empty
-                .Add("a", Execution("input", "then", "call", "execute"))
-                .Add("b", Execution("call", "out", "output", "execute"))
-        };
+        var parent = ParentCalling(child.Definition);
 
-        var issues = WorkflowValidator.Validate(parent);
-
-        Assert.Contains(issues, issue => issue.Code == "wait.placement" && issue.Path.Contains("workflowCall.definition.nodes.wait1", StringComparison.Ordinal));
+        Assert.Empty(WorkflowValidator.Validate(parent));
     }
 
     [Fact]
@@ -731,13 +715,13 @@ public sealed class WaitNodeTests
     }
 
     [Fact]
-    public void The_static_budget_closure_charges_a_child_wait_and_the_validator_still_rejects_it()
+    public void The_static_budget_closure_charges_a_child_wait_and_the_validator_accepts_its_placement()
     {
         var parent = ParentCalling(TopLevel(60_000, waits: 2) with { WorkflowId = "child-wait" });
         var options = new WorkflowWaitOptions(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), 2);
 
         Assert.Contains(options.Check(parent), issue => issue.Code == "wait.budget");
-        Assert.Contains(WorkflowValidator.Validate(parent), issue => issue.Code == "wait.placement");
+        Assert.DoesNotContain(WorkflowValidator.Validate(parent), issue => issue.Code == "wait.placement");
         var generous = new WorkflowWaitOptions(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(2), 2);
         Assert.Empty(generous.Check(parent));
         var tooLong = new WorkflowWaitOptions(TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(5), 2);

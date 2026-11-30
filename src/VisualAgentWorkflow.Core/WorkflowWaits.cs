@@ -71,9 +71,9 @@ public sealed record WorkflowWaitOptions
         var issues = ImmutableArray.CreateBuilder<ValidationIssue>();
         long total = 0;
         var closure = WorkflowWaitClosure.Analyze(definition);
-        // Defensive only: the validator rejects child Waits, so an uninspectable child is reported solely for a workflow that
-        // has a Wait of its own. A workflow without a top-level Wait is admitted exactly as before.
-        if (definition.Nodes?.Values.Any(node => node?.Type == NodeTypes.Wait) == true)
+        // An uninspectable child may hide further waits, so it is reported whenever the workflow has any wait, top-level or in a
+        // verified child. A workflow with no wait anywhere is admitted exactly as before.
+        if (closure.Waits.Count > 0 || definition.Nodes?.Values.Any(node => node?.Type == NodeTypes.Wait) == true)
             foreach (var child in closure.Unverified)
                 issues.Add(new("wait.unverifiable", child.Path, child.Reason));
         foreach (var wait in closure.Waits)
@@ -88,7 +88,7 @@ public sealed record WorkflowWaitOptions
                     "The number of times this wait can run cannot be proven from its enclosing loops, so it is rejected."));
                 continue;
             }
-            total = checked(total + Math.Max(milliseconds, 0) * executions);
+            total = SaturatingAdd(total, SaturatingMultiply(Math.Max(milliseconds, 0), Math.Max(executions, 0)));
         }
         if (total > CumulativeBudget.TotalMilliseconds)
             issues.Add(new("wait.budget", "nodes",
@@ -96,10 +96,15 @@ public sealed record WorkflowWaitOptions
         return issues.ToImmutable();
     }
 
+    private static long SaturatingMultiply(long left, long right) =>
+        left != 0 && right > long.MaxValue / left ? long.MaxValue : left * right;
+
+    private static long SaturatingAdd(long left, long right) => right > long.MaxValue - left ? long.MaxValue : left + right;
+
     /// <summary>
     /// True when the definition, or any pinned child definition it calls (workflow calls and interface implementations,
-    /// recursively), would hold a wait slot at the host's waiting-run cap. The validator still rejects a child Wait
-    /// (<c>wait.placement</c>), so today this only differs from a top-level scan for definitions that are not admitted.
+    /// recursively), would hold a wait slot at the host's waiting-run cap. A child Wait is legal since Decision 0081
+    /// (2026-11-30), so this must recurse: a top-level scan would let a workflow whose only Wait is in a child bypass the cap.
     /// </summary>
     public static bool ContainsWait(WorkflowDefinition definition) =>
         WorkflowWaitClosure.Analyze(definition) is { } closure && (closure.Waits.Count > 0 || closure.Unverified.Count > 0);
@@ -145,6 +150,48 @@ public static class WorkflowWaitClosure
 
     private static bool IsCall(NodeDefinition? node) => node is { } && (node.WorkflowCall is not null || node.WorkflowInterfaceCall is not null);
 
+    /// <summary>Resolves the pinned child of a call node. A failure carries the reason the child cannot be inspected.</summary>
+    private static bool TryResolveChild(NodeDefinition node, out string callSegment, out WorkflowDefinition? child, out string? childWorkflowId,
+        out Guid childRevisionId, out string? childContentHash, out string? failure)
+    {
+        callSegment = "workflowCall";
+        child = null;
+        childWorkflowId = null;
+        childRevisionId = Guid.Empty;
+        childContentHash = null;
+        failure = null;
+        if (node.WorkflowInterfaceCall is { } interfaceCall)
+        {
+            callSegment = "workflowInterfaceCall";
+            try
+            {
+                var resolved = WorkflowInterfaceResolver.ResolveOperation(interfaceCall.Implementation, interfaceCall.OperationId);
+                child = resolved.Workflow.Definition;
+                childWorkflowId = resolved.Workflow.WorkflowId;
+                childRevisionId = resolved.Workflow.RevisionId;
+                childContentHash = resolved.Workflow.ContentHash;
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                failure = "The interface call cannot be resolved, so its implementation may contain a wait.";
+                return false;
+            }
+        }
+        else if (node.WorkflowCall is { } call)
+        {
+            child = call.Definition;
+            childWorkflowId = call.WorkflowId;
+            childRevisionId = call.RevisionId;
+            childContentHash = call.ContentHash;
+        }
+        if (child?.Nodes is null || childWorkflowId is null)
+        {
+            failure = "The call has no pinned child workflow id or definition, so it may contain a wait.";
+            return false;
+        }
+        return true;
+    }
+
     private static void Walk(WorkflowDefinition definition, string path, int depth, long? multiplier,
         HashSet<string> ancestry, List<WorkflowWaitOccurrence> found, List<WorkflowWaitUnverifiedChild> unverified)
     {
@@ -161,51 +208,99 @@ public static class WorkflowWaitClosure
         foreach (var (id, node) in definition.Nodes.OrderBy(entry => entry.Key, StringComparer.Ordinal))
         {
             if (!IsCall(node)) continue;
-            WorkflowDefinition? child;
-            string? childWorkflowId;
             var callPath = $"{path}nodes.{id}.workflowCall";
-            if (node!.WorkflowInterfaceCall is { } interfaceCall)
+            if (!TryResolveChild(node!, out var segment, out var child, out var childWorkflowId, out _, out _, out var failure))
             {
-                callPath = $"{path}nodes.{id}.workflowInterfaceCall";
-                try
-                {
-                    var resolved = WorkflowInterfaceResolver.ResolveOperation(interfaceCall.Implementation, interfaceCall.OperationId);
-                    child = resolved.Workflow.Definition;
-                    childWorkflowId = resolved.Workflow.WorkflowId;
-                }
-                catch (Exception error) when (error is not OutOfMemoryException)
-                {
-                    unverified.Add(new(callPath, "The interface call cannot be resolved, so its implementation may contain a wait."));
-                    continue;
-                }
-            }
-            else
-            {
-                child = node.WorkflowCall!.Definition;
-                childWorkflowId = node.WorkflowCall.WorkflowId;
-            }
-            if (child?.Nodes is null || childWorkflowId is null)
-            {
-                unverified.Add(new(callPath, "The call has no pinned child workflow id or definition, so it may contain a wait."));
+                unverified.Add(new($"{path}nodes.{id}.{segment}", failure!));
                 continue;
             }
+            callPath = $"{path}nodes.{id}.{segment}";
             if (depth >= WorkflowCallLimits.MaximumDepth)
             {
                 unverified.Add(new(callPath, $"Nested workflow calls deeper than {WorkflowCallLimits.MaximumDepth - 1} levels are not inspected and may contain a wait."));
                 continue;
             }
-            if (!ancestry.Add(childWorkflowId))
+            if (!ancestry.Add(childWorkflowId!))
             {
                 unverified.Add(new(callPath, "The call repeats a workflow already on the call path, so it is not inspected and may contain a wait."));
                 continue;
             }
-            Walk(child, callPath + ".definition.", depth + 1, Multiply(multiplier, callBounds.GetValueOrDefault(id)), ancestry, found, unverified);
-            ancestry.Remove(childWorkflowId);
+            Walk(child!, callPath + ".definition.", depth + 1, Multiply(multiplier, callBounds.GetValueOrDefault(id)), ancestry, found, unverified);
+            ancestry.Remove(childWorkflowId!);
         }
     }
 
+    /// <summary>
+    /// True when the call node's pinned child, at any depth, contains a Wait node. A child that cannot be inspected is not
+    /// counted here: the validator already rejects a cycle, excess depth, and an unresolvable interface call as errors.
+    /// </summary>
+    internal static bool CallContainsWait(NodeDefinition callNode, string callerWorkflowId)
+    {
+        if (!IsCall(callNode) || !TryResolveChild(callNode, out _, out var child, out var childWorkflowId, out _, out _, out _) ||
+            string.Equals(childWorkflowId, callerWorkflowId, StringComparison.Ordinal)) return false;
+        var found = new List<WorkflowWaitOccurrence>();
+        Walk(child!, "", 2, 1, [callerWorkflowId, childWorkflowId!], found, []);
+        return found.Count > 0;
+    }
+
+    /// <summary>
+    /// Host-side resolution of the call path a Wait request names. Every step must be a call node of the definition reached so
+    /// far, pinned to exactly the named revision and content hash (and the embedded definition must match that hash), and the
+    /// path must stay within <see cref="WorkflowCallLimits.MaximumDepth"/>. The empty path is the root definition. A failure means
+    /// the request does not name a definition the run actually pinned.
+    /// </summary>
+    public static bool TryResolveCallPath(WorkflowDefinition root, ImmutableArray<WorkflowApprovalScope> path, out WorkflowDefinition owner)
+    {
+        ArgumentNullException.ThrowIfNull(root);
+        owner = root;
+        if (path.IsDefaultOrEmpty) return true;
+        if (path.Length >= WorkflowCallLimits.MaximumDepth) return false;
+        var current = root;
+        foreach (var scope in path)
+        {
+            if (scope is null || string.IsNullOrWhiteSpace(scope.CallNodeId) || scope.CallNodeId.Contains('/') ||
+                current.Nodes?.TryGetValue(scope.CallNodeId, out var callNode) != true || callNode is null || !IsCall(callNode) ||
+                !TryResolveChild(callNode, out _, out var child, out _, out var revisionId, out var contentHash, out _) ||
+                revisionId != scope.RevisionId || !string.Equals(contentHash, scope.ContentHash, StringComparison.Ordinal)) return false;
+            try
+            {
+                if (!WorkflowJson.MatchesHash(child!, scope.ContentHash)) return false;
+            }
+            catch (ArgumentException) { return false; }
+            current = child!;
+        }
+        owner = current;
+        return true;
+    }
+
     private static long? Multiply(long? left, long? right) =>
-        left is null || right is null ? null : Math.Min(checked(left.Value * right.Value), long.MaxValue / 2);
+        left is null || right is null ? null
+        : left.Value != 0 && right.Value > long.MaxValue / 2 / left.Value ? long.MaxValue / 2 : Math.Min(left.Value * right.Value, long.MaxValue / 2);
+}
+
+/// <summary>
+/// Evidence-scope grammar shared by the host and the viewer. A scope is slash-separated: a loop or For Each frame contributes a
+/// <c>name/number</c> pair, and a call node contributes its node ID. A child's scope is the caller's scope of the call, then the child's own.
+/// </summary>
+public static class WorkflowWaitScope
+{
+    /// <summary>True when the scope is absent or made only of frame pairs, so it names no call: the event belongs to the root definition.</summary>
+    public static bool IsRootScope(string? scopeId) => string.IsNullOrEmpty(scopeId) || Matches(scopeId.Split('/'), 0, [], 0);
+
+    /// <summary>
+    /// True when the scope is the call node IDs of <paramref name="callNodeIds"/>, contiguous in order, with only frame pairs
+    /// (<c>name/number</c>) before, between and after them. Frame pair names are unconstrained because the runner composes them from loop IDs.
+    /// </summary>
+    public static bool NamesCalls(string? scopeId, IReadOnlyList<string> callNodeIds) =>
+        scopeId is not null && Matches(scopeId.Split('/'), 0, callNodeIds, 0);
+
+    private static bool Matches(string[] segments, int index, IReadOnlyList<string> calls, int next)
+    {
+        if (index == segments.Length) return next == calls.Count;
+        if (next < calls.Count && segments[index] == calls[next] && Matches(segments, index + 1, calls, next + 1)) return true;
+        return index + 1 < segments.Length && segments[index + 1].Length > 0 && segments[index + 1].All(char.IsAsciiDigit) &&
+            Matches(segments, index + 2, calls, next);
+    }
 }
 
 /// <summary>Placement analysis for Wait nodes. Legal on top-level execution paths and in sequential Loop or For Each bodies.</summary>
@@ -234,6 +329,29 @@ public static class WorkflowWaitPlacement
                 : [];
         }
         return NodesReachableFromOpeners(definition, edges, IsRegionOpener, node => node?.Type == NodeTypes.Wait);
+    }
+
+    /// <summary>
+    /// Returns the call nodes (<see cref="NodeTypes.WorkflowCall"/> and <see cref="NodeTypes.WorkflowInterfaceCall"/>) whose pinned child,
+    /// at any depth, contains a Wait and that sit inside a Sequence output or Fork/Join branch. A call holds its Wait's slot for as long as
+    /// the call runs, so it follows the same region rule as a Wait (Decision 0081, 2026-11-30). A Loop or For Each body is not a region.
+    /// </summary>
+    public static ImmutableArray<string> WaitingCallsInsideRegions(WorkflowDefinition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        if (definition.Nodes is null || !definition.Nodes.Values.Any(node => node is { } && (node.WorkflowCall is not null || node.WorkflowInterfaceCall is not null)))
+            return [];
+        bool Waits(NodeDefinition? node) => node is { } && WorkflowWaitClosure.CallContainsWait(node, definition.WorkflowId);
+        if (definition.ExecutionConnections is not { } edges)
+        {
+            // Fail closed, as NodesInsideRegions does: without an edge table no call can be proven to be on a top-level path.
+            var hasRegionNode = definition.Nodes.Values.Any(node => node?.Type is NodeTypes.Sequence or
+                NodeTypes.ParallelFork or NodeTypes.ParallelBranch or NodeTypes.ParallelJoin);
+            return hasRegionNode
+                ? [.. definition.Nodes.Where(entry => Waits(entry.Value)).Select(entry => entry.Key).Order(StringComparer.Ordinal)]
+                : [];
+        }
+        return NodesReachableFromOpeners(definition, edges, IsRegionOpener, Waits);
     }
 
     /// <summary>
@@ -313,7 +431,7 @@ public static class WorkflowWaitPlacement
             deferredJoins.RemoveAll(join => inside.Contains(join.ForkId));
         }
 
-        return [.. definition.Nodes.Where(entry => isTarget(entry.Value) && inside.Contains(entry.Key))
+        return [.. definition.Nodes.Where(entry => inside.Contains(entry.Key) && isTarget(entry.Value))
             .Select(entry => entry.Key).Order(StringComparer.Ordinal)];
     }
 
@@ -379,7 +497,8 @@ public static class WorkflowWaitPlacement
 /// recorded as evidence; both stay null for a top-level wait, so its payload is unchanged.
 /// </summary>
 public sealed record WorkflowWaitRequest(string NodeId, Guid InvocationId, TimeSpan Duration,
-    int? LoopIteration = null, string? ScopeId = null);
+    int? LoopIteration = null, string? ScopeId = null,
+    ImmutableArray<WorkflowApprovalScope>? WorkflowPath = null, Guid? CallInvocationId = null);
 
 /// <summary>
 /// Optional trusted capability of an <see cref="IWorkflowExecutionGate"/>: hold the run for a bounded duration measured

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.Json;
 using VisualAgentWorkflow.Core;
 
@@ -301,9 +302,9 @@ internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header,
         {
             RequireOwnedExecution();
             cancellationToken.ThrowIfCancellationRequested();
-            // The host re-derives the duration from the captured definition; the runner's value is only a cross-check.
-            if (!header.Definition.Nodes.TryGetValue(request.NodeId, out var node) || node?.Type != NodeTypes.Wait ||
-                node.Wait is not { } configured || configured.DurationMilliseconds != milliseconds ||
+            // The host re-derives the duration from the captured definition; the runner's value is only a cross-check. A Wait in a
+            // pinned child is found by its call path, verified against the revisions and hashes the run captured, never by node ID alone.
+            if (!TryFindWait(request, out var configured) || configured.DurationMilliseconds != milliseconds ||
                 request.Duration != TimeSpan.FromMilliseconds(configured.DurationMilliseconds))
                 throw new InvalidOperationException("The wait request does not match the captured workflow.");
             if (pendingWaits.Count >= ConcurrentWaitLimit) throw new InvalidOperationException("A wait is already pending.");
@@ -316,7 +317,8 @@ internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header,
             timer = Task.Delay(request.Duration, clock, timerCancellation.Token);
             try
             {
-                // loopIteration is appended only inside a Loop or For Each body, so a top-level payload is unchanged.
+                // loopIteration is appended only inside a Loop or For Each body, and callInvocationId only inside a child, so a
+                // top-level payload is unchanged.
                 var bound = new
                 {
                     perWaitMaximumMilliseconds = (long)waits.MaximumWait.TotalMilliseconds,
@@ -325,16 +327,8 @@ internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header,
                 };
                 // Display only. The wait is measured on the monotonic clock, never against this wall-clock value.
                 var deadlineUtc = clock.GetUtcNow() + request.Duration;
-                if (request.LoopIteration is { } iteration)
-                    RecordWait(ExecutionEventKinds.WaitRequested, new
-                    {
-                        waitId, nodeId = request.NodeId, durationMilliseconds = milliseconds, deadlineUtc, bound, loopIteration = iteration
-                    }, request);
-                else
-                    RecordWait(ExecutionEventKinds.WaitRequested, new
-                    {
-                        waitId, nodeId = request.NodeId, durationMilliseconds = milliseconds, deadlineUtc, bound
-                    }, request);
+                RecordWait(ExecutionEventKinds.WaitRequested, WaitPayload(request, waitId, milliseconds,
+                    ("deadlineUtc", deadlineUtc), ("bound", bound)), request);
             }
             catch
             {
@@ -355,17 +349,8 @@ internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header,
                 try
                 {
                     var elapsedMilliseconds = (long)clock.GetElapsedTime(startTimestamp).TotalMilliseconds;
-                    if (request.LoopIteration is { } iteration)
-                        RecordWait(kind, new
-                        {
-                            waitId, nodeId = request.NodeId, durationMilliseconds = milliseconds, elapsedMilliseconds, reason,
-                            loopIteration = iteration
-                        }, request);
-                    else
-                        RecordWait(kind, new
-                        {
-                            waitId, nodeId = request.NodeId, durationMilliseconds = milliseconds, elapsedMilliseconds, reason
-                        }, request);
+                    RecordWait(kind, WaitPayload(request, waitId, milliseconds,
+                        ("elapsedMilliseconds", elapsedMilliseconds), ("reason", reason)), request);
                 }
                 catch (Exception error) when (error is not OutOfMemoryException) { }
             };
@@ -400,7 +385,39 @@ internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header,
         }
         // Reacquire execution ownership before the node completes. Pause and stop are honoured here.
         await WaitForBoundaryCoreAsync(request.NodeId, scopeAtRequest, evaluateBreakpoints: false, releasesInFlight: false, cancellationToken);
-        lock (gate) { if (skipBreakpointOnce is { } skipped && skipped.NodeId == request.NodeId) skipBreakpointOnce = null; }
+        lock (gate) { if (skipBreakpointOnce is { } skipped && skipped.NodeId == request.NodeId && skipped.ScopeId == scopeAtRequest) skipBreakpointOnce = null; }
+    }
+
+    /// <summary>
+    /// Resolves the Wait node a request names: a root node, or, when the request carries a call path, a node of the exact pinned child
+    /// that path reaches. The path must resolve through call nodes the run captured, and the request's evidence scope must name those calls
+    /// in order, so a Wait event can never be attributed to a call it does not belong to.
+    /// </summary>
+    private bool TryFindWait(WorkflowWaitRequest request, out WaitConfiguration configured)
+    {
+        configured = null!;
+        var path = request.WorkflowPath.GetValueOrDefault();
+        if (path.IsDefaultOrEmpty != (request.CallInvocationId is null)) return false;
+        if (!WorkflowWaitClosure.TryResolveCallPath(header.Definition, path, out var owner) || !ScopeNamesCalls(request.ScopeId, path) ||
+            !owner.Nodes.TryGetValue(request.NodeId, out var node) || node?.Type != NodeTypes.Wait || node.Wait is not { } wait) return false;
+        configured = wait;
+        return true;
+    }
+
+    private static bool ScopeNamesCalls(string? scopeId, ImmutableArray<WorkflowApprovalScope> path) =>
+        path.IsDefaultOrEmpty || WorkflowWaitScope.NamesCalls(scopeId, path.Select(step => step.CallNodeId).ToArray());
+
+    private static Dictionary<string, object?> WaitPayload(WorkflowWaitRequest request, Guid waitId, long milliseconds,
+        params (string Name, object? Value)[] middle)
+    {
+        var payload = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["waitId"] = waitId, ["nodeId"] = request.NodeId, ["durationMilliseconds"] = milliseconds
+        };
+        foreach (var (name, value) in middle) payload[name] = value;
+        if (request.LoopIteration is { } iteration) payload["loopIteration"] = iteration;
+        if (request.CallInvocationId is { } call) payload["callInvocationId"] = call;
+        return payload;
     }
 
     private void RecordWait<T>(string kind, T data, WorkflowWaitRequest request) => Append(new(header.RunId, header.RevisionId, 0,

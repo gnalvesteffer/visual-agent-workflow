@@ -456,8 +456,8 @@ Use the **Wait** node (palette, Flow) to hold a run for a fixed duration, for ex
 
 Rules to know:
 
-1. Place the Wait on a main path. The editor rejects a Wait inside a Sequence output, a loop or For each body, a Fork branch, or a sub-workflow. A Wait after a Join is fine. In a workflow that also has a loop, the loop checks can still refuse it (a Wait ahead of a For each is refused today).
-2. A waiting run shows **Waiting** with its recorded duration and deadline. The deadline is the time recorded at the start and is for display only.
+1. Place the Wait on a main path, in a Loop or For each body, or inside a sub-workflow that the calling workflow runs on a main path or in such a body. The editor rejects a Wait inside a Sequence output or a Fork branch, including inside a sub-workflow, and rejects a **call** to a sub-workflow that contains a Wait when the call sits in a Sequence output or Fork branch. A Wait after a Join is fine. In a workflow that also has a loop, the loop checks can still refuse it. The wait budget counts a sub-workflow's waits and multiplies them by every enclosing loop, in the caller and in the sub-workflow, so a loop of calls to a waiting sub-workflow needs a budget for all of its waits. A caller that contains a waiting sub-workflow counts toward the host's waiting-run cap.
+2. A waiting run shows **Waiting** with its recorded duration and deadline. When the wait is inside a sub-workflow, the call node shows **Child waiting** with the same recorded values. The deadline is the time recorded at the start and is for display only.
 3. **Pause** marks the run paused at once, but the time keeps running. After the time passes, the run stays held until you **Resume**. **Cancel** ends the wait.
 4. The wait lives in the running process. Restarting the host interrupts the run and the wait is **not** resumed. Reconciliation lists it as unresolved work.
 5. Node stepping is unavailable for such a workflow, and the workflow cannot use checkpoint recovery.

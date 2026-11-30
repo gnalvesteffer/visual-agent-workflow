@@ -96,10 +96,8 @@ public static class WorkflowValidator
             ancestry.Add(childWorkflowId);
             var childPath = callPath + ".definition.";
             issues.AddRange(ValidateDefinition(child).Select(issue => issue with { Path = childPath + issue.Path }));
-            foreach (var (childNodeId, childNode) in childNodes)
-                if (childNode?.Type == NodeTypes.Wait)
-                    issues.Add(new("wait.placement", $"{childPath}nodes.{childNodeId}",
-                        "A wait is not allowed inside a sub-workflow; place it on a top-level path of the calling workflow."));
+            // Decision 0081 (2026-11-30): a child's own Wait is validated by ValidateDefinition(child) above, with the same
+            // placement rules as a top-level Wait. Only the call nodes that reach a Wait are placement-checked in the caller.
             ValidateNested(child, depth + 1, childPath, ancestry, ref expandedNodes, issues);
             ancestry.Remove(childWorkflowId);
         }
@@ -800,6 +798,11 @@ public static class WorkflowValidator
         foreach (var waitId in WorkflowWaitPlacement.NodesInsideRegions(definition))
             Error("wait.placement", $"nodes.{waitId}",
                 "A wait is legal only on a top-level execution path: not inside a Sequence output or Fork/Join branch (a sequential Loop or For Each body is allowed).");
+
+        // A call whose pinned child (at any depth) contains a Wait holds a wait slot while the call runs, so it follows the Wait rule.
+        foreach (var callId in WorkflowWaitPlacement.WaitingCallsInsideRegions(definition))
+            Error("wait.placement", $"nodes.{callId}",
+                "A call whose sub-workflow contains a wait is legal only on a top-level execution path: not inside a Sequence output or Fork/Join branch (a sequential Loop or For Each body is allowed).");
 
         foreach (var approvalId in WorkflowWaitPlacement.NodesInsideConcurrentSequenceOutputs(definition))
             Error("approval.placement", $"nodes.{approvalId}",

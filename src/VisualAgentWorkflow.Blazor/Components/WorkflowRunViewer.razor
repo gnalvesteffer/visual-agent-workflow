@@ -383,6 +383,13 @@
         if (Snapshot?.Header.Definition.Nodes.GetValueOrDefault(id)?.Type is NodeTypes.WorkflowCall or NodeTypes.WorkflowInterfaceCall)
         {
             var child = VisibleEvents.LastOrDefault(evt => evt.ScopeId == id || evt.ScopeId?.StartsWith(id + "/", StringComparison.Ordinal) == true);
+            if (child is not null && child.Kind is ExecutionEventKinds.WaitRequested or ExecutionEventKinds.WaitElapsed or
+                ExecutionEventKinds.WaitCancelled or ExecutionEventKinds.WaitInterrupted)
+            {
+                // Decision 0081 (sub-workflow Wait): the child's own wait evidence, never a clock-derived countdown.
+                var childWait = WaitViewOf(child).Text;
+                return $"Child {char.ToLowerInvariant(childWait[0])}{childWait[1..]}";
+            }
             if (child is not null)
                 return child.Kind switch
                 {
@@ -1087,9 +1094,15 @@
         if (Snapshot?.Header.Definition.Nodes.GetValueOrDefault(id)?.Type != NodeTypes.Wait) return null;
         // Any scope: a wait in a loop body is recorded under its iteration scope. Each iteration has its own waitId,
         // and the latest wait event of the node decides the state, so a settled earlier iteration never hides a pending one.
-        var recorded = VisibleEvents.LastOrDefault(evt => evt.NodeId == id && evt.Kind is ExecutionEventKinds.WaitRequested or
+        // Root node only: events scoped through a call belong to the child's node of the same ID, shown on the call node.
+        var recorded = VisibleEvents.LastOrDefault(evt => evt.NodeId == id && WorkflowWaitScope.IsRootScope(evt.ScopeId) && evt.Kind is ExecutionEventKinds.WaitRequested or
             ExecutionEventKinds.WaitElapsed or ExecutionEventKinds.WaitCancelled or ExecutionEventKinds.WaitInterrupted);
-        if (recorded is null) return null;
+        return recorded is null ? null : WaitViewOf(recorded);
+    }
+
+    /// <summary>The state text of one recorded wait event, from the event alone. Used for a Wait node and for a Wait inside a call's child.</summary>
+    private static WaitView WaitViewOf(ExecutionEvent recorded)
+    {
         if (recorded.Kind != ExecutionEventKinds.WaitRequested)
             return new(false, recorded.Kind switch
             {
