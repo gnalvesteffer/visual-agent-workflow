@@ -4,9 +4,9 @@ using VisualAgentWorkflow.Core;
 
 namespace VisualAgentWorkflow.Hosting;
 
-/// <summary>Host-owned checkpoint capabilities. Loop and For Each recovery are explicitly opt-in and disabled by default.</summary>
+/// <summary>Host-owned checkpoint capabilities. Loop and For Each recovery, and reading pass-scoped Sequence evidence, are explicitly opt-in and disabled by default.</summary>
 public sealed record CheckpointWorkflowHostOptions(bool EnableLoopCheckpointRecovery = false,
-    bool AllowForEachCheckpointRecovery = false);
+    bool AllowForEachCheckpointRecovery = false, bool AllowForEachSequencePassEvidence = false);
 
 /// <summary>Opt-in explicit deterministic checkpoint execution. Not the Studio queue, automatic failover or external-call recovery.</summary>
 public sealed class CheckpointWorkflowHost : IAsyncDisposable
@@ -65,7 +65,7 @@ public sealed class CheckpointWorkflowHost : IAsyncDisposable
                 snapshot = store.Get(id) ?? throw new KeyNotFoundException("Unknown run.");
                 restored = store.GetCheckpoint(id);
                 if (restored?.Native.CheckpointId != expectedCheckpointId) throw new WorkflowRunStoreConflictException();
-                var assessment = WorkflowCheckpointRecovery.Assess(snapshot, restored);
+                var assessment = WorkflowCheckpointRecovery.Assess(snapshot, restored, options.AllowForEachSequencePassEvidence);
                 if (!assessment.CanResume) throw new InvalidOperationException(assessment.Reason);
                 revision = WorkflowRevision.Rehydrate(snapshot.Header.RevisionId, snapshot.Header.Definition, snapshot.Header.Author,
                     snapshot.Header.ParentRevisionId, snapshot.Header.CreatedAt, snapshot.Header.ContentHash);

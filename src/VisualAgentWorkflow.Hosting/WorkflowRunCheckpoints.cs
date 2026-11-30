@@ -143,7 +143,7 @@ public static class WorkflowCheckpointRecovery
             return snapshot.Status == "suspended" && checkpoint is not null &&
                 string.Equals(checkpoint.Native.CheckpointId, native.CheckpointId, StringComparison.Ordinal) &&
                 string.Equals(checkpoint.Native.Payload, native.Payload, StringComparison.Ordinal) &&
-                Assess(snapshot, checkpoint).CanResume;
+                Assess(snapshot, checkpoint, allowForEachSequencePassEvidence: false).CanResume;
         }
         catch (Exception error) when (error is not (OperationCanceledException or
             OutOfMemoryException or StackOverflowException or AccessViolationException))
@@ -152,10 +152,20 @@ public static class WorkflowCheckpointRecovery
         }
     }
 
-    public static WorkflowRecoveryAssessment Assess(RunSnapshot snapshot, WorkflowRunCheckpoint? checkpoint)
+    public static WorkflowRecoveryAssessment Assess(RunSnapshot snapshot, WorkflowRunCheckpoint? checkpoint) =>
+        Assess(snapshot, checkpoint, allowForEachSequencePassEvidence: false);
+
+    /// <summary>
+    /// Assesses recovery. A reader that has not opted in refuses evidence with iterator-pass-scoped Sequence events
+    /// (<see cref="ForEachSequenceEvidenceGate"/>) before it looks at anything else.
+    /// </summary>
+    public static WorkflowRecoveryAssessment Assess(RunSnapshot snapshot, WorkflowRunCheckpoint? checkpoint,
+        bool allowForEachSequencePassEvidence)
     {
         try
         {
+            if (!allowForEachSequencePassEvidence && ForEachSequenceEvidenceGate.ContainsPassScopedSequenceEvidence(snapshot))
+                return new(false, ForEachSequenceEvidenceGate.RefusalReason);
             if (snapshot.IsTerminal) return new(false, "The run is terminal.");
             if (checkpoint is null) return new(false, "No committed checkpoint exists.");
             checkpoint.Validate(snapshot);

@@ -1246,6 +1246,66 @@ public sealed class SequenceProductionRunnerTests
         Assert.Empty(admissionOwner!.OutstandingIn(passScope));
     }
 
+    private static WorkflowRevision ScopedPlaybackRevision() => WorkflowRevision.Create(SequenceAgentPathDefinition() with
+    {
+        SchemaVersion = WorkflowSchemaVersions.UnifiedWorkflowGraph
+    }, "sequence-scoped-playback");
+
+    private static async Task<ExecutionEvent[]> RunSequenceInPassScopeAsync(WorkflowRevision revision, string? passScope,
+        Guid runId, Action<ExecutionEvent> record)
+    {
+        var events = new List<ExecutionEvent>();
+        var result = await new WorkflowRunner(new RecordingBroker(), new SequenceProofAgentExecutor())
+            .ExecuteWithProductionDispatchAdmissionProofAsync(runId, revision, "sequence input", _ => { }, evt =>
+            {
+                lock (events) events.Add(evt);
+                record(evt);
+                return ValueTask.CompletedTask;
+            }, sequencePassScopeId: passScope).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(result.Failed);
+        return events.ToArray();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Sequence_passes_in_distinct_pass_scopes_reconstruct_per_invocation_after_reopen(bool sqlite)
+    {
+        // Decision 0070, slice (b) unblocker 5: two real Sequence invocations, one per pass scope, composed into one
+        // journal (the seam runs one pass per run), reopened from File and SQLite, reconstruct one snapshot each.
+        var revision = ScopedPlaybackRevision();
+        using var runStore = new ReopenableRunStore(revision, "sequence input", sqlite);
+        var first = await RunSequenceInPassScopeAsync(revision, "each/1", Guid.NewGuid(), _ => { });
+        var second = await RunSequenceInPassScopeAsync(revision, "each/2", Guid.NewGuid(), _ => { });
+
+        // Each real invocation is persisted (lifecycle events only, so the run stays open for the second pass).
+        var next = 0L;
+        foreach (var evt in first.Concat(second).Where(evt => SequenceEvidence.IsLifecycleEvent(evt.Kind)))
+            runStore.Store.Append(evt with { RunId = runStore.RunId, Sequence = ++next });
+
+        var lifecycle = first.Where(evt => SequenceEvidence.IsLifecycleEvent(evt.Kind)).ToArray();
+        Assert.NotEmpty(lifecycle);
+        Assert.All(lifecycle, evt => Assert.Equal("each/1", evt.ScopeId));
+        var reopened = runStore.ReopenStore().Get(runStore.RunId)!;
+        Assert.True(SequenceEvidence.TryReconstructScopedPlayback(reopened.Events, out var snapshots));
+        Assert.Equal(["each/1", "each/2"], snapshots.Select(item => item.ScopeId));
+        Assert.All(snapshots, item => Assert.Equal("completed", item.Status));
+        Assert.Equal(2, snapshots.Select(item => item.SequenceInvocationId).Distinct().Count());
+        Assert.All(snapshots, item => Assert.Equal(["inventory", "architecture"], item.Outputs.Select(output => output.OutputId)));
+        // The single-invocation reader still refuses the two-invocation journal.
+        Assert.False(SequenceEvidence.TryReconstructPlayback(reopened.Events, out _));
+    }
+
+    [Fact]
+    public async Task Top_level_sequence_events_carry_no_scope_and_the_scoped_reader_refuses_them()
+    {
+        var events = await RunSequenceInPassScopeAsync(ScopedPlaybackRevision(), null, Guid.NewGuid(), _ => { });
+
+        Assert.All(events.Where(evt => SequenceEvidence.IsLifecycleEvent(evt.Kind)), evt => Assert.Null(evt.ScopeId));
+        Assert.True(SequenceEvidence.TryReconstructPlayback(events, out _));
+        Assert.False(SequenceEvidence.TryReconstructScopedPlayback(events, out _));
+    }
+
     [Fact]
     public async Task Top_level_sequence_still_admits_node_executor_continuations_in_the_root_scope()
     {

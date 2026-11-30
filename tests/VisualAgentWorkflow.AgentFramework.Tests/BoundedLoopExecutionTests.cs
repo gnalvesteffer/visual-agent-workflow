@@ -462,6 +462,95 @@ public sealed class BoundedLoopExecutionTests
     }
 
     [Fact]
+    public void Concurrent_iterator_owners_draw_activations_and_passes_as_one_atomic_reservation()
+    {
+        const int owners = 4, threadsPerOwner = 4, attemptsPerThread = 50, passPool = 64, accountCap = 21;
+        var definition = WorkflowSchemaNormalization.NormalizeForEditing(Graph());
+        Assert.True(StructuredActivationGraphPlan.TryCreate(definition, out var plan, out var issues),
+            string.Join(Environment.NewLine, issues));
+        var loopId = definition.Nodes.Single(entry => entry.Value.Type == NodeTypes.Loop).Key;
+        var parameters = ImmutableSortedDictionary<string, string>.Empty.WithComparers(StringComparer.Ordinal);
+        var budget = new WorkflowRunBudget(maximumBodyPasses: passPool);
+        // Each owner stands for one iterator (a child run or a nested graph) with its own activation cap (derived
+        // bound 3 x multiplier 7 = 21); all of them share one pass pool.
+        var iterators = Enumerable.Range(0, owners).Select(_ => new WorkflowRunner.StructuredActivationFrameOwner(
+            plan, null, definition, graphActivationMultiplicity: 7, runBudget: budget)).ToArray();
+        Assert.All(iterators, owner => Assert.Equal(accountCap, owner.MaximumLoopActivations));
+        var granted = new int[owners];
+        var refusedForPasses = 0;
+        var refusedForActivations = 0;
+        var overshoot = 0;
+        var gate = new Barrier(owners * threadsPerOwner);
+
+        var threads = Enumerable.Range(0, owners * threadsPerOwner).Select(thread => new Thread(() =>
+        {
+            var ownerIndex = thread % owners;
+            var owner = iterators[ownerIndex];
+            gate.SignalAndWait();
+            for (var attempt = 0; attempt < attemptsPerThread; attempt++)
+            {
+                try
+                {
+                    owner.CreateBodyPass(loopId, 1, 3, "item", parameters, null);
+                    Interlocked.Increment(ref granted[ownerIndex]);
+                }
+                catch (WorkflowRunner.StructuredActivationBudgetExceededException)
+                {
+                    Interlocked.Increment(ref refusedForActivations);
+                }
+                catch (InvalidOperationException)
+                {
+                    Interlocked.Increment(ref refusedForPasses);
+                }
+                if (budget.Reservation.BodyPassesUsed > passPool) Interlocked.Increment(ref overshoot);
+            }
+        })).ToArray();
+        foreach (var thread in threads) thread.Start();
+        foreach (var thread in threads) thread.Join();
+
+        Assert.Equal(0, overshoot);
+        // The shared pool is exactly consumed, never over- or under-drawn, even though the owners' own caps differ.
+        Assert.Equal(passPool, granted.Sum());
+        Assert.Equal(passPool, budget.Reservation.BodyPassesUsed);
+        Assert.Equal(owners * threadsPerOwner * attemptsPerThread - passPool, refusedForPasses + refusedForActivations);
+        // A refused draw leaves no partial activation behind: each owner's counter is exactly its grants.
+        for (var index = 0; index < owners; index++)
+            Assert.Equal(granted[index], iterators[index].LoopActivations);
+        Assert.Equal(passPool, iterators.Sum(owner => owner.LoopActivations));
+    }
+
+    [Fact]
+    public void An_owner_refused_by_its_activation_cap_does_not_consume_the_shared_pass_pool()
+    {
+        var definition = WorkflowSchemaNormalization.NormalizeForEditing(Graph());
+        Assert.True(StructuredActivationGraphPlan.TryCreate(definition, out var plan, out var issues),
+            string.Join(Environment.NewLine, issues));
+        var loopId = definition.Nodes.Single(entry => entry.Value.Type == NodeTypes.Loop).Key;
+        var parameters = ImmutableSortedDictionary<string, string>.Empty.WithComparers(StringComparer.Ordinal);
+        var budget = new WorkflowRunBudget(maximumBodyPasses: 100);
+        var capped = new WorkflowRunner.StructuredActivationFrameOwner(plan, null, definition, runBudget: budget);
+        Assert.Equal(3, capped.MaximumLoopActivations);
+        var refused = 0;
+        var gate = new Barrier(8);
+        var threads = Enumerable.Range(0, 8).Select(_ => new Thread(() =>
+        {
+            gate.SignalAndWait();
+            for (var attempt = 0; attempt < 25; attempt++)
+            {
+                try { capped.CreateBodyPass(loopId, 1, 3, "item", parameters, null); }
+                catch (WorkflowRunner.StructuredActivationBudgetExceededException) { Interlocked.Increment(ref refused); }
+            }
+        })).ToArray();
+        foreach (var thread in threads) thread.Start();
+        foreach (var thread in threads) thread.Join();
+
+        Assert.Equal(3, capped.LoopActivations);
+        Assert.Equal(197, refused);
+        // The activation refusal never took a pass: only the three granted draws are in the pool.
+        Assert.Equal(3, budget.Reservation.BodyPassesUsed);
+    }
+
+    [Fact]
     public async Task A_sequence_run_counts_its_dispatch_tickets_in_the_shared_run_budget_and_fails_when_it_is_exhausted()
     {
         var unlimited = new WorkflowRunBudget();

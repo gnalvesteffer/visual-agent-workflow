@@ -90,6 +90,36 @@ public static class SequenceEvidence
 
     public static bool IsLifecycleEvent(string kind) => LifecycleKinds.Contains(kind);
 
+    /// <summary>
+    /// Reconstructs one snapshot per scoped Sequence invocation, for a Sequence that ran in iterator passes.
+    /// Fails closed unless every lifecycle event carries a non-blank scope id and an invocation id, each invocation
+    /// reconstructs on its own (so it holds exactly one scope), and no two invocations share a scope. Top-level
+    /// (unscoped) Sequences are read by <see cref="TryReconstructPlayback"/> and are refused here. The scope id is
+    /// opaque text; it is never parsed.
+    /// </summary>
+    public static bool TryReconstructScopedPlayback(IEnumerable<ExecutionEvent> executionEvents,
+        out IReadOnlyList<SequencePlaybackSnapshot> snapshots)
+    {
+        ArgumentNullException.ThrowIfNull(executionEvents);
+        snapshots = [];
+        var events = executionEvents.Where(evt => IsLifecycleEvent(evt.Kind)).OrderBy(evt => evt.Sequence).ToArray();
+        if (events.Length == 0 || events.Any(evt => evt.InvocationId is null || string.IsNullOrWhiteSpace(evt.ScopeId)))
+            return false;
+
+        var result = new List<SequencePlaybackSnapshot>();
+        var scopes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var group in events.GroupBy(evt => evt.InvocationId!.Value))
+        {
+            if (!TryReconstructPlayback(group, out var snapshot) || snapshot is null ||
+                snapshot.SequenceInvocationId != group.Key || snapshot.ScopeId is null || !scopes.Add(snapshot.ScopeId))
+                return false;
+            result.Add(snapshot);
+        }
+
+        snapshots = result;
+        return true;
+    }
+
     /// <summary>Reconstructs a Sequence prefix using recorded evidence only.</summary>
     public static bool TryReconstructPlayback(IEnumerable<ExecutionEvent> executionEvents,
         out SequencePlaybackSnapshot? snapshot)

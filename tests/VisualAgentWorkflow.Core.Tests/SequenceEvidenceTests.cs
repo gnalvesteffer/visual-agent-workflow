@@ -501,6 +501,77 @@ public sealed class SequenceEvidenceTests
         Assert.True(SequenceEvidence.IsLifecycleEvent(ExecutionEventKinds.SequenceOutputAbandoned));
     }
 
+    private static ExecutionEvent[] OneInvocation(Guid runId, Guid revisionId, Guid invocation, long first, string? scope,
+        string? outputScope = null)
+    {
+        var activation = Guid.NewGuid();
+        return
+        [
+            Lifecycle(runId, revisionId, first, ExecutionEventKinds.SequenceStarted, invocation,
+                new(invocation, "sequence", null, null, null, null), scope),
+            Lifecycle(runId, revisionId, first + 1, ExecutionEventKinds.SequenceOutputDispatched, invocation,
+                new(invocation, "sequence", "first", 0, activation, "connection-a"), outputScope ?? scope),
+            Lifecycle(runId, revisionId, first + 2, ExecutionEventKinds.SequenceOutputCompleted, invocation,
+                new(invocation, "sequence", "first", 0, activation, "connection-a"), scope),
+            Lifecycle(runId, revisionId, first + 3, ExecutionEventKinds.SequenceCompleted, invocation,
+                new(invocation, "sequence", null, null, null, null), scope)
+        ];
+    }
+
+    [Fact]
+    public void Scoped_playback_reconstructs_one_snapshot_per_pass_invocation_in_event_order()
+    {
+        var runId = Guid.NewGuid();
+        var revisionId = Guid.NewGuid();
+        var (one, two) = (Guid.NewGuid(), Guid.NewGuid());
+        var events = OneInvocation(runId, revisionId, two, 5, "each/2")
+            .Concat(OneInvocation(runId, revisionId, one, 1, "each/1")).ToArray();
+
+        Assert.True(SequenceEvidence.TryReconstructScopedPlayback(events, out var snapshots));
+        Assert.Equal([("each/1", one), ("each/2", two)], snapshots.Select(item => (item.ScopeId, item.SequenceInvocationId)));
+        Assert.All(snapshots, item => Assert.Equal("completed", item.Status));
+
+        // An unfinished later pass is a valid running prefix.
+        Assert.True(SequenceEvidence.TryReconstructScopedPlayback(
+            OneInvocation(runId, revisionId, one, 1, "each/1").Concat(OneInvocation(runId, revisionId, two, 5, "each/2").Take(2)),
+            out var prefix));
+        Assert.Equal(["completed", "running"], prefix.Select(item => item.Status));
+    }
+
+    [Fact]
+    public void Scoped_playback_fails_closed_for_top_level_mixed_shared_or_split_scopes()
+    {
+        var runId = Guid.NewGuid();
+        var revisionId = Guid.NewGuid();
+        var (one, two) = (Guid.NewGuid(), Guid.NewGuid());
+        var passOne = OneInvocation(runId, revisionId, one, 1, "each/1");
+
+        // Top level (no scope) is the single-invocation reader's job; the scoped reader never accepts it.
+        Assert.False(SequenceEvidence.TryReconstructScopedPlayback(OneInvocation(runId, revisionId, one, 1, null), out _));
+        Assert.True(SequenceEvidence.TryReconstructPlayback(OneInvocation(runId, revisionId, one, 1, null), out _));
+        // Mixed top-level and scoped invocations.
+        Assert.False(SequenceEvidence.TryReconstructScopedPlayback(
+            passOne.Concat(OneInvocation(runId, revisionId, two, 5, null)), out _));
+        // Blank scope.
+        Assert.False(SequenceEvidence.TryReconstructScopedPlayback(OneInvocation(runId, revisionId, one, 1, " "), out _));
+        // Two invocations claiming one pass scope are ambiguous.
+        Assert.False(SequenceEvidence.TryReconstructScopedPlayback(
+            passOne.Concat(OneInvocation(runId, revisionId, two, 5, "each/1")), out _));
+        // One invocation split across scopes (a forged event).
+        Assert.False(SequenceEvidence.TryReconstructScopedPlayback(
+            OneInvocation(runId, revisionId, one, 1, "each/1", outputScope: "each/2"), out _));
+        // The invocation id on the event disagrees with the evidence (cross-invocation forgery).
+        Assert.False(SequenceEvidence.TryReconstructScopedPlayback(
+            passOne.Select(evt => evt.Sequence == 2 ? evt with { InvocationId = two } : evt), out _));
+        // Unreadable lifecycle evidence and no lifecycle events at all.
+        Assert.False(SequenceEvidence.TryReconstructScopedPlayback(
+            passOne.Select(evt => evt.Sequence == 3 ? evt with { Data = "not-json" } : evt), out _));
+        Assert.False(SequenceEvidence.TryReconstructScopedPlayback([], out _));
+        // The single-invocation reader still refuses several invocations.
+        Assert.False(SequenceEvidence.TryReconstructPlayback(
+            passOne.Concat(OneInvocation(runId, revisionId, two, 5, "each/2")), out _));
+    }
+
     private static ExecutionEvent Lifecycle(Guid runId, Guid revisionId, long sequence, string kind, Guid invocationId,
         SequenceLifecycleEvidence evidence, string? scopeId = null) => new(runId, revisionId, sequence,
         DateTimeOffset.UtcNow, kind, evidence.SequenceNodeId, invocationId, evidence.ConnectionId,

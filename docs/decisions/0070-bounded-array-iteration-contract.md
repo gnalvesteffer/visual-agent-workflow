@@ -6469,3 +6469,83 @@ Scope: the seventh unblocker from "Slice (b) reopening review outcome". The work
 **Defects.** None found. All three tests passed on first run against unchanged production code, and five repeated runs also passed.
 
 **Limits.** Each scenario uses one pass scope and one Sequence invocation. No For Each runs a Sequence, so the For Each's own reaction to an unsettled pass after an abandon is not exercised. An abandoned pass leaves its tickets outstanding by design. Slice (b) must decide how a For Each reports that, and whether the item pool (unblocker 6) refuses later items. Downstream tickets from node executors are still unscoped (unblocker 3 limits). The pause test has no Wait. The Wait-lowers-in-flight gap stays as characterized in Decision 0081 (`SequenceOutputWaitFactsTests`), and it was not fixed. The test waits with bounded real-time delays (300 ms) to show that no pause was acknowledged. That shows absence over the window only, not for all time. Unblockers 4, 5, 6 and 8 remain open.
+
+## Slice (b) unblocker 5 (2026-11-30)
+
+Scope: the fifth unblocker from "Slice (b) reopening review outcome", scoped Sequence playback per pass. Slice (b) stays deferred. `foreach.sequence.unsupported` and `loop.sequence.unsupported` still reject the shape, and the runner still refuses an iterator on the Sequence route before `run.started`. No three-role review was run for the rule below; it is recorded as a conservative choice that needs review.
+
+**Rule (reader).** `SequenceEvidence.TryReconstructScopedPlayback` returns one `SequencePlaybackSnapshot` per Sequence invocation, ordered by each invocation's first event. It returns false unless all of these hold:
+- there is at least one `sequence.*` lifecycle event, and every one has an `InvocationId` and a non-blank `ScopeId`;
+- each invocation's events reconstruct on their own through the existing `TryReconstructPlayback` (so one invocation holds exactly one scope, and its evidence id matches the event's `InvocationId`);
+- no two invocations share a scope id.
+
+The scope id is opaque text and is never parsed. `TryReconstructPlayback` is unchanged: it still reads exactly one invocation in one scope and refuses several, so every existing caller (`SequenceAgentEvidence`, `WorkflowCallEvidence`, Hosting) behaves as before. A top-level Sequence (null scope) is refused by the scoped reader and read by the old one; a journal that mixes unscoped and scoped invocations is refused by both.
+
+**Rule (writer).** The Sequence coordinator's scope is the activation frame's scope when there is one, otherwise the internal `sequencePassScopeId` (`WorkflowRunner.Sequence.cs`). So every lifecycle event of an invocation admitted in a pass scope now carries that scope. Production passes no pass scope, so top-level lifecycle events stay unscoped (`Top_level_sequence_events_carry_no_scope_and_the_scoped_reader_refuses_them`). Descendant events (node and tool events inside an output) were not changed and are not part of this rule.
+
+**Verified (tests first).**
+- `SequenceEvidenceTests.Scoped_playback_reconstructs_one_snapshot_per_pass_invocation_in_event_order` (Core): two passes out of order give two snapshots in event order, and an unfinished later pass is a `running` prefix. It failed against a stub that returned false.
+- `SequenceEvidenceTests.Scoped_playback_fails_closed_for_top_level_mixed_shared_or_split_scopes` (Core): refuses top-level, mixed null and scoped, blank, two invocations sharing a scope, one invocation split across two scopes, an event `InvocationId` that disagrees with its evidence, unreadable evidence, and no events. This test passed against the stub too, because every case expects false; it guards the implementation against accepting a forged shape, but it did not fail first.
+- `SequenceProductionRunnerTests.Sequence_passes_in_distinct_pass_scopes_reconstruct_per_invocation_after_reopen` (File and SQLite): two real invocations produced by `ExecuteWithProductionDispatchAdmissionProofAsync` with `each/1` and `each/2`. Their lifecycle events are composed into one journal, reopened, and reconstruct as two completed snapshots with distinct invocation ids and the recorded output order; the single-invocation reader still refuses the journal. It failed before the writer change, because the lifecycle events carried a null scope.
+
+**Limits.**
+- The proof seam runs one pass per run, so the two invocations in the journal were run separately and composed by the test (lifecycle events only, renumbered into one run). No For Each ran a Sequence in production, and no run produced two scoped invocations itself.
+- The rule requires one invocation per scope. If slice (b) ever lets a pass run a Sequence twice (a nested iterator would reuse a scope prefix, not the same scope), this rule must be revisited.
+- The scoped reader does not check that a scope id names a real pass, or that it matches loop evidence. A forged but self-consistent scope id is accepted, as for the existing single-scope reader.
+- `SequenceAgentEvidence`, Hosting snapshot projections and Studio were not given scoped variants, so agent and model-call lineage inside a pass is not reconstructed. The descendant events keep their own scope handling.
+- Nothing reads a pass-scoped Sequence in production yet. Unblockers 6 and 8 remain open, and slice (b) stays closed.
+
+## Slice (b) unblocker 6 (2026-11-30)
+
+Scope: the sixth unblocker from "Slice (b) reopening review outcome", "One atomic pool for item activations across iterators". The result is that the code is already atomic. The work is two pinning tests and this record, with no production change. Slice (b) stays closed, and no validator or runtime guard was loosened.
+
+**What the code does today.**
+- Every body-pass or item activation, from a Loop or a For Each, is drawn in one place: `StructuredActivationFrameOwner.CreateBodyPass`. It calls `WorkflowRunReservation.TryReserve(account, Activations: 1, BodyPasses: 1)` once, and that call checks and applies every pool under one lock. A refusal on either count leaves both counters unchanged. The checkpoint-restore path (`RegisterRestoredPass`) draws the same pair in one call and exempts only the account cap. These are the only two callers that draw activations, so no item path takes an activation without a pass.
+- The body-pass pool (1,024 by default) is run-wide. Child workflow runs, the Sequence runtime and every owner of one root run inherit the same `WorkflowRunBudget`, so iterators in separate owners already exhaust one pool together. `Owners_sharing_one_run_budget_exhaust_its_pass_pool_together_and_never_double_count_failures` pinned this sequentially, and `WorkflowRunReservationTests.Concurrent_reservers_never_exceed_any_cap_and_refusals_leave_no_partial_draw` pinned concurrent draws on the reservation itself.
+- The activation cap is a per-owner account (graph-derived bound times the graph multiplicity). It is not a second shared pool: it limits one owner (one graph invocation) and every draw against it also takes a pass from the shared pool under the same lock. Several iterators in one graph share that owner's single account, and iterators in different runs are limited together by the pass pool. So separate over-commit is not possible: the sum of all granted activations is at most the pass pool, and each owner's activations are at most its own cap.
+- `forEachItems` is not a budget. It is a per-executor map from (parent frame, node) to the current item array, with `ActiveForEachItemCount` as a diagnostic. It holds no reservation, so it does not take part in the pool.
+
+**Verified (tests added, no production change).**
+- `Concurrent_iterator_owners_draw_activations_and_passes_as_one_atomic_reservation` starts 16 threads on a barrier, four per owner across four owners that share one run budget with a 64-pass pool and a per-owner cap of 21. Every attempt either grants a draw or throws. The pool ends at exactly 64 and never exceeds it at any observation. The grants sum to 64, each owner's `LoopActivations` equals its own grants, and the 800 attempts minus the 64 grants were all refused.
+- `An_owner_refused_by_its_activation_cap_does_not_consume_the_shared_pass_pool` has eight threads against one owner capped at 3 with a 100-pass pool. Exactly three draws succeed, 197 are refused for the activation cap, and the pass pool holds only the three.
+
+**Fail-before evidence.** No red test was possible against unchanged code, because the code is atomic. As a mutation check, I split `CreateBodyPass` into two separate `TryReserve` calls (activation first, then pass, with no release) in this working copy and ran the new tests. The concurrent test failed: an owner's activation counter was 21 while its grants were 18, because pass refusals left activations behind. The second test still passed, since refusal on the activation cap comes first in that mutation, so it is a characterization of the guard and not a detector of that mutation. The mutation was reverted and the file compared equal to its backup.
+
+**Sequence output activations: not decided; needs review.** A Sequence output is not a body pass, so it does not draw from the pass pool today, and it is not an `Activations` draw. Its only run-wide accounting is the dispatch-ticket pool: each output ticket admitted by the Sequence dispatcher (and each node-executor continuation inside an output path) draws one ticket from `WorkflowRunReservation` when the run sets a ticket cap, and returns it on settlement. The ticket cap is a bound on outstanding work, not on total work, and the production default is "counted but unbounded". The choices remain:
+1. Count each Sequence output as a pass in the pass pool. This matches the internal unblocker 4 bound (a barrier iteration charges one pass plus one per output), and it is the most conservative, but it makes a 2-output barrier consume 3 of 1,024 per item.
+2. Add a separate output-activation pool under the same lock. It leaves the pass pool meaning "body passes", but it adds a limit and a configuration surface.
+3. Keep tickets as the only account. It needs no change, but then total Sequence output work inside iterators is bounded only by passes times outputs, with the ticket cap limiting concurrency only.
+
+This record picks none of them. `ChargedPassesPerIteration` stays an unconsumed internal bound, as unblocker 4 left it, and the choice should go through the adversarial review before a body-local Sequence runs.
+
+**Limits.**
+- The tests use direct `CreateBodyPass` calls on owners that share a budget; they are not a full run with iterators in two child runs. The production path to the same call is covered by the existing For Each and Loop run tests.
+- Concurrency here is a barrier-aligned start, not a controlled interleaving, so the interleaving is not fixed, but the final totals are exact and do not depend on it.
+- The per-owner activation cap is still per graph invocation. A change to make it a run-wide item cap would be a new product limit, and was not made.
+
+Remaining order: unblockers 5 and 8 (and the Sequence-output accounting decision above), then a fresh three-role review. Slice (b) stays closed.
+
+## Slice (b) unblocker 8 (2026-11-30)
+
+Scope: the eighth unblocker from "Slice (b) reopening review outcome". Slice (b) stays deferred. No guard was loosened: `foreach.sequence.unsupported` and `loop.sequence.unsupported` still reject the shape, and the runner still refuses an iterator on the Sequence route before `run.started`. No run can produce the gated shape, so the gate is proven with synthetic histories only.
+
+**The gated shape.** A `sequence.*` event whose `ScopeId` is exactly `{iteratorNodeId}/{pass}`, where the first part names a For Each or Loop of the run's own definition and the pass is a positive integer. The root scope (null) and child-run scopes such as `each/1/call` (the proven mirror workaround) are existing shapes and do not match.
+
+**Mechanism (following `AllowForEachCheckpointRecovery`).**
+- `CheckpointWorkflowHostOptions.AllowForEachSequencePassEvidence`, default false, trailing optional parameter.
+- `ForEachSequenceEvidenceGate` (Hosting) classifies a snapshot and owns the stable reason `foreach.sequence.pass-scoped-evidence`.
+- `WorkflowCheckpointRecovery.Assess` gains an overload with the opt-in. The gate is its first check, before the terminal and checkpoint checks, so the refusal is named. The old two-argument overload and `IsCommittedSuspension` use "not opted in". `CheckpointWorkflowHost.ResumeAsync` passes its option, so a default host throws `InvalidOperationException` with the named reason. `WorkflowRunReconciliation.Assess` reaches the gate through `Assess` for non-terminal runs, so a default reconciler reports `NoSavedSuspension` with the named reason.
+- Evidence is not changed or migrated; the gate is on the reader, not the file format or SQLite schema.
+
+**Verified (`ForEachSequenceEvidenceGateTests`, written first).** With the gate check disabled three tests failed: the default reader's refusal after File and SQLite reopen (two cases) and the default host's resume refusal. With it enabled, 12 of 12 pass. They also show an opted-in reader and host do not refuse with the gate reason, and that null, `each/1/call`, `each/0`, `each/x`, `other/1` and `each` scopes, and non-sequence events in a pass scope, do not match.
+
+**Decisions needing review.**
+- *Reader opt-in vs schema version.* A host option was chosen: no schema bump is available, since no workflow can contain the shape. A future producer should also stamp a schema or run marker, so a reader can detect the shape without scanning scopes.
+- *Detection by scope pattern.* The classifier keys on the `{node}/{pass}` scope form. If slice (b) chooses another scope convention, the gate must change with it; the shared constant is the intended single place.
+- *Gate position.* It precedes the terminal check, so a terminal run with the shape is also reported as unreadable by recovery assessment.
+
+**Limits.**
+- The opted-in path only stops refusing; it does not yet interpret the shape. Nothing resumes such a run, and `ValidateCheckpointGraph` still rejects Sequence graphs.
+- Terminal runs reconcile as `Terminal` before the gate is consulted, and playback readers are not gated: `SequenceEvidence.TryReconstructPlayback` still refuses a differing scope by its own pin, and `ParallelJoinEvidence` skips scoped events (see the older-reader characterization above). Studio's run snapshot projections are not gated.
+- Nested child runs whose own iterators hold a Sequence pass scope are not matched; only the root definition's iterators are.
+- No older binary was executed. Unblockers 5, 6 and the fresh three-role review remain open.

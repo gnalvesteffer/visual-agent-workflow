@@ -46,6 +46,13 @@ continue at that pass with the same node and iteration evidence as an uninterrup
 stays rejected before admission. This slice is not exposed by Studio and does not cover node stepping. See
 [decision 0070](decisions/0070-bounded-array-iteration-contract.md).
 
+`CheckpointWorkflowHostOptions.AllowForEachSequencePassEvidence` (default off) gates a future evidence shape:
+`sequence.*` events scoped to an iterator pass (`{iteratorNodeId}/{pass}`). No run records it today, because a Sequence in
+a For Each or Loop is still rejected. A reader without the opt-in, including the options-free
+`WorkflowCheckpointRecovery.Assess` and reconciliation of non-terminal runs, refuses such history with the named reason
+`foreach.sequence.pass-scoped-evidence` rather than misreading it. Root (null) and child-call scopes such as `each/1/call`
+are existing shapes and unaffected. See [decision 0070](decisions/0070-bounded-array-iteration-contract.md).
+
 Schema 2.0 typed-array graphs remain outside checkpoint recovery. Array-only
 dataflow does not match the deterministic checkpoint graph shapes, and Core
 rejects typed arrays combined with loop or variable state before checkpoint

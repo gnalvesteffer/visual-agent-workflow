@@ -447,7 +447,7 @@ public sealed partial class WorkflowRunner
                     path.ChildRevisionId, path.ChildContentHash)), StringComparer.Ordinal);
         var coordinator = sequenceDispatchSession?.Coordinator ?? new SequenceRuntimeCoordinator(sequenceInvocationId, plan.SequenceNodeId,
             plan.Outputs.Select(output => output.OutputId).ToArray(), connectionIds, plan.AllowSingleOutput,
-            callSettlements, sequenceDispatchSession?.ActivationFrame.ScopeId)
+            callSettlements, sequenceDispatchSession?.ActivationFrame.ScopeId ?? passScopeId)
         {
             DrainInFlightOutputs = true,
             AbandonableStop = onAbandonableSequenceStop
