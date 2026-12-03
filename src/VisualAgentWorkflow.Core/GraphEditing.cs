@@ -1317,58 +1317,76 @@ public static class GraphEditing
     public static WorkflowDefinition AddInputShapeField(WorkflowDefinition definition, string inputId)
     {
         var (input, fields) = ShapeFields(definition, inputId);
-        if (fields.Length >= JsonObjectShapeLimits.MaximumFields)
-            throw new ArgumentException($"A JSON object shape can declare at most {JsonObjectShapeLimits.MaximumFields} fields.", nameof(inputId));
-        string fieldId;
-        do fieldId = "field-" + Guid.NewGuid().ToString("N")[..8];
-        while (fields.Any(field => field.Id == fieldId));
-        return WithShape(definition, inputId, input, fields.Add(new(fieldId, $"Field {fields.Length + 1}", WorkflowDataTypes.String, true)));
+        return WithShape(definition, inputId, input, JsonObjectShapeFieldEditing.Add(fields, nameof(inputId)));
+    }
+
+    /// <summary>
+    /// The shape that the data sinks wired from a json Input's <c>out</c> pin require: a shaped function-call input pin or the entry
+    /// Input of a pinned child workflow. Null when no sink requires one, or when the sinks disagree.
+    /// </summary>
+    public static JsonObjectShape? RequiredShapeFromSink(WorkflowDefinition definition, string inputId)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        var shapes = definition.Connections.Values
+            .Where(edge => edge.Kind == "data" && edge.Source.NodeId == inputId && edge.Source.PortId == "out" &&
+                           definition.Nodes.TryGetValue(edge.Target.NodeId, out var sink) && sink is not null)
+            .Select(edge => (Sink: definition.Nodes[edge.Target.NodeId], edge.Target.PortId))
+            .Select(pair => pair.Sink.Type switch
+            {
+                NodeTypes.FunctionCall => JsonObjectShapes.FunctionCallInputShape(pair.Sink, pair.PortId),
+                NodeTypes.WorkflowCall when pair.PortId == "in" => JsonObjectShapes.CallInputShape(pair.Sink),
+                _ => null
+            })
+            .Where(shape => shape is not null).Select(shape => shape!).ToList();
+        return shapes.Count > 0 && shapes.All(shape => JsonObjectShapes.CheckCompatible(shapes[0], shape) is null) ? shapes[0] : null;
+    }
+
+    /// <summary>Gives a json Input the shape that its connected call requires, the Input-side counterpart of <see cref="SetOutputShapeFromSource"/>.</summary>
+    public static WorkflowDefinition SetInputShapeFromSink(WorkflowDefinition definition, string inputId)
+    {
+        var (input, _) = ShapeFields(definition, inputId);
+        var shape = RequiredShapeFromSink(definition, inputId)
+            ?? throw new ArgumentException("Connect the Input to a function call or workflow call that requires a shape first.", nameof(inputId));
+        return ReplaceNode(definition, inputId, input with { InputShape = shape });
     }
 
     /// <summary>Removes one shape field; removing the last field removes the shape. Rejected while an object get node reads the field.</summary>
     public static WorkflowDefinition RemoveInputShapeField(WorkflowDefinition definition, string inputId, string fieldId)
     {
         var (input, fields) = ShapeFields(definition, inputId);
-        var index = FieldIndex(fields, fieldId);
+        JsonObjectShapeFieldEditing.IndexOf(fields, fieldId);
         RequireNoFieldReaders(definition, inputId, fieldId, "removed");
-        return WithShape(definition, inputId, input, fields.RemoveAt(index));
+        return WithShape(definition, inputId, input, JsonObjectShapeFieldEditing.Remove(fields, fieldId));
     }
 
     /// <summary>Moves one shape field up (-1) or down (+1). Order is display-only: wiring and values address fields by ID.</summary>
     public static WorkflowDefinition MoveInputShapeField(WorkflowDefinition definition, string inputId, string fieldId, int direction)
     {
-        if (direction is not (-1 or 1)) throw new ArgumentOutOfRangeException(nameof(direction));
         var (input, fields) = ShapeFields(definition, inputId);
-        var index = FieldIndex(fields, fieldId);
-        var destination = index + direction;
-        if (destination < 0 || destination >= fields.Length) throw new ArgumentException("The field cannot move past the start or end of the shape.", nameof(direction));
-        var moved = fields.RemoveAt(index).Insert(destination, fields[index]);
-        return WithShape(definition, inputId, input, moved);
+        return WithShape(definition, inputId, input, JsonObjectShapeFieldEditing.Move(fields, fieldId, direction));
     }
 
     /// <summary>Changes only the display name; the field ID, wiring and accepted values are untouched.</summary>
     public static WorkflowDefinition RenameInputShapeField(WorkflowDefinition definition, string inputId, string fieldId, string name)
     {
         var (input, fields) = ShapeFields(definition, inputId);
-        var index = FieldIndex(fields, fieldId);
-        return WithShape(definition, inputId, input, fields.SetItem(index, fields[index] with { Name = name?.Trim() ?? string.Empty }));
+        return WithShape(definition, inputId, input, JsonObjectShapeFieldEditing.Rename(fields, fieldId, name));
     }
 
     /// <summary>Changes the scalar type of a field. Rejected while an object get node reads it, since its pin type would diverge.</summary>
     public static WorkflowDefinition SetInputShapeFieldType(WorkflowDefinition definition, string inputId, string fieldId, string type)
     {
         var (input, fields) = ShapeFields(definition, inputId);
-        var index = FieldIndex(fields, fieldId);
+        var index = JsonObjectShapeFieldEditing.IndexOf(fields, fieldId);
         if (!JsonObjectShapes.IsFieldType(type)) throw new ArgumentException("Choose string, integer, number or boolean.", nameof(type));
         if (fields[index].Type != type) RequireNoFieldReaders(definition, inputId, fieldId, "retyped");
-        return WithShape(definition, inputId, input, fields.SetItem(index, fields[index] with { Type = type }));
+        return WithShape(definition, inputId, input, JsonObjectShapeFieldEditing.SetType(fields, fieldId, type));
     }
 
     public static WorkflowDefinition SetInputShapeFieldRequired(WorkflowDefinition definition, string inputId, string fieldId, bool required)
     {
         var (input, fields) = ShapeFields(definition, inputId);
-        var index = FieldIndex(fields, fieldId);
-        return WithShape(definition, inputId, input, fields.SetItem(index, fields[index] with { Required = required }));
+        return WithShape(definition, inputId, input, JsonObjectShapeFieldEditing.SetRequired(fields, fieldId, required));
     }
 
     /// <summary>The fields an object get node can read: those of the shaped Input, or of the shaped child Output behind a workflow call, connected directly to its <c>in</c> pin.</summary>
@@ -1397,12 +1415,6 @@ public static class GraphEditing
             !definition.Nodes.TryGetValue(inputId, out var input) || input is not { Type: NodeTypes.Input, InputDataType: WorkflowDataTypes.Json })
             throw new ArgumentException("A JSON object shape belongs to a json Input node in a schema 2.0 workflow.", nameof(inputId));
         return (input, input.InputShape is { Fields.IsDefault: false } shape ? shape.Fields : []);
-    }
-
-    private static int FieldIndex(ImmutableArray<JsonObjectFieldShape> fields, string fieldId)
-    {
-        var index = fields.Select((field, position) => (field, position)).FirstOrDefault(pair => pair.field.Id == fieldId, (null!, -1)).position;
-        return index >= 0 ? index : throw new ArgumentException($"The shape declares no field '{fieldId}'.", nameof(fieldId));
     }
 
     private static WorkflowDefinition WithShape(WorkflowDefinition definition, string inputId, NodeDefinition input, ImmutableArray<JsonObjectFieldShape> fields)

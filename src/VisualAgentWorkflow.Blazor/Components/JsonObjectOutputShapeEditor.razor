@@ -1,0 +1,35 @@
+@inherits ShapeControlComponent
+@using System.Collections.Immutable
+@using VisualAgentWorkflow.Core
+
+@* Shared Output-side shape control: an Output never edits fields, it copies the shape guaranteed by the shaped source wired to it (Decision 0082). *@
+<fieldset class="vaw-object-shape" disabled="@Disabled">
+    <legend>Output shape (@Fields.Length of @JsonObjectShapeLimits.MaximumFields fields)</legend>
+    @if (Fields.IsEmpty)
+    { <p class="vaw-help">@EmptyHelp</p> }
+    else
+    {
+        <ul class="vaw-help" aria-label="Output shape fields">
+            @foreach (var field in Fields)
+            { <li @key="field.Id"><code>@field.Id</code> @field.Name · @field.Type@(field.Required ? "" : " · optional")</li> }
+        </ul>
+        <p class="vaw-help">@DeclaredHelp</p>
+    }
+    @* With no shaped source the button is disabled and cannot take focus, so only the explanatory sentence carries the focus target. *@
+    <button type="button" disabled="@(Disabled || !HasConnectedShape)" data-shape-control="@(HasConnectedShape ? OutputCopyKey : null)" @onclick="() => UseConnected.InvokeAsync()">@(Fields.IsEmpty ? "Use the connected shape" : "Replace with the connected shape")</button>
+    @if (!HasConnectedShape)
+    { <p class="vaw-help" tabindex="-1" data-shape-control="@OutputCopyKey">@NoSourceHelp</p> }
+    @if (!Fields.IsEmpty)
+    { <button type="button" disabled="@Disabled" @onclick="() => EditThenFocus(Remove, OutputCopyKey)">Remove output shape</button> }
+</fieldset>
+
+@code {
+    [Parameter] public ImmutableArray<JsonObjectFieldShape> Fields { get; set; } = [];
+    [Parameter] public bool HasConnectedShape { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string EmptyHelp { get; set; } = "No shape: any valid JSON is returned. Copy the connected shape to return a closed object whose field IDs a calling workflow can read with Get object field.";
+    [Parameter] public string DeclaredHelp { get; set; } = "The value is checked against this shape and returned with its keys in field ID order. Fields are edited on the connected shaped Input.";
+    [Parameter] public string NoSourceHelp { get; set; } = "Wire this Output from a shaped JSON Input, or from a workflow call whose child Output declares a shape, to copy it.";
+    [Parameter] public EventCallback UseConnected { get; set; }
+    [Parameter] public EventCallback Remove { get; set; }
+}

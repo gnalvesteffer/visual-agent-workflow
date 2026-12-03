@@ -1413,7 +1413,11 @@
         creatingNewGraphFunction = false;
         creationDirectory = null;
         graphFunctionDirty = false;
-        message = $"Saved graph function revision {saved.Item.Function.Definition.FunctionId}@{saved.Item.Function.Definition.Version}.";
+        var savedFunction = saved.Item.Function;
+        message = $"Saved graph function revision {savedFunction.Definition.FunctionId}@{savedFunction.Definition.Version} (function content hash {savedFunction.ContentHash[..8]})." +
+            (savedFunction.Definition.Inputs.Values.Concat(savedFunction.Definition.Outputs.Values).Any(port => port.Shape is not null)
+                ? " Its port shapes are part of this revision: workflow calls pinned to an earlier revision keep their old shape until you replace the call with this one."
+                : "");
         error = null;
     }
 

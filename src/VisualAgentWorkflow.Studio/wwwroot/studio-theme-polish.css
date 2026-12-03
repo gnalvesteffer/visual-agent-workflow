@@ -471,7 +471,7 @@
 .vaw-ide-main .vaw-project-folder-editor .vaw-function-interface > summary { font-size: .72rem; }
 .vaw-ide-main .vaw-project-folder-editor .vaw-function-interface .vaw-layout-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; margin-block-start: .45rem; }
 .vaw-ide-main .vaw-project-folder-editor .vaw-function-interface .vaw-layout-columns > section { padding: .55rem; }
-.vaw-ide-main .vaw-project-folder-editor .vaw-function-interface .vaw-function-port { display: flex; align-items: end; gap: .4rem; }
+.vaw-ide-main .vaw-project-folder-editor .vaw-function-interface .vaw-function-port { display: flex; flex-wrap: wrap; align-items: end; gap: .4rem; }
 .vaw-ide-main .vaw-project-folder-editor .vaw-graph-editor { flex: 0 0 auto; min-block-size: 34rem; }
 .vaw-ide-main .vaw-project-folder-editor .vaw-function-editor .vaw-canvas-workspace { min-block-size: 0; }
 .vaw-ide-main .vaw-project-folder-editor .vaw-function-editor .vaw-canvas-viewport { block-size: min(55vh, 42rem); min-block-size: 26rem; }

@@ -501,6 +501,10 @@
 .vaw-function-interface .vaw-layout-columns > section { min-inline-size: 0; border: 1px solid var(--vaw-color-border); border-radius: .35rem; padding: 1rem; }
 .vaw-function-interface h3 { margin-block: 0 .7rem; font-size: .95rem; }
 .vaw-function-port, .vaw-function-add-port { display: grid; grid-template-columns: minmax(8rem, 1fr) auto auto; gap: .6rem; align-items: end; padding-block: .5rem; border-block-start: 1px solid var(--vaw-color-border); }
+.vaw-function-port-group { border-block-start: 1px solid var(--vaw-color-border); }
+.vaw-function-port-group > .vaw-function-port { border-block-start: 0; }
+.vaw-function-port-group > .vaw-object-shape { margin-block: .25rem .75rem; }
+.vaw-function-port > label:has(select), .vaw-function-add-port > label:has(select) { min-inline-size: 7.5rem; }
 .vaw-function-port > span { padding-block: .7rem; color: var(--vaw-color-muted); font-size: .8125rem; }
 .vaw-function-port label input, .vaw-function-add-port :where(input, select) { margin-block-start: .25rem; }
 .vaw-function-add-port { grid-template-columns: repeat(3, minmax(5rem, 1fr)) auto; margin-block-start: .75rem; padding-block-start: 1rem; }

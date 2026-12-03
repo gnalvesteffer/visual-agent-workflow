@@ -134,6 +134,8 @@ public sealed class ShapedJsonEditorRenderingTests
         definition = definition with { Nodes = definition.Nodes.SetItem("input", definition.Nodes["input"] with { InputShape = null }) };
         var unsourced = await RenderSelected(definition, "output");
         Assert.Matches("<p[^>]*tabindex=\"-1\"[^>]*data-shape-control=\"output-copy\"|<p[^>]*data-shape-control=\"output-copy\"[^>]*tabindex=\"-1\"", unsourced);
+        // A disabled button cannot take focus and used to match first, so focus fell to the page body after Remove output shape.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(unsourced, "data-shape-control=\"output-copy\""));
     }
 
     [Fact]
@@ -191,5 +193,41 @@ public sealed class ShapedJsonEditorRenderingTests
         var html = await renderer.Dispatcher.InvokeAsync(root.ToHtmlString);
         Assert.Contains("The graph edit is invalid", html);
         Assert.Contains("Array element type for length", html);
+    }
+
+    private static WorkflowDefinition FunctionCaller(JsonObjectShape? inputShape)
+    {
+        var function = ShapedFunctionPortEditorRenderingTests.Passthrough();
+        return new(WorkflowSchemaVersions.UnifiedWorkflowGraph, "caller", "input",
+            ImmutableSortedDictionary<string, NodeDefinition>.Empty
+                .Add("input", new(NodeTypes.Input, "1.0.0") { InputDataType = "json", InputShape = inputShape })
+                .Add("call", new(NodeTypes.FunctionCall, "1.0.0") { GraphFunction = new(function, GraphFunctionJson.ComputeHash(function)) })
+                .Add("output", new(NodeTypes.Output, "1.0.0") { OutputDataType = "json", OutputShape = inputShape }),
+            ImmutableSortedDictionary<string, ConnectionDefinition>.Empty
+                .Add("a", new(new("input", "out"), new("call", "order"), "data"))
+                .Add("b", new(new("call", "order"), new("output", "in"), "data")))
+        { ExecutionConnections = ImmutableSortedDictionary<string, ConnectionDefinition>.Empty.Add("x", new(new("input", "then"), new("output", "execute"), "execution")) };
+    }
+
+    [Fact]
+    public async Task An_input_wired_to_a_shaped_function_call_offers_to_adopt_the_shape_the_call_requires()
+    {
+        var html = await RenderSelected(FunctionCaller(inputShape: null), "input");
+        Assert.Contains("Use the shape the connected call requires", html);
+        Assert.Contains("data-shape-control=\"adopt\"", html);
+        var matching = await RenderSelected(FunctionCaller(ShapedFunctionPortEditorRenderingTests.Shape()), "input");
+        Assert.DoesNotContain("Use the shape the connected call requires", matching);
+    }
+
+    [Fact]
+    public async Task The_function_call_inspector_lists_each_port_shape_read_only()
+    {
+        var html = await RenderSelected(FunctionCaller(ShapedFunctionPortEditorRenderingTests.Shape()), "call");
+        Assert.Contains("JSON object", html);
+        Assert.Contains("Shape of input Order", html);
+        Assert.Contains("Shape of output Order", html);
+        Assert.Contains("<code>quantity</code>", html);
+        Assert.Contains("read-only here", html);
+        Assert.DoesNotContain("Display name for field", html);
     }
 }

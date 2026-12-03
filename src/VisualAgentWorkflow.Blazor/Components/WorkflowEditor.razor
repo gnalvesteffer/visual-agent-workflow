@@ -137,52 +137,17 @@
                         }
                         @if (IsUnifiedGraph && node.InputDataType == WorkflowDataTypes.Json)
                         {
-                            var shapeFields = node.InputShape is { Fields.IsDefault: false } declaredShape ? declaredShape.Fields : [];
-                            <fieldset class="vaw-object-shape" disabled="@Disabled">
-                                <legend>Object shape (@shapeFields.Length of @JsonObjectShapeLimits.MaximumFields fields)</legend>
-                                @if (shapeFields.IsEmpty)
-                                { <p class="vaw-help">No shape: any valid JSON is accepted. Declare fields to accept only a closed object and read its fields with Get object field.</p> }
-                                else
-                                { <p class="vaw-help">Run input must be one JSON object with exactly these fields. Fields are wired by their generated ID, so renaming never breaks a connection.</p> }
-                                @for (var fieldIndex = 0; fieldIndex < shapeFields.Length; fieldIndex++)
-                                {
-                                    var shapeField = shapeFields[fieldIndex];
-                                    var position = fieldIndex;
-                                    <fieldset class="vaw-shape-field" @key="shapeField.Id" disabled="@Disabled">
-                                        <legend>Field @(position + 1) · <code>@shapeField.Id</code></legend>
-                                        <label>Display name
-                                            <input aria-label="Display name for field @shapeField.Id" value="@shapeField.Name" maxlength="@JsonObjectShapeLimits.MaximumNameCharacters"
-                                                   @onchange="args => Edit(() => GraphEditing.RenameInputShapeField(Definition, id, shapeField.Id, args.Value?.ToString() ?? string.Empty))" disabled="@(Disabled || ReadOnly)" />
-                                        </label>
-                                        <div class="vaw-shape-field-row">
-                                            <label>Type
-                                                <select aria-label="Type for field @shapeField.Id" value="@shapeField.Type"
-                                                        @onchange="args => Edit(() => GraphEditing.SetInputShapeFieldType(Definition, id, shapeField.Id, args.Value?.ToString() ?? string.Empty))" disabled="@(Disabled || ReadOnly)">
-                                                    <option value="string">Text</option><option value="integer">Integer</option><option value="number">Number</option><option value="boolean">Boolean</option>
-                                                </select>
-                                            </label>
-                                            <label class="vaw-check"><input type="checkbox" aria-label="Field @shapeField.Id is required" checked="@shapeField.Required"
-                                                   @onchange="args => Edit(() => GraphEditing.SetInputShapeFieldRequired(Definition, id, shapeField.Id, args.Value is true))" disabled="@(Disabled || ReadOnly)" /> Required</label>
-                                        </div>
-                                        @if (!ReadOnly)
-                                        {
-                                            <div class="vaw-controls">
-                                                <button type="button" aria-label="Move field @shapeField.Id up" disabled="@(Disabled || position == 0)" data-shape-control="@ShapeUp(shapeField.Id)"
-                                                        @onclick="() => ShapeEdit(() => GraphEditing.MoveInputShapeField(Definition, id, shapeField.Id, -1), position - 1 == 0 ? ShapeDown(shapeField.Id) : ShapeUp(shapeField.Id))">Move up</button>
-                                                <button type="button" aria-label="Move field @shapeField.Id down" disabled="@(Disabled || position == shapeFields.Length - 1)" data-shape-control="@ShapeDown(shapeField.Id)"
-                                                        @onclick="() => ShapeEdit(() => GraphEditing.MoveInputShapeField(Definition, id, shapeField.Id, 1), position + 1 == shapeFields.Length - 1 ? ShapeUp(shapeField.Id) : ShapeDown(shapeField.Id))">Move down</button>
-                                                <button type="button" aria-label="Remove field @shapeField.Id" disabled="@Disabled" data-shape-control="@ShapeRemove(shapeField.Id)"
-                                                        @onclick="() => ShapeEdit(() => GraphEditing.RemoveInputShapeField(Definition, id, shapeField.Id), position + 1 < shapeFields.Length ? ShapeRemove(shapeFields[position + 1].Id) : position > 0 ? ShapeRemove(shapeFields[position - 1].Id) : ShapeAdd)">Remove</button>
-                                            </div>
-                                        }
-                                    </fieldset>
-                                }
-                                @if (!ReadOnly)
-                                {
-                                    <button type="button" disabled="@(Disabled || shapeFields.Length >= JsonObjectShapeLimits.MaximumFields)" data-shape-control="@ShapeAdd"
-                                            @onclick="() => ShapeEdit(() => GraphEditing.AddInputShapeField(Definition, id), ShapeAdd)">@(shapeFields.IsEmpty ? "Declare object shape" : "Add field")</button>
-                                }
-                            </fieldset>
+                            <JsonObjectShapeEditor Fields="@(node.InputShape is { Fields.IsDefault: false } declaredShape ? declaredShape.Fields : [])" ReadOnly="ReadOnly" Disabled="Disabled"
+                                                   CanAdopt="@(GraphEditing.RequiredShapeFromSink(Definition, id) is { } requiredShape && (node.InputShape is null || JsonObjectShapes.CheckCompatible(node.InputShape, requiredShape) is not null))"
+                                                   AdoptLabel="Use the shape the connected call requires"
+                                                   AdoptHelp="A function call or workflow call needs exactly its own field IDs. Adopting copies that shape onto this Input, replacing the fields above."
+                                                   Adopt="() => Edit(() => GraphEditing.SetInputShapeFromSink(Definition, id))"
+                                                   Add="() => Edit(() => GraphEditing.AddInputShapeField(Definition, id))"
+                                                   Remove="fieldId => Edit(() => GraphEditing.RemoveInputShapeField(Definition, id, fieldId))"
+                                                   Move="move => Edit(() => GraphEditing.MoveInputShapeField(Definition, id, move.FieldId, move.Direction))"
+                                                   Rename="rename => Edit(() => GraphEditing.RenameInputShapeField(Definition, id, rename.FieldId, rename.Name))"
+                                                   ChangeType="change => Edit(() => GraphEditing.SetInputShapeFieldType(Definition, id, change.FieldId, change.Type))"
+                                                   ChangeRequired="change => Edit(() => GraphEditing.SetInputShapeFieldRequired(Definition, id, change.FieldId, change.Required))" />
                         }
                     }
                     else if (node.Type == NodeTypes.Input && !ReadOnly)
@@ -204,27 +169,11 @@
                         { <p class="vaw-help">Returns a JSON array value with exact @ArrayElementTypeLabel(node.OutputDataType) element typing; limited to 64 items and 16 KiB.</p> }
                         @if (node.OutputDataType == WorkflowDataTypes.Json)
                         {
-                            var outputShapeFields = node.OutputShape is { Fields.IsDefault: false } declaredOutputShape ? declaredOutputShape.Fields : [];
                             var connectedShape = Definition.Connections.Values.FirstOrDefault(edge => edge.Target.NodeId == id && edge.Target.PortId == "in") is { } outputEdge
                                 ? JsonObjectShapes.SourceShape(Definition, outputEdge.Source) : null;
-                            <fieldset class="vaw-object-shape" disabled="@Disabled">
-                                <legend>Output shape (@outputShapeFields.Length of @JsonObjectShapeLimits.MaximumFields fields)</legend>
-                                @if (outputShapeFields.IsEmpty)
-                                { <p class="vaw-help">No shape: any valid JSON is returned. Copy the connected shape to return a closed object whose field IDs a calling workflow can read with Get object field.</p> }
-                                else
-                                {
-                                    <ul class="vaw-help" aria-label="Output shape fields">
-                                        @foreach (var outputField in outputShapeFields)
-                                        { <li @key="outputField.Id"><code>@outputField.Id</code> @outputField.Name · @outputField.Type@(outputField.Required ? "" : " · optional")</li> }
-                                    </ul>
-                                    <p class="vaw-help">The value is checked against this shape and returned with its keys in field ID order. Fields are edited on the connected shaped Input.</p>
-                                }
-                                <button type="button" disabled="@(Disabled || connectedShape is null)" data-shape-control="@ShapeOutputCopy" @onclick="() => Edit(() => GraphEditing.SetOutputShapeFromSource(Definition, id))">@(outputShapeFields.IsEmpty ? "Use the connected shape" : "Replace with the connected shape")</button>
-                                @if (connectedShape is null)
-                                { <p class="vaw-help" tabindex="-1" data-shape-control="@ShapeOutputCopy">Wire this Output from a shaped JSON Input, or from a workflow call whose child Output declares a shape, to copy it.</p> }
-                                @if (!outputShapeFields.IsEmpty)
-                                { <button type="button" disabled="@Disabled" @onclick="() => ShapeEdit(() => GraphEditing.RemoveOutputShape(Definition, id), ShapeOutputCopy)">Remove output shape</button> }
-                            </fieldset>
+                            <JsonObjectOutputShapeEditor Fields="@(node.OutputShape is { Fields.IsDefault: false } declaredOutputShape ? declaredOutputShape.Fields : [])" HasConnectedShape="connectedShape is not null" Disabled="Disabled"
+                                                         UseConnected="() => Edit(() => GraphEditing.SetOutputShapeFromSource(Definition, id))"
+                                                         Remove="() => Edit(() => GraphEditing.RemoveOutputShape(Definition, id))" />
                         }
                     }
                     else if (node.Type == NodeTypes.ObjectGet)
@@ -333,10 +282,12 @@
                                 <dt>Content hash</dt><dd><code>@function.ContentHash</code></dd>
                             </dl>
                             <h5>Inputs</h5>
-                            <ul>@foreach (var (portId, port) in function.Definition.Inputs) { <li>@port.DisplayName · <code>@portId</code> · @port.DataType</li> }</ul>
+                            <ul>@foreach (var (portId, port) in function.Definition.Inputs) { <li>@port.DisplayName · <code>@portId</code> · @PortTypeLabel(port)@if (port.Shape is { Fields.IsDefault: false } inputShape) { <JsonObjectShapeSummary Fields="inputShape.Fields" Label="@($"Shape of input {port.DisplayName}")" /> }</li> }</ul>
                             <h5>Outputs</h5>
-                            <ul>@foreach (var (portId, port) in function.Definition.Outputs) { <li>@port.DisplayName · <code>@portId</code> · @port.DataType</li> }</ul>
-                            <p class="vaw-help">This call is a lazy data node, not an execution step. The exact function graph is embedded in this workflow revision. Studio does not yet provide a separate function library/editor.</p>
+                            <ul>@foreach (var (portId, port) in function.Definition.Outputs) { <li>@port.DisplayName · <code>@portId</code> · @PortTypeLabel(port)@if (port.Shape is { Fields.IsDefault: false } outputShape) { <JsonObjectShapeSummary Fields="outputShape.Fields" Label="@($"Shape of output {port.DisplayName}")" /> }</li> }</ul>
+                            <p class="vaw-help">This call is a lazy data node, not an execution step. The exact function graph is embedded in this workflow revision.</p>
+                            @if (function.Definition.Inputs.Values.Concat(function.Definition.Outputs.Values).Any(port => port.Shape is not null))
+                            { <p class="vaw-help">Shapes are part of this pinned revision and are read-only here. Editing a shape in the function library saves a new version with a new content hash, so this call keeps its pin until you replace it.</p> }
                         </fieldset>
                     }
                     else if (node.Type == NodeTypes.WorkflowInterfaceCall)
@@ -1177,24 +1128,11 @@
         if (id.Length == 0) return Task.CompletedTask;
         if (selectedNode != id) selectedPort = CanvasPorts(Definition.Nodes[id])
             .FirstOrDefault(port => port.Direction == WorkflowPortDirection.Output)?.Id ?? "out"; selectedNode = id; LoadRendezvousEditorState(id); return Task.CompletedTask; }
-    // Two focus losses are repaired here. Reordering or removing a keyed shape field moves or recreates its buttons, and a
-    // rejected edit must recreate the inspector controls so a select or input shows the value the definition still holds
-    // (Blazor sees no change to the bound value and would otherwise leave the user's rejected choice on screen).
-    private string? pendingShapeFocus;
+    // A rejected edit must recreate the inspector controls so a select or input shows the value the definition still holds
+    // (Blazor sees no change to the bound value and would otherwise leave the user's rejected choice on screen); keyboard focus is
+    // restored by aria-label. Shape controls restore their own focus (ShapeControlComponent).
     private string? pendingLabelFocus;
     private int rejectedEdits;
-    private const string ShapeAdd = "add";
-    // The Output's copy-shape control (or, with no shaped source, the sentence explaining why) takes focus once Remove output shape disappears.
-    private const string ShapeOutputCopy = "output-copy";
-    private static string ShapeUp(string fieldId) => "up:" + fieldId;
-    private static string ShapeDown(string fieldId) => "down:" + fieldId;
-    private static string ShapeRemove(string fieldId) => "remove:" + fieldId;
-
-    private Task ShapeEdit(Func<WorkflowDefinition> change, string focusKey)
-    {
-        pendingShapeFocus = focusKey;
-        return Edit(change);
-    }
 
     private async Task RefreshInspectorAfterRejection()
     {
@@ -1215,17 +1153,14 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (pendingShapeFocus is { } shapeKey)
-        {
-            pendingShapeFocus = null;
-            await InteractionModuleCall<bool>("focusShapeControl", shapeKey);
-        }
         if (pendingLabelFocus is { } label)
         {
             pendingLabelFocus = null;
             await InteractionModuleCall<bool>("focusByAriaLabel", label);
         }
     }
+
+    private static string PortTypeLabel(GraphFunctionPort port) => port.DataType == WorkflowDataTypes.Json ? "JSON object" : port.DataType;
 
     private string ObjectGetSummary(string id, NodeDefinition node)
     {

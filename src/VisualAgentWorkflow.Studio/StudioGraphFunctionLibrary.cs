@@ -94,7 +94,7 @@ public sealed class StudioGraphFunctionLibrary : IGraphFunctionAuthoringCatalog
     {
         if (asset.FormatVersion != StudioGraphFunctionAsset.CurrentFormatVersion || asset.Item?.Function is not { } configuration || asset.Layout is null ||
             !GraphFunctionJson.Validate(configuration.Definition, allowNumber: true, allowNumberAdd: true,
-                allowPrimitiveArrays: true, allowJsonArrays: true).IsEmpty ||
+                allowPrimitiveArrays: true, allowJsonArrays: true, allowJsonPorts: true).IsEmpty ||
             configuration.ContentHash != GraphFunctionJson.ComputeHash(configuration.Definition)) return false;
         try
         {
@@ -144,7 +144,7 @@ public sealed class StudioGraphFunctionLibrary : IGraphFunctionAuthoringCatalog
     {
         ArgumentNullException.ThrowIfNull(function);
         var issues = GraphFunctionJson.Validate(function, allowNumber: true, allowNumberAdd: true,
-            allowPrimitiveArrays: true, allowJsonArrays: true);
+            allowPrimitiveArrays: true, allowJsonArrays: true, allowJsonPorts: true);
         if (!issues.IsEmpty) throw new ArgumentException(string.Join(" ", issues.Select(issue => issue.Message)));
         ValidateFolder(folder);
     }

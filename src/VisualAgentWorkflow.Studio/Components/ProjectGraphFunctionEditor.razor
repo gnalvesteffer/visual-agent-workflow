@@ -18,19 +18,25 @@
     <details class="vaw-function-interface" open>
         <summary>Function interface <span class="vaw-help">@inputPorts.Count inputs · @outputPorts.Count outputs</span></summary>
         <div class="vaw-layout-columns">
-                    <section aria-label="Function inputs"><h3>Inputs</h3>
+            <section aria-label="Function inputs"><h3>Inputs</h3>
                 @foreach (var (portId, port) in inputPorts)
                 {
-                    <div class="vaw-function-port" @key="portId"><label>@portId name <input value="@port.DisplayName" maxlength="160" @onchange="args => RenamePort(true, portId, args)" /></label><label>Type <select value="@port.DataType" @onchange="args => UpdatePortType(true, portId, args)"><option value="string">String</option><option value="boolean">Boolean</option><option value="integer">Integer</option><option value="number">Number</option><option value="array<string>">String array</option><option value="array<boolean>">Boolean array</option><option value="array<integer>">Integer array</option><option value="array<number>">Number array</option><option value="array<json>">JSON array</option></select></label><button type="button" class="vaw-danger-quiet" aria-label="Remove input @port.DisplayName" @onclick="() => RemovePort(true, portId)">Remove</button></div>
+                    <div class="vaw-function-port-group" @key="portId">
+                        <div class="vaw-function-port"><label>@portId name <input value="@port.DisplayName" maxlength="160" @onchange="args => RenamePort(true, portId, args)" /></label><label>Type <select value="@port.DataType" @onchange="args => UpdatePortType(true, portId, args)">@FunctionPortShape.PortTypeOptions</select></label><button type="button" class="vaw-danger-quiet" aria-label="Remove input @port.DisplayName" @onclick="() => RemovePort(true, portId)">Remove</button></div>
+                        <FunctionPortShape Function="functionSnapshot" PortId="@portId" IsInput="true" EditShape="EditShape" />
+                    </div>
                 }
-                    <div class="vaw-function-add-port"><label>Input ID <input maxlength="128" @bind="newInputId" /></label><label>Name <input maxlength="160" @bind="newInputName" /></label><label>Type <select @bind="newInputType"><option value="string">String</option><option value="boolean">Boolean</option><option value="integer">Integer</option><option value="number">Number</option><option value="array<string>">String array</option><option value="array<boolean>">Boolean array</option><option value="array<integer>">Integer array</option><option value="array<number>">Number array</option><option value="array<json>">JSON array</option></select></label><button type="button" class="vaw-secondary" @onclick="() => AddPort(true)">Add input</button></div>
+                <div class="vaw-function-add-port"><label>Input ID <input maxlength="128" @bind="newInputId" /></label><label>Name <input maxlength="160" @bind="newInputName" /></label><label>Type <select @bind="newInputType">@FunctionPortShape.PortTypeOptions</select></label><button type="button" class="vaw-secondary" @onclick="() => AddPort(true)">Add input</button></div>
             </section>
             <section aria-label="Function outputs"><h3>Outputs</h3>
                 @foreach (var (portId, port) in outputPorts)
                 {
-                    <div class="vaw-function-port" @key="portId"><label>@portId name <input value="@port.DisplayName" maxlength="160" @onchange="args => RenamePort(false, portId, args)" /></label><label>Type <select value="@port.DataType" @onchange="args => UpdatePortType(false, portId, args)"><option value="string">String</option><option value="boolean">Boolean</option><option value="integer">Integer</option><option value="number">Number</option><option value="array<string>">String array</option><option value="array<boolean>">Boolean array</option><option value="array<integer>">Integer array</option><option value="array<number>">Number array</option><option value="array<json>">JSON array</option></select></label><button type="button" class="vaw-danger-quiet" aria-label="Remove output @port.DisplayName" @onclick="() => RemovePort(false, portId)">Remove</button></div>
+                    <div class="vaw-function-port-group" @key="portId">
+                        <div class="vaw-function-port"><label>@portId name <input value="@port.DisplayName" maxlength="160" @onchange="args => RenamePort(false, portId, args)" /></label><label>Type <select value="@port.DataType" @onchange="args => UpdatePortType(false, portId, args)">@FunctionPortShape.PortTypeOptions</select></label><button type="button" class="vaw-danger-quiet" aria-label="Remove output @port.DisplayName" @onclick="() => RemovePort(false, portId)">Remove</button></div>
+                        <FunctionPortShape Function="functionSnapshot" PortId="@portId" IsInput="false" EditShape="EditShape" />
+                    </div>
                 }
-                    <div class="vaw-function-add-port"><label>Output ID <input maxlength="128" @bind="newOutputId" /></label><label>Name <input maxlength="160" @bind="newOutputName" /></label><label>Type <select @bind="newOutputType"><option value="string">String</option><option value="boolean">Boolean</option><option value="integer">Integer</option><option value="number">Number</option><option value="array<string>">String array</option><option value="array<boolean>">Boolean array</option><option value="array<integer>">Integer array</option><option value="array<number>">Number array</option><option value="array<json>">JSON array</option></select></label><button type="button" class="vaw-secondary" @onclick="() => AddPort(false)">Add output</button></div>
+                <div class="vaw-function-add-port"><label>Output ID <input maxlength="128" @bind="newOutputId" /></label><label>Name <input maxlength="160" @bind="newOutputName" /></label><label>Type <select @bind="newOutputType">@FunctionPortShape.PortTypeOptions</select></label><button type="button" class="vaw-secondary" @onclick="() => AddPort(false)">Add output</button></div>
             </section>
         </div>
     </details>
@@ -129,7 +135,8 @@
     private string? selectedNode;
     private string? error;
     private bool dirty;
-    private ImmutableArray<ValidationIssue> functionIssues => GraphFunctionJson.Validate(BuildFunction(), allowNumber: true, allowNumberAdd: true, allowPrimitiveArrays: true, allowJsonArrays: true);
+    private GraphFunctionDefinition functionSnapshot => BuildFunction();
+    private ImmutableArray<ValidationIssue> functionIssues => GraphFunctionJson.Validate(BuildFunction(), allowNumber: true, allowNumberAdd: true, allowPrimitiveArrays: true, allowJsonArrays: true, allowJsonPorts: true);
 
     protected override void OnParametersSet()
     {
@@ -272,16 +279,25 @@
     private Task UpdatePortType(bool isInput, string portId, ChangeEventArgs args)
     {
         var type = args.Value?.ToString() ?? "string";
-        if (type is not ("string" or "boolean" or "integer" or "number" or "array<string>" or "array<boolean>" or "array<integer>" or "array<number>" or "array<json>")) return Task.CompletedTask;
-        var ports = isInput ? inputPorts : outputPorts;
-        if (!ports.TryGetValue(portId, out var port)) return Task.CompletedTask;
-        if (isInput) inputPorts = ports.SetItem(portId, port with { DataType = type }); else outputPorts = ports.SetItem(portId, port with { DataType = type });
-        var nodeType = isInput ? NodeTypes.FunctionInput : NodeTypes.FunctionOutput;
-        var boundary = editor.Nodes.FirstOrDefault(pair => pair.Value.Type == nodeType && pair.Value.FunctionPortId == portId);
-        if (boundary.Value is not null)
-            editor = editor with { Nodes = editor.Nodes.SetItem(boundary.Key, isInput ? boundary.Value with { OutputDataType = type } : boundary.Value with { InputDataType = type }) };
+        if (!FunctionPortShape.PortTypes.Any(candidate => candidate.Value == type) || !(isInput ? inputPorts : outputPorts).ContainsKey(portId)) return Task.CompletedTask;
+        ApplyFunction(GraphFunctionShapeEditing.SetPortType(BuildFunction(), isInput, portId, type));
         MarkDirty();
         return Task.CompletedTask;
+    }
+
+    /// <summary>Applies one shape edit to the whole function so the port list, boundary overrides and body stay consistent; a rejected edit reports why and changes nothing.</summary>
+    private Task EditShape(Func<GraphFunctionDefinition, GraphFunctionDefinition> change)
+    {
+        try { ApplyFunction(change(BuildFunction())); error = null; MarkDirty(); }
+        catch (ArgumentException exception) { error = exception.Message; }
+        return Task.CompletedTask;
+    }
+
+    private void ApplyFunction(GraphFunctionDefinition function)
+    {
+        inputPorts = function.Inputs;
+        outputPorts = function.Outputs;
+        editor = editor with { Nodes = function.Nodes, Connections = function.Connections };
     }
 
     private void SetBoundaryLabels()

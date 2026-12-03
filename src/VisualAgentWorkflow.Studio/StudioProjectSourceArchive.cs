@@ -675,7 +675,7 @@ public static class StudioProjectSourceArchive
                     !int.TryParse(file.Version, System.Globalization.CultureInfo.InvariantCulture, out var version) ||
                     function.Definition.FunctionId != file.Id || function.Definition.Version != version ||
                     !ValidFolder(item.Folder) || !GraphFunctionJson.Validate(function.Definition, allowNumber: true, allowNumberAdd: true,
-                        allowPrimitiveArrays: true, allowJsonArrays: true).IsEmpty ||
+                        allowPrimitiveArrays: true, allowJsonArrays: true, allowJsonPorts: true).IsEmpty ||
                     function.ContentHash != GraphFunctionJson.ComputeHash(function.Definition))
                     throw new InvalidDataException($"Project graph function '{file.Path}' is invalid or does not match its manifest entry.");
                 break;

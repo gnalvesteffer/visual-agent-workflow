@@ -739,6 +739,15 @@
 .vaw-properties .vaw-shape-field { display: grid; gap: var(--vaw-space-2); padding: var(--vaw-space-3); border: 1px solid var(--vaw-border); border-radius: var(--vaw-panel-radius); background: color-mix(in srgb, var(--vaw-surface) 72%, var(--vaw-canvas)); }
 .vaw-properties .vaw-shape-field legend { font-weight: 650; overflow-wrap: anywhere; }
 .vaw-properties .vaw-shape-field code { font-size: .75rem; overflow-wrap: anywhere; }
+/* The same editors render outside the inspector (a function port in Studio), so their layout does not depend on .vaw-properties. */
+.vaw-object-shape { display: grid; gap: var(--vaw-space-3, .75rem); min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.vaw-object-shape :where(input:not([type="checkbox"]), select) { inline-size: 100%; min-inline-size: 0; }
+.vaw-object-shape .vaw-controls { margin-block: 0; }
+.vaw-object-shape > legend { padding: 0; font-weight: 650; }
+.vaw-shape-field { display: grid; gap: var(--vaw-space-2, .5rem); min-inline-size: 0; margin: 0; padding: var(--vaw-space-3, .75rem); border: 1px solid var(--vaw-border, var(--vaw-color-border, currentColor)); border-radius: var(--vaw-panel-radius, .35rem); background: color-mix(in srgb, var(--vaw-surface, Canvas) 72%, var(--vaw-canvas, Canvas)); }
+.vaw-shape-field legend { font-weight: 650; overflow-wrap: anywhere; }
+.vaw-shape-field code { font-size: .75rem; overflow-wrap: anywhere; }
+.vaw-shape-summary { margin-block: var(--vaw-space-2, .5rem); padding-inline-start: 1.1rem; }
 .vaw-shape-field-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--vaw-space-3); align-items: end; }
 .vaw-shape-field-row .vaw-check { display: flex; align-items: center; gap: var(--vaw-space-2); white-space: nowrap; min-block-size: 2rem; }
 .vaw-inspector-fields { display: contents; }

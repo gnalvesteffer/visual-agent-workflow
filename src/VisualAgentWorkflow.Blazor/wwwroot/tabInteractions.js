@@ -14,7 +14,7 @@ export function closeModalDialog(dialog) { if (dialog.open) dialog.close(); }
 
 // Restores keyboard focus to a Studio inspector control after a keyed list edit re-created or moved it.
 export function focusShapeControl(key) {
-    document.querySelector(`[data-shape-control="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+    [...document.querySelectorAll(`[data-shape-control="${CSS.escape(key)}"]`)].find(element => !element.disabled)?.focus({ preventScroll: true });
     return true;
 }
 

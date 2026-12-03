@@ -1,0 +1,60 @@
+@using VisualAgentWorkflow.Blazor.Components
+@using VisualAgentWorkflow.Core
+
+@* Shape controls for one json graph-function port, shared by the project folder function editor and the function library page
+   (Decision 0082, function-port shapes). The host owns the function draft; each edit is a pure GraphFunctionShapeEditing call. *@
+@if (Port.DataType == WorkflowDataTypes.Json)
+{
+    var fields = Port.Shape is { Fields.IsDefault: false } shape ? shape.Fields : [];
+    @if (IsInput)
+    {
+        <JsonObjectShapeEditor KeyPrefix="@($"in:{PortId}:")" Fields="fields"
+                               EmptyHelp="A JSON input needs a shape: declare at least one field. Callers must pass one object with exactly these fields, and the body reads them with Get object field."
+                               DeclaredHelp="Callers must pass one JSON object with exactly these fields. Fields are wired by their generated ID, so renaming never breaks a connection. Changing a shape saves a new version with a new content hash; workflows that pin an older revision keep working until you update the pin."
+                               Add="() => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.AddField(function, PortId))"
+                               Remove="fieldId => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.RemoveField(function, PortId, fieldId))"
+                               Move="move => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.MoveField(function, PortId, move.FieldId, move.Direction))"
+                               Rename="rename => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.RenameField(function, PortId, rename.FieldId, rename.Name))"
+                               ChangeType="change => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.SetFieldType(function, PortId, change.FieldId, change.Type))"
+                               ChangeRequired="change => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.SetFieldRequired(function, PortId, change.FieldId, change.Required))" />
+    }
+    else
+    {
+        <JsonObjectOutputShapeEditor KeyPrefix="@($"out:{PortId}:")" Fields="fields"
+                                     HasConnectedShape="GraphFunctionShapeEditing.ConnectedShape(Function, PortId) is not null"
+                                     EmptyHelp="A JSON output needs a shape. Wire this Output directly from a shaped JSON input, then use its shape; a calling workflow can read the fields with Get object field."
+                                     DeclaredHelp="The returned object keeps exactly this shape. If you edit the shaped input afterwards, replace this shape with the connected one again; the pair must match to save."
+                                     NoSourceHelp="Wire this Output directly from a shaped JSON input to copy its shape."
+                                     UseConnected="() => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.SetOutputShapeFromSource(function, PortId))"
+                                     Remove="() => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.RemoveOutputShape(function, PortId))" />
+    }
+}
+
+@code {
+    /// <summary>Every port type a function can declare, in picker order; shared so both function editors offer the same list.</summary>
+    public static readonly (string Value, string Label)[] PortTypes =
+    [
+        ("string", "String"), ("boolean", "Boolean"), ("integer", "Integer"), ("number", "Number"),
+        ("array<string>", "String array"), ("array<boolean>", "Boolean array"), ("array<integer>", "Integer array"), ("array<number>", "Number array"),
+        ("array<json>", "JSON array"), (WorkflowDataTypes.Json, "JSON object")
+    ];
+
+    public static readonly RenderFragment PortTypeOptions = builder =>
+    {
+        var index = 0;
+        foreach (var (value, label) in PortTypes)
+        {
+            builder.OpenElement(index++, "option");
+            builder.AddAttribute(index++, "value", value);
+            builder.AddContent(index++, label);
+            builder.CloseElement();
+        }
+    };
+
+    [Parameter, EditorRequired] public GraphFunctionDefinition Function { get; set; } = null!;
+    [Parameter, EditorRequired] public string PortId { get; set; } = "";
+    [Parameter] public bool IsInput { get; set; }
+    [Parameter, EditorRequired] public EventCallback<Func<GraphFunctionDefinition, GraphFunctionDefinition>> EditShape { get; set; }
+
+    private GraphFunctionPort Port => (IsInput ? Function.Inputs : Function.Outputs).TryGetValue(PortId, out var port) ? port : new("", "");
+}
