@@ -67,6 +67,10 @@ public static class GraphFunctionExtraction
                     .ThenBy(reference => reference.PortId, StringComparer.Ordinal).ToImmutableArray()))
             .ToImmutableArray();
 
+        foreach (var wire in source.Connections.Values.Where(edge => selected.Contains(edge.Source.NodeId) != selected.Contains(edge.Target.NodeId)))
+            if (CrossesShapedJson(source, wire))
+                throw new ArgumentException("A shaped JSON object wire crosses the selection boundary; extraction of shaped json wires is not supported yet.", nameof(selectedNodeIds));
+
         if (incoming.IsEmpty || outgoing.IsEmpty)
             throw new ArgumentException("The selected region must have at least one connected input and one connected output.", nameof(selectedNodeIds));
         if (incoming.Length > GraphFunctionLimits.MaximumInputs || outgoing.Length > GraphFunctionLimits.MaximumOutputs)
@@ -92,6 +96,17 @@ public static class GraphFunctionExtraction
             selected.Order(StringComparer.Ordinal).ToImmutableArray(), replacement.RemovedConnectionIds,
             replacement.AddedConnectionIds);
     }
+
+    /// <summary>True when the wire carries a source-guaranteed object shape or feeds a sink that requires one; function ports cannot carry shapes through extraction yet.</summary>
+    internal static bool CrossesShapedJson(WorkflowDefinition source, ConnectionDefinition wire) =>
+        JsonObjectShapes.SourceShape(source, wire.Source) is not null ||
+        source.Nodes.TryGetValue(wire.Target.NodeId, out var target) && target is not null && wire.Target.PortId switch
+        {
+            "in" when target.Type == NodeTypes.Output => target.OutputShape is not null,
+            "in" when target.Type == NodeTypes.WorkflowCall => JsonObjectShapes.CallInputShape(target) is not null,
+            var portId when target.Type == NodeTypes.FunctionCall => JsonObjectShapes.FunctionCallInputShape(target, portId) is not null,
+            _ => false
+        };
 
     private static void ValidateSelectedNodes(WorkflowDefinition source, ImmutableHashSet<string> selected)
     {

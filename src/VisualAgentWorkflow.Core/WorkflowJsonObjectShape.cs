@@ -137,6 +137,8 @@ public static class JsonObjectShapes
     /// </summary>
     public static JsonObjectShape? SourceShape(WorkflowDefinition definition, PortReference source)
     {
+        if (definition.Nodes is not null && definition.Nodes.TryGetValue(source.NodeId, out var callNode) && callNode?.Type == NodeTypes.FunctionCall)
+            return FunctionCallOutputShape(callNode, source.PortId);
         if (source.PortId != "out" || definition.Nodes is null || !definition.Nodes.TryGetValue(source.NodeId, out var node) || node is null) return null;
         var shape = node.Type switch
         {
@@ -147,6 +149,23 @@ public static class JsonObjectShapes
         };
         return shape is not null && Validate(shape) is null ? shape : null;
     }
+
+    /// <summary>The shape a function-call output pin guarantees: the declared shape of a json port of the pinned function; null otherwise.</summary>
+    private static JsonObjectShape? FunctionCallOutputShape(NodeDefinition call, string portId) =>
+        call.GraphFunction?.Definition?.Outputs is { } outputs && outputs.TryGetValue(portId, out var port) &&
+        port is { DataType: WorkflowDataTypes.Json, Shape: { } shape } && Validate(shape) is null ? shape : null;
+
+    /// <summary>The shape a function-call input pin requires: the declared shape of a json input port of the pinned function; null otherwise.</summary>
+    public static JsonObjectShape? FunctionCallInputShape(NodeDefinition call, string portId) =>
+        call.GraphFunction?.Definition?.Inputs is { } inputs && inputs.TryGetValue(portId, out var port) &&
+        port is { DataType: WorkflowDataTypes.Json, Shape: { } shape } && Validate(shape) is null ? shape : null;
+
+    /// <summary>The shape guaranteed on a pin inside a function body: only a FunctionInput whose declared port is a shaped json port.</summary>
+    public static JsonObjectShape? SourceShape(GraphFunctionDefinition function, PortReference source) =>
+        source.PortId == "out" && function.Nodes is not null && function.Inputs is not null &&
+        function.Nodes.TryGetValue(source.NodeId, out var node) && node is { Type: NodeTypes.FunctionInput, FunctionPortId: { } portId } &&
+        function.Inputs.TryGetValue(portId, out var port) && port is { DataType: WorkflowDataTypes.Json, Shape: { } shape } &&
+        Validate(shape) is null && (node.OutputDataType ?? port.DataType) == WorkflowDataTypes.Json ? shape : null;
 
     /// <summary>The shape of the only Output, and only when it is json; hand-edited children with several Outputs or a non-json Output yield none.</summary>
     private static JsonObjectShape? SingleJsonOutputShape(IEnumerable<NodeDefinition?> nodes)

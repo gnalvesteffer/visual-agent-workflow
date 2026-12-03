@@ -415,8 +415,20 @@ public static class WorkflowValidator
                     definition.SchemaVersion is WorkflowSchemaVersions.UnifiedWorkflowGraph or WorkflowSchemaVersions.NumberPropagationGraph or WorkflowSchemaVersions.NumberArithmeticGraph,
                     definition.SchemaVersion is WorkflowSchemaVersions.UnifiedWorkflowGraph or WorkflowSchemaVersions.NumberArithmeticGraph,
                     definition.SchemaVersion == WorkflowSchemaVersions.UnifiedWorkflowGraph,
-                    allowJsonArrays: definition.SchemaVersion == WorkflowSchemaVersions.UnifiedWorkflowGraph))
+                    allowJsonArrays: definition.SchemaVersion == WorkflowSchemaVersions.UnifiedWorkflowGraph,
+                    allowJsonPorts: definition.SchemaVersion == WorkflowSchemaVersions.UnifiedWorkflowGraph))
                     Error(issue.Code, $"nodes.{id}.{issue.Path}", issue.Message);
+                if (definition.SchemaVersion == WorkflowSchemaVersions.UnifiedWorkflowGraph && function?.Definition?.Inputs is { } functionInputs)
+                    foreach (var inputKey in functionInputs.Keys)
+                        if (JsonObjectShapes.FunctionCallInputShape(node, inputKey) is { } requiredShape &&
+                            definition.Connections.Values.FirstOrDefault(edge => edge?.Kind == "data" && edge.Target?.NodeId == id && edge.Target.PortId == inputKey) is { } functionSource)
+                        {
+                            // Deliberately stricter than workflow calls: a pure function has no run-time guard, so an unshaped source is rejected.
+                            if (JsonObjectShapes.SourceShape(definition, functionSource.Source) is not { } providedShape)
+                                Error("graphFunction.shape.source-required", $"nodes.{id}.graphFunction", $"Function input '{inputKey}' requires a shaped JSON object; connect a source that declares a compatible shape.");
+                            else if (JsonObjectShapes.CheckCompatible(providedShape, requiredShape) is { } functionMismatch)
+                                Error("object.shape.incompatible", $"nodes.{id}.graphFunction", $"The connected source shape is not compatible with function input '{inputKey}'. {functionMismatch}");
+                        }
             }
             else if (node.GraphFunction is not null)
                 Error("graphFunction.unexpected", $"nodes.{id}.graphFunction", "Only graph function call nodes may declare a function snapshot.");

@@ -6,7 +6,7 @@ using Xunit;
 
 namespace VisualAgentWorkflow.Core.Tests;
 
-/// <summary>Decision 0082 function-port shapes, step 1: the optional port shape is a hash seam that must not move any existing function hash.</summary>
+/// <summary>Decision 0082 function-port shapes, step 1 (hash seam; the step 2 contract lives in GraphFunctionJsonPortTests): the optional port shape is a hash seam that must not move any existing function hash.</summary>
 public sealed class GraphFunctionPortShapeSeamTests
 {
     private static ImmutableSortedDictionary<string, T> Sorted<T>(params (string Key, T Value)[] items) =>
@@ -137,20 +137,20 @@ public sealed class GraphFunctionPortShapeSeamTests
     }
 
     [Fact]
-    public void Validator_rejects_a_shaped_port_until_the_core_contract_exists()
+    public void Validator_rejects_a_shape_without_a_json_port_and_a_json_port_below_the_gate()
     {
         Assert.Empty(GraphFunctionJson.Validate(AppendSuffix()));
         Assert.Empty(GraphFunctionJson.Validate(ArrayContains(), allowNumber: true, allowNumberAdd: false, allowPrimitiveArrays: true));
 
-        var input = Assert.Single(GraphFunctionJson.Validate(WithShapedInput(), allowNumber: true, allowNumberAdd: true, allowPrimitiveArrays: true, allowJsonArrays: true),
-            issue => issue.Code == "graphFunction.port.shape.unsupported");
-        Assert.Equal("graphFunction.definition.inputs.text.shape", input.Path);
+        // WithShapedInput declares a shaped json port, which is a type error without the schema 2.0 gate.
+        Assert.Contains(GraphFunctionJson.Validate(WithShapedInput(), allowNumber: true, allowNumberAdd: true, allowPrimitiveArrays: true, allowJsonArrays: true),
+            issue => issue.Code == "function.port.type" && issue.Path == "graphFunction.definition.inputs.text.dataType");
 
         var shapedOutput = AppendSuffix() with
         {
             Outputs = AppendSuffix().Outputs.SetItem("result", new("Result", "string") { Shape = OrderShape() })
         };
-        var output = Assert.Single(GraphFunctionJson.Validate(shapedOutput), issue => issue.Code == "graphFunction.port.shape.unsupported");
+        var output = Assert.Single(GraphFunctionJson.Validate(shapedOutput), issue => issue.Code == "object.shape.unexpected");
         Assert.Equal("graphFunction.definition.outputs.result.shape", output.Path);
     }
 

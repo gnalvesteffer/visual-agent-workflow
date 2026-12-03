@@ -20,7 +20,8 @@ public sealed record GraphFunctionDefinition(
 /// <summary>
 /// A typed function boundary port. <see cref="Shape"/> is an init property with omit-when-null serialization (not a positional
 /// parameter) so ports without a shape keep byte-identical canonical JSON and therefore unchanged function hashes (Decision 0082).
-/// Validation rejects a shape until the function-port shape contract ships.
+/// A <c>json</c> port (schema 2.0 only, behind <c>allowJsonPorts</c>) requires a well-formed shape; a shape is valid only on a
+/// <c>json</c> port. Compatibility between shaped ports is exact and strict (Decision 0082, function-port shapes).
 /// </summary>
 public sealed record GraphFunctionPort(string DisplayName, string DataType)
 {
@@ -127,7 +128,7 @@ public static class GraphFunctionJson
         => Validate(function, allowNumber, allowNumberAdd, allowPrimitiveArrays: false, allowJsonArrays: false);
 
     public static ImmutableArray<ValidationIssue> Validate(GraphFunctionDefinition? function, bool allowNumber,
-        bool allowNumberAdd, bool allowPrimitiveArrays, bool allowJsonArrays = false)
+        bool allowNumberAdd, bool allowPrimitiveArrays, bool allowJsonArrays = false, bool allowJsonPorts = false)
     {
         var issues = ImmutableArray.CreateBuilder<ValidationIssue>();
         void Error(string code, string path, string message) => issues.Add(new(code, path, message));
@@ -158,8 +159,8 @@ public static class GraphFunctionJson
         if (function.Nodes.Count is < 1 or > GraphFunctionLimits.MaximumNodes || function.Connections.Count > GraphFunctionLimits.MaximumConnections)
             Error("function.limit", "graphFunction.definition.nodes", "Function bodies allow 1–64 nodes and at most 128 data connections.");
 
-        ValidatePorts(function.Inputs, "inputs", Error, allowNumber, allowPrimitiveArrays, allowJsonArrays);
-        ValidatePorts(function.Outputs, "outputs", Error, allowNumber, allowPrimitiveArrays, allowJsonArrays);
+        ValidatePorts(function.Inputs, "inputs", Error, allowNumber, allowPrimitiveArrays, allowJsonArrays, allowJsonPorts);
+        ValidatePorts(function.Outputs, "outputs", Error, allowNumber, allowPrimitiveArrays, allowJsonArrays, allowJsonPorts);
         foreach (var (id, node) in function.Nodes)
         {
             if (node is null)
@@ -171,6 +172,7 @@ public static class GraphFunctionJson
             var supportedNode = currentNode.Type is (NodeTypes.FunctionInput or NodeTypes.FunctionOutput or NodeTypes.StringConstant or
                 NodeTypes.TextConcat or NodeTypes.StringEquals or NodeTypes.BooleanConstant or NodeTypes.BooleanNot or NodeTypes.IntegerConstant or NodeTypes.IntegerAdd or NodeTypes.IntegerEquals);
             supportedNode |= allowNumber && (currentNode.Type == NodeTypes.NumberConstant || allowNumberAdd && currentNode.Type == NodeTypes.NumberAdd);
+            supportedNode |= allowJsonPorts && currentNode.Type == NodeTypes.ObjectGet;
             supportedNode |= (allowPrimitiveArrays || allowJsonArrays) && currentNode.Type is (NodeTypes.ArrayLiteral or NodeTypes.ArrayLength or NodeTypes.ArrayGet or NodeTypes.ArrayAppend or NodeTypes.ArrayInsert or NodeTypes.ArrayReplace or NodeTypes.ArrayRemove or NodeTypes.ArrayConcatenate or NodeTypes.ArrayContains);
             if (!supportedNode)
             {
@@ -180,6 +182,24 @@ public static class GraphFunctionJson
 
             if (HasUnexpectedConfiguration(currentNode))
                 Error("function.configuration", $"graphFunction.definition.nodes.{id}", "Function nodes may contain only the configuration defined for their exact node type.");
+            if (currentNode.InputShape is not null || currentNode.OutputShape is not null)
+                Error("graphFunction.node.shape.unexpected", $"graphFunction.definition.nodes.{id}", "Function body nodes cannot declare an object shape; a shape comes only from the declared function port.");
+            if (currentNode.Type == NodeTypes.ObjectGet)
+            {
+                if (currentNode.ObjectGet is not { } objectGet || !JsonObjectShapes.IsValidFieldId(objectGet.FieldId) || !JsonObjectShapes.IsFieldType(objectGet.DataType))
+                    Error("object.get.configuration", $"graphFunction.definition.nodes.{id}.objectGet", "Select a field ID and one scalar type: string, integer, number or boolean.");
+                else if (function.Connections.Values.FirstOrDefault(edge => edge?.Target?.NodeId == id && edge.Target.PortId == "in") is { Source: { } objectSource })
+                {
+                    var sourceShape = JsonObjectShapes.SourceShape(function, objectSource);
+                    var field = JsonObjectShapes.Find(sourceShape, objectGet.FieldId);
+                    if (sourceShape is null)
+                        Error("object.get.source", $"graphFunction.definition.nodes.{id}", "Object get reads a shaped JSON object directly; connect it to a function input that declares a JSON object shape.");
+                    else if (field is null)
+                        Error("object.get.source", $"graphFunction.definition.nodes.{id}.objectGet.fieldId", $"The connected shape declares no field '{objectGet.FieldId}'.");
+                    else if (field.Type != objectGet.DataType)
+                        Error("object.get.source", $"graphFunction.definition.nodes.{id}.objectGet.dataType", $"Field '{field.Id}' is {field.Type} in the connected shape, not {objectGet.DataType}.");
+                }
+            }
 
             if (currentNode.Type is NodeTypes.FunctionInput or NodeTypes.FunctionOutput)
             {
@@ -242,6 +262,16 @@ public static class GraphFunctionJson
             var targetPort = Inputs(target, function).SingleOrDefault(port => port.Id == edge.Target.PortId);
             if (edge.Kind != "data" || sourcePort is null || targetPort is null || sourcePort.DataType != targetPort.DataType)
                 Error("function.edge.type", path, "Function data connections must join declared ports of the same type.");
+            if (allowJsonPorts && edge.Kind == "data" && target.Type == NodeTypes.FunctionOutput && target.FunctionPortId is { } outputPortId &&
+                edge.Target.PortId == "in" && function.Outputs.TryGetValue(outputPortId, out var shapedOutput) && shapedOutput?.Shape is { } outputShape &&
+                shapedOutput.DataType == WorkflowDataTypes.Json && JsonObjectShapes.Validate(outputShape) is null)
+            {
+                var shapePath = $"graphFunction.definition.outputs.{outputPortId}.shape";
+                if (JsonObjectShapes.SourceShape(function, edge.Source) is not { } wiredShape)
+                    Error("graphFunction.shape.source-required", shapePath, "A shaped function output must be wired directly from a shaped function input; its source guarantees no shape.");
+                else if (JsonObjectShapes.CheckCompatible(wiredShape, outputShape) is { } mismatch)
+                    Error("object.shape.incompatible", shapePath, $"The wired source shape is not compatible with this output's shape. {mismatch}");
+            }
             if (!edges.Add((edge.Source.NodeId, edge.Source.PortId, edge.Target.NodeId, edge.Target.PortId)))
                 Error("function.edge.duplicate", path, "Duplicate function data connections are not allowed.");
             incoming[(edge.Target.NodeId, edge.Target.PortId)] = incoming.GetValueOrDefault((edge.Target.NodeId, edge.Target.PortId)) + 1;
@@ -284,6 +314,10 @@ public static class GraphFunctionJson
         ArgumentNullException.ThrowIfNull(budget);
         if (!function.Outputs.TryGetValue(outputId, out var outputContract))
             throw new InvalidOperationException("The requested function output is not declared.");
+        // Step 3 (runtime validation, canonical output, byte budget) has not shipped: refuse rather than pass unvalidated,
+        // uncharged json through the evaluator (Decision 0082, function-port shapes).
+        if (function.Inputs.Values.Concat(function.Outputs.Values).Any(port => port?.DataType == WorkflowDataTypes.Json))
+            throw new InvalidOperationException("Graph functions with json ports cannot run yet: shaped json function execution is not implemented.");
 
         var normalizedInputs = new Dictionary<string, GraphFunctionEvaluation>(StringComparer.Ordinal);
         foreach (var (inputId, inputContract) in function.Inputs)
@@ -525,7 +559,7 @@ public static class GraphFunctionJson
     }
 
     private static void ValidatePorts(ImmutableSortedDictionary<string, GraphFunctionPort> ports, string kind,
-        Action<string, string, string> error, bool allowNumber, bool allowPrimitiveArrays, bool allowJsonArrays)
+        Action<string, string, string> error, bool allowNumber, bool allowPrimitiveArrays, bool allowJsonArrays, bool allowJsonPorts)
     {
         foreach (var (id, port) in ports)
         {
@@ -534,12 +568,20 @@ public static class GraphFunctionJson
                 error("function.port.id", $"graphFunction.definition.{kind}.{id}", "Function port IDs must use letters, digits, '_' or '-' and fit within 128 characters.");
             if (port is null || string.IsNullOrWhiteSpace(port.DisplayName) || port.DisplayName.Length > GraphFunctionLimits.MaximumDisplayNameLength)
                 error("function.port.name", $"graphFunction.definition.{kind}.{id}.displayName", "Function port names must contain 1–160 characters.");
-            if (port?.Shape is not null)
-                error("graphFunction.port.shape.unsupported", $"graphFunction.definition.{kind}.{id}.shape", "Function ports cannot declare an object shape yet.");
+            var jsonPort = port?.DataType == WorkflowDataTypes.Json;
+            if (port?.Shape is not null && !jsonPort)
+                error("object.shape.unexpected", $"graphFunction.definition.{kind}.{id}.shape", "Only a json function port may declare a JSON object shape.");
+            else if (jsonPort && allowJsonPorts)
+            {
+                if (port!.Shape is null)
+                    error("graphFunction.port.json.shape-required", $"graphFunction.definition.{kind}.{id}.shape", "A json function port requires a JSON object shape.");
+                else if (JsonObjectShapes.Validate(port.Shape) is { } shapeProblem)
+                    error("object.shape", $"graphFunction.definition.{kind}.{id}.shape", shapeProblem);
+            }
             var primitiveArray = port is not null && WorkflowDataTypes.IsPrimitiveArrayType(port.DataType);
             var jsonArray = port?.DataType == WorkflowDataTypes.JsonArray;
-            if (port is not null && (port.DataType is not ("string" or "boolean" or "integer") && !(allowNumber && port.DataType == "number") && !(allowPrimitiveArrays && primitiveArray) && !(allowJsonArrays && jsonArray)))
-                error("function.port.type", $"graphFunction.definition.{kind}.{id}.dataType", "This function contract supports string, Boolean, signed 64-bit integer, finite number, and explicitly enabled bounded array ports.");
+            if (port is not null && (port.DataType is not ("string" or "boolean" or "integer") && !(allowNumber && port.DataType == "number") && !(allowPrimitiveArrays && primitiveArray) && !(allowJsonArrays && jsonArray) && !(allowJsonPorts && jsonPort)))
+                error("function.port.type", $"graphFunction.definition.{kind}.{id}.dataType", "This function contract supports string, Boolean, signed 64-bit integer, finite number, shaped json (schema 2.0), and explicitly enabled bounded array ports.");
         }
     }
 
@@ -573,12 +615,14 @@ public static class GraphFunctionJson
         NodeTypes.ArrayLiteral => [],
         NodeTypes.NumberConstant => [],
         NodeTypes.BooleanNot => [new("value", "boolean")],
+        NodeTypes.ObjectGet => [new("in", WorkflowDataTypes.Json)],
         _ => []
     };
 
     private static ImmutableArray<WorkflowPort> Outputs(NodeDefinition node, GraphFunctionDefinition function) => node.Type switch
     {
         NodeTypes.FunctionInput when node.FunctionPortId is { } id && function.Inputs.TryGetValue(id, out var input) => [new("out", node.OutputDataType ?? input.DataType)],
+        NodeTypes.ObjectGet => [new("out", node.ObjectGet?.DataType ?? WorkflowDataTypes.String)],
         NodeTypes.StringConstant or NodeTypes.TextConcat => [new("out", "string")],
         NodeTypes.IntegerConstant or NodeTypes.IntegerAdd => [new("out", "integer")],
         NodeTypes.NumberConstant or NodeTypes.NumberAdd => [new("out", "number")],

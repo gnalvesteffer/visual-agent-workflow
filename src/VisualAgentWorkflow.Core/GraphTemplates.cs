@@ -306,6 +306,10 @@ public static class GraphTemplateExtraction
                 errors.Add($"Template output boundary '{boundary.Id}' must match a selected data output port.");
         }
 
+        foreach (var wire in source.Connections.Values.Where(edge => selected.Contains(edge.Source.NodeId) != selected.Contains(edge.Target.NodeId)))
+            if (GraphFunctionExtraction.CrossesShapedJson(source, wire))
+                errors.Add($"A shaped JSON object wire from '{wire.Source.NodeId}.{wire.Source.PortId}' to '{wire.Target.NodeId}.{wire.Target.PortId}' crosses the selection boundary; templates cannot carry shaped json wires yet.");
+
         var inputTargets = inputBoundaries.Select(boundary => (boundary.TargetNodeId, boundary.TargetPortId)).ToHashSet();
         foreach (var edge in source.Connections.Values)
         {

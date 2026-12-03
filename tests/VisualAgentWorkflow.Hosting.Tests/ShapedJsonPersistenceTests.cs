@@ -202,4 +202,78 @@ public sealed class ShapedJsonPersistenceTests
             Directory.Delete(directory, true);
         }
     }
+
+    private const string ShapedPassthroughHash = "05ca5e4a74d4da9bda4ffe793a5d9806b3dcd2e0afb5ecd530b5c6ba4680b556";
+
+    private static WorkflowDefinition WithShapedFunction()
+    {
+        static ImmutableSortedDictionary<string, T> Sorted<T>(params (string Key, T Value)[] items) =>
+            items.ToImmutableSortedDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal);
+        var shape = new JsonObjectShape([new("quantity", "Units", "integer", true), new("note", "Note", "string", false)]);
+        var function = new GraphFunctionDefinition("order.passthrough", 1, "Pass order", "Returns the order unchanged.",
+            Sorted(("order", new GraphFunctionPort("Order", WorkflowDataTypes.Json) { Shape = shape })),
+            Sorted(("order", new GraphFunctionPort("Order", WorkflowDataTypes.Json) { Shape = shape })),
+            Sorted(
+                ("input", new NodeDefinition(NodeTypes.FunctionInput, "1.0.0") { FunctionPortId = "order" }),
+                ("output", new NodeDefinition(NodeTypes.FunctionOutput, "1.0.0") { FunctionPortId = "order" })),
+            Sorted(("wire", new ConnectionDefinition(new("input", "out"), new("output", "in"), "data"))));
+        return new(WorkflowSchemaVersions.UnifiedWorkflowGraph, "shaped-function-persist", "input",
+            Sorted(
+                ("input", new NodeDefinition(NodeTypes.Input, "1.0.0") { InputDataType = WorkflowDataTypes.Json, InputShape = shape }),
+                ("call", new NodeDefinition(NodeTypes.FunctionCall, "1.0.0") { GraphFunction = new(function, GraphFunctionJson.ComputeHash(function)) }),
+                ("get", new NodeDefinition(NodeTypes.ObjectGet, "1.0.0") { ObjectGet = new("quantity", "integer") }),
+                ("text", new NodeDefinition(NodeTypes.IntegerToString, "1.0.0")),
+                ("output", new NodeDefinition(NodeTypes.Output, "1.0.0"))),
+            Sorted(
+                ("a", new ConnectionDefinition(new("input", "out"), new("call", "order"), "data")),
+                ("b", new ConnectionDefinition(new("call", "order"), new("get", "in"), "data")),
+                ("c", new ConnectionDefinition(new("get", "out"), new("text", "in"), "data")),
+                ("d", new ConnectionDefinition(new("text", "out"), new("output", "in"), "data"))))
+        {
+            ExecutionConnections = Sorted(("x", new ConnectionDefinition(new("input", "then"), new("output", "execute"), "execution")))
+        };
+    }
+
+    private static void AssertShapedFunction(WorkflowDefinition definition, WorkflowDefinition original)
+    {
+        var call = definition.Nodes["call"].GraphFunction!;
+        Assert.Equal(ShapedPassthroughHash, call.ContentHash);
+        Assert.Equal(ShapedPassthroughHash, GraphFunctionJson.ComputeHash(call.Definition));
+        Assert.Equal(original.Nodes["call"].GraphFunction!.Definition.Inputs["order"].Shape!.Fields.AsEnumerable(),
+            call.Definition.Inputs["order"].Shape!.Fields.AsEnumerable());
+        Assert.Equal(original.Nodes["call"].GraphFunction!.Definition.Outputs["order"].Shape!.Fields.AsEnumerable(),
+            call.Definition.Outputs["order"].Shape!.Fields.AsEnumerable());
+        Assert.Equal(WorkflowJson.ComputeHash(original), WorkflowJson.ComputeHash(definition));
+        WorkflowValidator.ThrowIfInvalid(definition);
+    }
+
+    [Fact]
+    public void Shaped_function_ports_keep_their_content_hash_through_package_closure_file_and_sqlite()
+    {
+        var original = WithShapedFunction();
+        WorkflowValidator.ThrowIfInvalid(original);
+        AssertShapedFunction(WorkflowJson.Deserialize(WorkflowJson.Serialize(original)), original);
+        var package = WorkflowPackageJson.Deserialize(WorkflowPackageJson.Serialize(original, WorkflowLayout.Create(original)));
+        AssertShapedFunction(package.Definition, original);
+        Assert.Contains(package.Requirements, requirement => requirement.Kind == "graph-function" && requirement.ContractHash == ShapedPassthroughHash);
+        Assert.Contains(WorkflowRunDependencyClosure.Create(original).Dependencies,
+            dependency => dependency.Kind == "graph-function" && dependency.ContentHash == ShapedPassthroughHash);
+
+        var directory = Path.Combine(Path.GetTempPath(), "vaw-shaped-fn-" + Guid.NewGuid());
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var revision = WorkflowRevision.Create(original, "shaped function");
+            var fileId = new FileRunJournal(Path.Combine(directory, "runs")).Create(revision, "{}").Header.RunId;
+            AssertShapedFunction(new FileRunJournal(Path.Combine(directory, "runs")).Get(fileId)!.Header.Definition, original);
+            var sqlitePath = Path.Combine(directory, "runs.sqlite3");
+            var sqliteId = new SqliteWorkflowRunStore(sqlitePath).Create(revision, "{}").Header.RunId;
+            AssertShapedFunction(new SqliteWorkflowRunStore(sqlitePath).Get(sqliteId)!.Header.Definition, original);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(directory, true);
+        }
+    }
 }
