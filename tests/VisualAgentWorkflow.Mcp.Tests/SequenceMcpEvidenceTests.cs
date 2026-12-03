@@ -40,14 +40,37 @@ public sealed class SequenceMcpEvidenceTests
             .ToArray();
         var discoveryBroker = new McpToolBroker(registrations, new DemoToolPolicy());
         var bindings = await discoveryBroker.ListBindingsAsync();
-        var broker = new McpToolBroker(registrations, new DemoToolPolicy(), TimeSpan.FromMilliseconds(500));
-        var events = new List<ExecutionEvent>();
+        // The broker's deadline covers the connection as well as the call, and a stdio MCP server process can take longer than
+        // 500 ms to start on a loaded machine, which records tool.not_dispatched (Fatal) instead of the post-dispatch
+        // tool.outcome-unknown this test asserts. Start the real servers first and hand each registration its running client,
+        // so the 500 ms deadline measures only the dispatched call to the real slow tool.
+        var started = new List<ModelContextProtocol.Client.McpClient>();
+        try
+        {
+            var warmed = new List<McpToolRegistration>();
+            foreach (var registration in registrations)
+            {
+                var client = await registration.Connect(CancellationToken.None);
+                started.Add(client);
+                warmed.Add(registration with { Connect = _ => Task.FromResult(client) });
+            }
+            var broker = new McpToolBroker(warmed, new DemoToolPolicy(), TimeSpan.FromMilliseconds(500));
+            var events = new List<ExecutionEvent>();
 
-        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => new WorkflowRunner(broker).ExecuteWithOutcomeAsync(
-            Guid.NewGuid(), WorkflowRevision.Create(Definition(bindings[0], bindings[1]), "sequence-mcp-timeout"),
-            "ignored", null, executionEvent => { events.Add(executionEvent); return ValueTask.CompletedTask; }));
-        Assert.IsType<ToolInvocationException>(failure.InnerException);
+            var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => new WorkflowRunner(broker).ExecuteWithOutcomeAsync(
+                Guid.NewGuid(), WorkflowRevision.Create(Definition(bindings[0], bindings[1]), "sequence-mcp-timeout"),
+                "ignored", null, executionEvent => { events.Add(executionEvent); return ValueTask.CompletedTask; }));
+            Assert.IsType<ToolInvocationException>(failure.InnerException);
+            AssertTimeoutEvidence(events);
+        }
+        finally
+        {
+            foreach (var client in started) await client.DisposeAsync();
+        }
+    }
 
+    private static void AssertTimeoutEvidence(List<ExecutionEvent> events)
+    {
         Assert.Contains(events, executionEvent => executionEvent.Kind == ExecutionEventKinds.ToolUncertain);
         Assert.Contains(events, executionEvent => executionEvent.Kind == ExecutionEventKinds.SequenceOutputFailed);
         Assert.Contains(events, executionEvent => executionEvent.Kind == ExecutionEventKinds.SequenceFailed);

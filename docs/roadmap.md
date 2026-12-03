@@ -369,6 +369,12 @@ anything persists them, finish increment 6, then design region-aware
 validation; production enablement waits for a versioned validation context
 and For Each's own public gate.
 
+**Extract Sequence to a pinned child (2026-12-03 review):** a Core-only pure planner,
+`WorkflowChildExtraction.Prepare` and its deferred `Bind`, builds the child draft and the
+call replacement for one Sequence plus its routes in a For Each body. There is no
+Studio action, no auto-publish and no unbound call; publish stays an explicit step.
+Studio waits for real friction evidence and a separate atomicity and undo review.
+
 **Progress:** ordinary execution and the private iterator proof now share the
 same serialized event writer for event construction, accepted sequence
 advancement, and activation-ledger transitions. Recorder uncertainty, root

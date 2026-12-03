@@ -307,8 +307,10 @@ public sealed partial class SequenceOutputWaitFactsTests : IDisposable
         var broker = Instant();
         using var host = StartHost(Graph(), broker);
         await WaitRequested(host);
-        await Task.Delay(200);
+        // The wait timer is created before wait.requested is recorded and only clock.Advance can elapse it, so the journal read
+        // here is exactly the pending-wait state; no sleep window is needed. The ordering asserts below cover the rest.
         var pending = host.Store.Get(host.RunId)!;
+        Assert.Equal(0, Count(pending, ExecutionEventKinds.WaitElapsed));
         // Nothing of the second output has run while the first output waits.
         lock (broker.Started) Assert.DoesNotContain("demo.second", broker.Started);
         Assert.Empty(OutputEvents(pending, ExecutionEventKinds.SequenceOutputDispatched, "second"));
@@ -365,8 +367,11 @@ public sealed partial class SequenceOutputWaitFactsTests : IDisposable
     {
         using var host = StartHost(Graph(waitInSecond: true), Instant());
         await WaitRequested(host);
-        await Task.Delay(200);
-        Assert.Equal(1, Count(host.Store.Get(host.RunId)!, ExecutionEventKinds.WaitRequested));
+        // Deterministic pending state (see above): the first wait cannot elapse without clock.Advance, so the second wait
+        // cannot have been requested; the journal ordering asserted at the end proves it was requested only afterwards.
+        var pendingRun = host.Store.Get(host.RunId)!;
+        Assert.Equal(1, Count(pendingRun, ExecutionEventKinds.WaitRequested));
+        Assert.Equal(0, Count(pendingRun, ExecutionEventKinds.WaitElapsed));
 
         clock.Advance(TimeSpan.FromMinutes(1));
         await WaitRequested(host, 2);
@@ -568,13 +573,17 @@ public sealed partial class SequenceOutputWaitFactsTests : IDisposable
         // Bypass-only: a Terminate is not on the unified Sequence path profile.
         using var host = StartHost(Graph(secondTerminates: true), Instant(), grace: TimeSpan.FromSeconds(5), ignorePlacement: true);
         await WaitRequested(host);
+        // A partial advance fires no timer (the wait is 60 s), so this is a deterministic pending state without a sleep window.
         clock.Advance(TimeSpan.FromSeconds(10));
-        await Task.Delay(200);
         var during = host.Store.Get(host.RunId)!;
         Assert.False(during.IsTerminal);
+        Assert.Equal(0, Count(during, ExecutionEventKinds.WaitElapsed));
         Assert.Empty(OutputEvents(during, ExecutionEventKinds.SequenceOutputDispatched, "second"));
 
-        clock.Advance(TimeSpan.FromMinutes(1));
+        // Advance exactly to the wait deadline (60 s in total). A longer advance races the abandon grace: the failure
+        // termination registers its 5 s grace timer on this clock from another thread, and an Advance that is still looping
+        // with target beyond that timer fires it and records run.outcome-unknown instead of failed.
+        clock.Advance(TimeSpan.FromSeconds(50));
         await Terminal(host);
         var run = host.Store.Get(host.RunId)!;
         Assert.Equal("failed", run.Status);
