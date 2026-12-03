@@ -129,7 +129,10 @@ public sealed class ForEachBodyLocalSequenceLineageTests
         };
 
         // Scope: every event of a route node and every Agent, model and tool event is in exactly one pass scope.
-        var descendantEvents = events.Where(evt => evt.NodeId is { } node && routeOutput.ContainsKey(node) ||
+        // Events after loop.stopped belong to the continuation (root scope): the post-loop Output reads the last pass's
+        // step outputs, and records that read as its own evidence, not as a pass-scoped route event.
+        var loopStopped = events.Single(evt => evt.Kind == ExecutionEventKinds.LoopStopped).Sequence;
+        var descendantEvents = events.Where(evt => evt.Sequence < loopStopped).Where(evt => evt.NodeId is { } node && routeOutput.ContainsKey(node) ||
             IsAgentDescendantKind(evt.Kind)).ToArray();
         Assert.NotEmpty(descendantEvents);
         Assert.All(descendantEvents, evt => Assert.Contains(evt.ScopeId ?? "<root>", PassScopes));

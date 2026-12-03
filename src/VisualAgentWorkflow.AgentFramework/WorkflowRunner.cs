@@ -3650,7 +3650,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                         JsonSerializer.Serialize(new { iteration = passFrame.Index, outcome = "break" }), passFrame.ScopeId);
                     port = "completed";
                     dataEvaluator?.PromoteRuntimeOutputs(passFrame, passFrame.Parent);
-                    nextActivationFrame = passFrame.Parent ?? passFrame;
+                    nextActivationFrame = passFrame.Parent;
                     nextLoopIteration = passFrame.Parent?.Index ?? 0;
                     await Emit(ExecutionEventKinds.LoopStopped, continuationSource, invocation, null,
                         breakDrained
@@ -3712,7 +3712,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                         forEachItems.TryRemove(itemsKey, out _);
                         boundaryTracker?.SetForEach(null);
                         dataEvaluator?.PromoteRuntimeOutputs(received.ActivationFrame, forEachParent);
-                        nextActivationFrame = forEachParent ?? received.ActivationFrame;
+                        nextActivationFrame = forEachParent;
                         nextLoopIteration = forEachParent?.Index ?? 0;
                         await Emit(ExecutionEventKinds.LoopStopped, Id, invocation, null,
                             JsonSerializer.Serialize(new { reason = "array-exhausted", iterations = items.GetArrayLength(),

@@ -27,7 +27,7 @@ internal static class IteratorPlayback
 
     /// <summary>
     /// "Item 2" (For each) or "Pass 2" (Loop) when <paramref name="evt"/> was recorded in a pass of an iterator whose body owns its node.
-    /// The continuation after a top-level For each is recorded in the last pass scope but is not body work, so it gets no label.
+    /// The continuation after a For each is recorded in the iterator's parent scope (the root, for a top-level one), not in a pass scope, and is not body work either way, so it gets no label.
     /// </summary>
     public static string? PassLabel(WorkflowDefinition definition, ExecutionEvent evt)
     {

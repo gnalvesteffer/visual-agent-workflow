@@ -137,7 +137,7 @@ public sealed class ForEachExecutionTests
 
         Assert.Equal([("input", null), ("each", null), ("body", "each/1"), ("agent", "each/1"), ("each", "each/1"),
             ("body", "each/2"), ("agent", "each/2"), ("each", "each/2"), ("body", "each/3"), ("agent", "each/3"),
-            ("each", "each/3"), ("output", "each/3"), (null, null)], gate.Boundaries);
+            ("each", "each/3"), ("output", null), (null, null)], gate.Boundaries);
     }
 
     [Fact]

@@ -270,8 +270,11 @@ If an MCP tool in the body times out after the request was sent (a post-dispatch
 
 #### Collecting results across items
 
-*Placeholder: guidance for collecting results across items (what Completed carries and how to accumulate per-item values) is pending a verified example and is not written yet. Do not assume variables work inside a For each body, and do not assume the run collects results for you; until this section is filled in, use per-item side effects or a pinned child workflow per item.*
+The run does not collect results for you, and **Completed** carries no per-item data: it passes on only the execution message (the last pass's feedback message when the array is exhausted, the Break node's incoming message when a Break fires, or the For each's own incoming message for an empty array). Do not read per-item values from the **Completed** payload.
 
+To collect values across items, accumulate in a run-scoped array variable. Create an `array<string>` variable with default `[]`. In the body, run Get variable, append the item's result with the array append node, and Set variable, then send Set's execution output to the For each's `feedback`. On the **Completed** path, Get variable reads the whole array, which you can send to an Output or summarize (for example the array length converted to text). This pattern is covered for three items, for a Break on the second item (the array keeps only the earlier results), for an empty array (the variable keeps its default `[]`), and across a File and SQLite reopen of the run. The 64-item limit and the array evidence budget (65,536 bytes) still apply, and per-item side effects or a pinned child workflow per item remain valid alternatives.
+
+After the loop ends, nodes on the **Completed** path record in the root scope (or in the enclosing pass scope when the For each is nested), and a plain Input read after the loop returns the run input, not the last item. Inside the body, an Input read still resolves to the current item.
 
 ### Sequence Agent topology proof seam
 
