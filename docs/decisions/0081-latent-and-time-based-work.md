@@ -713,3 +713,5 @@ Three-role review (proponent, opponent, adjudicator as separate clean-context ag
 - If reopened: halt-then-send only (c1), Sequence outputs only, runner mode gated on a Wait existing, no child-run Waits, byte-identical regression suites for linear Waits and approvals, and spike additions for a duplicate request id, a count that never returns to zero and a Wait in a loop. The corrected counter is not a production default.
 - Fork-branch Waits stay rejected.
 - Next effort: finish the Sequence-in-For-Each production-path gates, then function-port shapes (builds on shipped shaped JSON), then close the Decision 0082 prerequisites for records, then events (Decision 0080).
+
+**Studio verification of the serial note (2026-12-03).** In the real Studio, a Wait connected to a Sequence output through the canvas shows "Outputs currently run one at a time · an output contains a Wait" on the node, the longer wording in the Sequence inspector, and the same note in the run viewer; the graph validated, saved and ran to completion. A layout defect (the output label input was about 29 px wide beside the Move and Remove buttons) was fixed in `workflow.css`.

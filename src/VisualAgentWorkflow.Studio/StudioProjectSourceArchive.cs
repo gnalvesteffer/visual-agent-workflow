@@ -18,6 +18,22 @@ public sealed record StudioSkippedEntry(string Path, string Kind, string Id, str
 {
     internal static StudioSkippedEntry From(StudioProjectFile file, NewerReaderFeatureException exception) =>
         new(file.Path, file.Kind, file.Id, file.Version, NewerReaderFeatureException.Code, exception.Feature.Id, exception.Message);
+
+    private const int ListedEntries = 5;
+    private const int MaximumMessageCharacters = 160;
+
+    /// <summary>The import notice carried in a redirect query string. It names the first few skipped entries and counts the rest, so an
+    /// archive with many unreadable entries cannot push the redirect past the request-line limit and replace the notice with an error page.</summary>
+    public static string Notice(ImmutableArray<StudioSkippedEntry> skipped)
+    {
+        var listed = skipped.Take(ListedEntries).Select(entry => $"{entry.Path} ({Truncate(entry.Message)})");
+        var remainder = skipped.Length - ListedEntries;
+        return $"Imported with {skipped.Length} entr{(skipped.Length == 1 ? "y" : "ies")} skipped: " + string.Join("; ", listed) +
+            (remainder > 0 ? $"; and {remainder} more." : string.Empty);
+    }
+
+    private static string Truncate(string message) =>
+        message.Length <= MaximumMessageCharacters ? message : message[..MaximumMessageCharacters].TrimEnd() + "…";
 }
 
 public sealed record StudioProjectImportResult(StudioProject Project, ImmutableArray<StudioSkippedEntry> Skipped);

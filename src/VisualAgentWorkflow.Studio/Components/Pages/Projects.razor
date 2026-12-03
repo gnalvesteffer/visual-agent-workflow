@@ -21,6 +21,9 @@
             <a class="vaw-primary vaw-button-link" href="/projects/@Uri.EscapeDataString(createdProjectId)" data-vaw-route-link>Open created project</a>
         }
         @if (error is not null) { <p role="alert" class="vaw-error">@error</p> }
+    </section>
+    <section class="vaw-settings-section" aria-label="Import project source">
+        <h2>Import a source snapshot</h2>
         @if (ImportError is not null) { <p role="alert" class="vaw-error">Source import failed: @ImportError</p> }
         @if (ImportNotice is not null)
         {
@@ -30,9 +33,6 @@
                 <a class="vaw-primary vaw-button-link" href="/projects/@Uri.EscapeDataString(ImportedProject)" data-vaw-route-link>Open imported project</a>
             }
         }
-    </section>
-    <section class="vaw-settings-section" aria-label="Import project source">
-        <h2>Import a source snapshot</h2>
         <p>Import a <code>.vawsrc.zip</code> into a new project. The archive is validated before anything is added. Run history, provider credentials, MCP endpoints, and permissions are not included.</p>
         <form class="vaw-project-create" action="/api/projects/import" method="post" enctype="multipart/form-data">
             <AntiforgeryToken />

@@ -292,8 +292,7 @@ app.MapPost("/api/projects/import", async (HttpContext context, StudioProjectSto
         var imported = await StudioProjectSourceArchive.ImportAsNewProjectSkippingUnsupportedAsync(contents.ToArray(), store, workspace, cancellationToken);
         if (imported.Skipped.IsDefaultOrEmpty) return Results.Redirect($"/projects/{Uri.EscapeDataString(imported.Project.Id)}");
         // Never skip silently: say which entries were left out and why, and link the created project.
-        var notice = $"Imported with {imported.Skipped.Length} entr{(imported.Skipped.Length == 1 ? "y" : "ies")} skipped: " +
-            string.Join("; ", imported.Skipped.Select(entry => $"{entry.Path} ({entry.Message})"));
+        var notice = StudioSkippedEntry.Notice(imported.Skipped);
         return Results.Redirect($"/projects?importNotice={Uri.EscapeDataString(notice)}&importedProject={Uri.EscapeDataString(imported.Project.Id)}");
     }
     catch (Exception exception) when (exception is InvalidDataException or ArgumentException or InvalidOperationException or System.Text.Json.JsonException)

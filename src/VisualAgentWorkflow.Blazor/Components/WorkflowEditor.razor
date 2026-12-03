@@ -219,11 +219,11 @@
                                     </ul>
                                     <p class="vaw-help">The value is checked against this shape and returned with its keys in field ID order. Fields are edited on the connected shaped Input.</p>
                                 }
-                                <button type="button" disabled="@(Disabled || connectedShape is null)" @onclick="() => Edit(() => GraphEditing.SetOutputShapeFromSource(Definition, id))">@(outputShapeFields.IsEmpty ? "Use the connected shape" : "Replace with the connected shape")</button>
+                                <button type="button" disabled="@(Disabled || connectedShape is null)" data-shape-control="@ShapeOutputCopy" @onclick="() => Edit(() => GraphEditing.SetOutputShapeFromSource(Definition, id))">@(outputShapeFields.IsEmpty ? "Use the connected shape" : "Replace with the connected shape")</button>
                                 @if (connectedShape is null)
-                                { <p class="vaw-help">Wire this Output from a shaped JSON Input, or from a workflow call whose child Output declares a shape, to copy it.</p> }
+                                { <p class="vaw-help" tabindex="-1" data-shape-control="@ShapeOutputCopy">Wire this Output from a shaped JSON Input, or from a workflow call whose child Output declares a shape, to copy it.</p> }
                                 @if (!outputShapeFields.IsEmpty)
-                                { <button type="button" disabled="@Disabled" @onclick="() => Edit(() => GraphEditing.RemoveOutputShape(Definition, id))">Remove output shape</button> }
+                                { <button type="button" disabled="@Disabled" @onclick="() => ShapeEdit(() => GraphEditing.RemoveOutputShape(Definition, id), ShapeOutputCopy)">Remove output shape</button> }
                             </fieldset>
                         }
                     }
@@ -1184,6 +1184,8 @@
     private string? pendingLabelFocus;
     private int rejectedEdits;
     private const string ShapeAdd = "add";
+    // The Output's copy-shape control (or, with no shaped source, the sentence explaining why) takes focus once Remove output shape disappears.
+    private const string ShapeOutputCopy = "output-copy";
     private static string ShapeUp(string fieldId) => "up:" + fieldId;
     private static string ShapeDown(string fieldId) => "down:" + fieldId;
     private static string ShapeRemove(string fieldId) => "remove:" + fieldId;

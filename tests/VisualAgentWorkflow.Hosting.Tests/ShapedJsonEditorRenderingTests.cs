@@ -126,6 +126,17 @@ public sealed class ShapedJsonEditorRenderingTests
     }
 
     [Fact]
+    public async Task Removing_an_output_shape_has_a_focus_target_that_survives_the_removed_button()
+    {
+        var declared = await RenderSelected(ShapedPassThrough(outputShaped: true), "output");
+        Assert.Matches("<button[^>]*data-shape-control=\"output-copy\"[^>]*>Replace with the connected shape", declared);
+        var definition = ShapedPassThrough(outputShaped: true);
+        definition = definition with { Nodes = definition.Nodes.SetItem("input", definition.Nodes["input"] with { InputShape = null }) };
+        var unsourced = await RenderSelected(definition, "output");
+        Assert.Matches("<p[^>]*tabindex=\"-1\"[^>]*data-shape-control=\"output-copy\"|<p[^>]*data-shape-control=\"output-copy\"[^>]*tabindex=\"-1\"", unsourced);
+    }
+
+    [Fact]
     public async Task A_json_output_without_a_shaped_source_cannot_copy_a_shape_and_says_how()
     {
         var definition = ShapedPassThrough(outputShaped: false);

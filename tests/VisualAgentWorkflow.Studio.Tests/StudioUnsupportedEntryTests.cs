@@ -126,6 +126,21 @@ public sealed class StudioUnsupportedEntryTests : IDisposable
         ("graph-function", "ok.fn", "1", "functions/ok.fn/1.function", FunctionBytes(Function("ok.fn", 1)));
 
     [Fact]
+    public void The_import_notice_stays_short_enough_for_a_redirect_when_many_entries_are_skipped()
+    {
+        var skipped = Enumerable.Range(0, 200).Select(index => new StudioSkippedEntry($"functions/f{index}.fn/1.function", "graph-function",
+            $"f{index}.fn", "1", "reader.feature.unsupported", "x", "requires newer reader: " + new string('x', 400))).ToImmutableArray();
+
+        var notice = StudioSkippedEntry.Notice(skipped);
+
+        Assert.StartsWith("Imported with 200 entries skipped: functions/f0.fn/1.function", notice);
+        Assert.EndsWith("; and 195 more.", notice);
+        Assert.DoesNotContain("f5.fn", notice);
+        Assert.True(Uri.EscapeDataString(notice).Length < 3000, "the escaped notice must fit a request line with room for the rest of the URL");
+        Assert.Equal("Imported with 1 entry skipped: a (b)", StudioSkippedEntry.Notice([new("a", "k", "i", "1", "c", "f", "b")]));
+    }
+
+    [Fact]
     public async Task Import_skips_an_unreadable_unreferenced_function_by_name_and_imports_the_rest()
     {
         var (archive, store, workspace) = Target(Project(UnreadableFunction(), ReadableFunction()));
