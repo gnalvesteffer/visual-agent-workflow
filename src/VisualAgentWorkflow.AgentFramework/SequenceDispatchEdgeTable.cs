@@ -29,7 +29,8 @@ internal sealed class SequenceDispatchEdgeTable
     /// <summary>
     /// Decision 0070 slice (b) unblocker 4 (internal only): the body-local barrier mode. Each Sequence output route's
     /// return to the For Each feedback pin is delivered to the Sequence collector instead, and only the collector
-    /// continues to the feedback pin, so the outputs join before the pass returns. No runner path builds this table.
+    /// continues to the feedback pin, so the outputs join before the pass returns. Only the internal increment 3 test seam
+    /// (<c>WorkflowRunner.ExecuteBodyLocalSequenceBarrierProofAsync</c>) builds this table; no production run does.
     /// </summary>
     public static SequenceDispatchEdgeTable CreateBodyLocal(WorkflowDefinition definition,
         LoopFeedbackSequenceBarrierProof barrier)

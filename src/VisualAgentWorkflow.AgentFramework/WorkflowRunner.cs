@@ -371,7 +371,8 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         Action<WorkflowDispatchAdmissionOwner>? workflowDispatchAdmissionProbe = null,
         Action<StructuredActivationFrameOwner>? frameOwnerProbe = null,
         bool ignoreWaitPlacementForProof = false,
-        string? sequencePassScopeId = null)
+        string? sequencePassScopeId = null,
+        bool bodyLocalSequenceBarrierProof = false)
     {
         var callerCancellationToken = cancellationToken;
         ArgumentNullException.ThrowIfNull(revision);
@@ -379,7 +380,16 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         ArgumentNullException.ThrowIfNull(record);
         if (runId == Guid.Empty) throw new ArgumentException("A run ID is required.", nameof(runId));
         if (input.Length > 16_384) throw new ArgumentException("Input exceeds 16,384 characters.", nameof(input));
-        if (!sequenceWorkflowCallProof && !skipValidationForInternalProof)
+        if (bodyLocalSequenceBarrierProof)
+        {
+            // Decision 0070 slice (b) increment 3 (internal test seam only): public validation routes any Sequence graph to
+            // the root Sequence rules, which reject a body-local barrier, so only the internal barrier arm runs here. The
+            // production Validate allowlist for this shape is increment 6.
+            var remaining = WorkflowValidator.ValidateBodyLocalSequenceBarrierCandidate(revision.Definition).ToArray();
+            if (remaining.Length > 0)
+                throw new ArgumentException(string.Join("; ", remaining.Select(i => $"{i.Code} at {i.Path}: {i.Message}")), nameof(revision));
+        }
+        else if (!sequenceWorkflowCallProof && !skipValidationForInternalProof)
         {
             if (ignoreWaitPlacementForProof)
             {
@@ -402,7 +412,19 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         var ownsLoopEvidenceBudget = runBudget is null;
         var sharedRunBudget = runBudget ?? new WorkflowRunBudget(proofMaximumLoopPasses, proofMaximumLoopEvidenceEvents);
         StructuredActivationGraphPlan? activationGraphPlan = null;
-        if (!skipValidationForInternalProof && !sequenceWorkflowCallProof && activationFrame is null &&
+        LoopFeedbackSequenceBarrierProof? bodyLocalSequenceBarrier = null;
+        if (bodyLocalSequenceBarrierProof)
+        {
+            if (skipValidationForInternalProof || sequenceWorkflowCallProof || activationFrame is not null ||
+                sequencePlan is not null || rootCoordinatorProof is not null || sequencePassScopeId is not null)
+                throw new InvalidOperationException("The body-local Sequence barrier seam runs only on the ordinary root dispatcher.");
+            if (!StructuredActivationGraphPlan.TryCreateForBodyLocalSequenceBarrier(revision.Definition,
+                    out activationGraphPlan, out var barrierIssues))
+                throw new InvalidOperationException("The body-local Sequence barrier plan could not be compiled: " +
+                    string.Join(" ", barrierIssues.Select(issue => issue.Message)));
+            bodyLocalSequenceBarrier = activationGraphPlan!.SequenceBarriersByLoopNodeId.Values.Single();
+        }
+        else if (!skipValidationForInternalProof && !sequenceWorkflowCallProof && activationFrame is null &&
             revision.Definition.SchemaVersion == WorkflowSchemaVersions.UnifiedWorkflowGraph &&
             sequencePlan is null && revision.Definition.Nodes.Values.Any(node => node?.Type is NodeTypes.Loop or NodeTypes.ForEach))
         {
@@ -417,7 +439,8 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         var resolvedCollaborationTimeout = ResolveCollaborationTimeout(collaborationRegion, collaborationOptions);
         var resolvedParameters = WorkflowParameters.Resolve(revision.Definition, parameters);
         rootRevision ??= revision;
-        sequencePlan ??= CreateSequenceProductionPlan(revision);
+        // The barrier seam keeps the Sequence inside the ordinary builder, so it never selects the Sequence route.
+        if (bodyLocalSequenceBarrier is null) sequencePlan ??= CreateSequenceProductionPlan(revision);
         // Decision 0070 (slice (b) unblocker 2): the Sequence builder has no For Each or Loop runtime, so an iterator it
         // reached recorded node.started and then threw. Refuse the definition here, before the run's first event, even
         // when validation was skipped. The validator rejects the same shape as foreach/loop.sequence.unsupported.
@@ -502,7 +525,8 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 collaborationRuntime, variableStore, afterNodeStarted: afterNodeStarted,
                 proofBreakNodeIds: proofBreakNodeIds, activationFrameOwner: activationFrameOwner,
                 arrayIterationFeedbackProof: arrayIterationFeedbackProof,
-                dispatchAdmissionOwner: dispatchAdmissionOwner)
+                dispatchAdmissionOwner: dispatchAdmissionOwner,
+                bodyLocalSequenceBarrier: bodyLocalSequenceBarrier)
             : BuildSequenceProductionWorkflow(runId, revision, sequencePlan, input, resolvedParameters, Emit,
                 activationFrameOwner.MarkRootEventRecorderUncertain, gate, rootRevision, workflowPath,
                 callScopeCancellation, afterNodeStarted, sequenceDispatchSession, dispatchAdmissionOwner,
@@ -547,7 +571,8 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 return result;
             }
             var inputType = WorkflowPorts.Outputs(revision.Definition.Nodes[revision.Definition.EntryNodeId]).Single().DataType;
-            var execution = sequencePlan is not null || revision.Definition.Nodes.Values.Any(node => node?.Type == NodeTypes.ParallelFork)
+            var execution = sequencePlan is not null || bodyLocalSequenceBarrier is not null ||
+                revision.Definition.Nodes.Values.Any(node => node?.Type == NodeTypes.ParallelFork)
                 ? InProcessExecution.Concurrent
                 : InProcessExecution.Default;
             var run = await execution.RunStreamingAsync(workflow!,
@@ -836,7 +861,8 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         ArrayIterationFeedbackProof? arrayIterationFeedbackProof = null,
         WorkflowDispatchAdmissionOwner? dispatchAdmissionOwner = null,
         ForEachCheckpointState? restoredForEach = null,
-        Action<IReadOnlyDictionary<string, Executor<GraphMessage, GraphMessage>>>? observeExecutors = null)
+        Action<IReadOnlyDictionary<string, Executor<GraphMessage, GraphMessage>>>? observeExecutors = null,
+        LoopFeedbackSequenceBarrierProof? bodyLocalSequenceBarrier = null)
     {
         var definition = revision.Definition;
         var executionEdges = WorkflowSchemaVersions.UsesExplicitGraph(definition)
@@ -847,6 +873,11 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         var dataEvaluator = WorkflowSchemaVersions.UsesExplicitGraph(definition)
             ? new ExplicitGraphDataEvaluator(definition, input, parameters, activationFrameOwner.EvidenceBudget)
             : null;
+        // Decision 0070 slice (b) increment 3 (internal test seam only): route nodes resolve their continuation from the
+        // body-local edge table, so a route's return is admitted to the Sequence collector, not the feedback pin.
+        var barrierEdgeTable = bodyLocalSequenceBarrier is null ? null
+            : SequenceDispatchEdgeTable.CreateBodyLocal(definition, bodyLocalSequenceBarrier);
+        var barrierRouteNodes = bodyLocalSequenceBarrier?.RouteNodeIds.ToHashSet(StringComparer.Ordinal);
         var executors = definition.Nodes.ToDictionary(
             n => n.Key,
             n => (Executor<GraphMessage, GraphMessage>)new StringExecutor(n.Key, n.Value,
@@ -862,10 +893,19 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 activationFrameOwner: activationFrameOwner,
                 arrayIterationFeedbackProof: arrayIterationFeedbackProof,
                 dispatchAdmissionOwner: dispatchAdmissionOwner,
+                dispatchTargetResolver: barrierRouteNodes?.Contains(n.Key) == true ? barrierEdgeTable!.TargetsFor : null,
+                bodyLocalSequenceBarrier: bodyLocalSequenceBarrier,
                 parallelJoinContinuationTarget: definition.SchemaVersion == WorkflowSchemaVersions.UnifiedWorkflowGraph &&
                     n.Value.Type == NodeTypes.ParallelJoin
                     ? executionEdges.Single(edge => edge.Source.NodeId == n.Key && edge.Source.PortId == "then").Target.NodeId
                     : null));
+        if (bodyLocalSequenceBarrier is not null)
+        {
+            var barrierRun = new BodyLocalSequenceBarrierRun(definition, bodyLocalSequenceBarrier, emit,
+                activationFrameOwner.MarkRootEventRecorderUncertain, dispatchAdmissionOwner, gate);
+            executors[bodyLocalSequenceBarrier.SequenceNodeId] = barrierRun.CreateSource();
+            executors[SequenceDispatchEdgeTable.CollectorId] = barrierRun.CreateCollector();
+        }
         observeExecutors?.Invoke(executors);
         if (restoredForEach is not null)
         {
@@ -901,12 +941,17 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         foreach (var edge in executionEdges)
         {
             if (!routeJoinArrivalsDirectly && definition.Nodes[edge.Target.NodeId].Type == NodeTypes.ParallelJoin) continue;
+            // The body-local edge table owns every edge leaving a barrier route (inside the route and its return).
+            if (barrierRouteNodes?.Contains(edge.Source.NodeId) == true) continue;
             builder.AddEdge<GraphMessage>((ExecutorBinding)executors[edge.Source.NodeId], (ExecutorBinding)executors[edge.Target.NodeId], message =>
                 message?.SourceNode == edge.Source.NodeId && message.SourcePort == edge.Source.PortId &&
                 (message.ActivationFrame?.BreakScope.IsRequested != true ||
                     definition.Nodes[edge.Target.NodeId].Type == NodeTypes.ParallelBranch ||
                     definition.Nodes[edge.Source.NodeId].Type == NodeTypes.ParallelBranch));
         }
+        foreach (var edge in barrierEdgeTable?.Edges ?? [])
+            builder.AddEdge<GraphMessage>((ExecutorBinding)executors[edge.SourceId], (ExecutorBinding)executors[edge.TargetId],
+                edge.Matches);
         foreach (var join in definition.Nodes.Where(entry => entry.Value.Type == NodeTypes.ParallelJoin && !routeJoinArrivalsDirectly))
         {
             var branchSources = executionEdges
@@ -2610,7 +2655,8 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         string? admissionScopeFallback = null,
         StructuredActivationFrameOwner? passScopeFrameOwner = null,
         string? waitScopePrefix = null,
-        Guid? waitCallInvocationId = null)
+        Guid? waitCallInvocationId = null,
+        LoopFeedbackSequenceBarrierProof? bodyLocalSequenceBarrier = null)
         // BuildWorkflow creates a fresh executor set for each run; these instances may process branch messages concurrently within that run.
         : Executor<GraphMessage, GraphMessage>(id, declareCrossRunShareable: true)
     {
@@ -2991,6 +3037,16 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 if (node.Type != NodeTypes.Output || !revision.Definition.Nodes.TryGetValue(received.SourceNode, out var sourceNode) ||
                     sourceNode.Type is not (NodeTypes.Terminate or NodeTypes.WorkflowCall or NodeTypes.WorkflowInterfaceCall))
                     throw new InvalidOperationException("Invalid internal workflow termination signal.");
+            }
+            else if (bodyLocalSequenceBarrier is { } barrier && barrier.LoopNodeId == Id &&
+                received.SourceNode == SequenceDispatchEdgeTable.CollectorId && received.SourcePort == "completed")
+            {
+                // Decision 0070 slice (b) increment 3 (internal test seam only): the joined barrier is this pass's one
+                // return. It is recorded against the region's feedback connection and names every joined return.
+                var feedbackConnectionId = barrier.ReturnConnectionIds[0];
+                await Emit(ExecutionEventKinds.ExecutionActivated, Id, invocation, $"execution:{feedbackConnectionId}",
+                    JsonSerializer.Serialize(new { sequenceBarrier = barrier.SequenceNodeId, returnConnectionIds = barrier.ReturnConnectionIds }));
+                incomingPort = revision.Definition.ExecutionConnections![feedbackConnectionId].Target.PortId;
             }
             else if (received.SourceNode is not null)
             {

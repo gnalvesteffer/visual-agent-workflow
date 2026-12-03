@@ -79,7 +79,8 @@ internal sealed record StructuredActivationGraphPlan(
 
     /// <summary>
     /// Decision 0070 slice (b) unblocker 4 (internal only): compiles the loop plan for a For Each whose body holds one
-    /// body-local Sequence barrier. No validator or runner path calls this; the shape stays rejected in production.
+    /// body-local Sequence barrier. Only the internal increment 3 runner test seam calls this; no validator or production
+    /// runner path does, and the shape stays rejected in production.
     /// </summary>
     public static bool TryCreateForBodyLocalSequenceBarrier(WorkflowDefinition definition,
         out StructuredActivationGraphPlan? plan,
