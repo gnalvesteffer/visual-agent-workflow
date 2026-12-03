@@ -674,3 +674,16 @@ Surprises and constraints for the production design:
 - A faulted (`Ended`) run still accepts `SendResponseAsync` silently. After `DisposeAsync`, the send throws `InvalidOperationException` ("has been ended") when awaited, so an unawaited timer send after dispose would surface as an unobserved task exception. Sends must be awaited under the gate lock and must check whether the run is still live.
 - The halt status is not on the event stream. The host gets it from `GetStatusAsync` after its stream ends, and that value can already describe later work.
 - Not covered: a duplicate *request* id (two waits posting the same `RequestId`); checkpoint refusal of Wait (VAW-level, unchanged).
+
+## Production latent Wait: review outcome (2026-12-03)
+
+Three-role review (proponent, opponent, adjudicator as separate clean-context agents) of building a production non-blocking Wait after the spike passed. The proponent proposed a staged rollout (Sequence outputs, linear paths, Fork) with the host counting sent-but-unconsumed responses (a corrected "c2") behind a `LatentResumePolicy` kill-switch; the opponent argued to stop at the shipped serial Sequence-output increment.
+
+**Outcome: stop. Do not build the production latent Wait now.**
+
+- Verified: the runner's single `await foreach (run.WatchStreamAsync(...))` is followed by invariants that assume one stream (abandon by grace, `BreakDrainFailure`, output selection with `activationBreakOutput` precedence, `EnsureQuiescent`, the gate boundary, termination and ledger checks). A latent Wait needs a multi-segment halt loop that re-checks these per segment: a hot-path rewrite for every run. The spike pins the corrected counter's ordering dependence rather than proving it, and lists duplicate request ids, a count that never returns to zero, a Wait in a loop and child runs as not covered.
+- What stays: the serial Sequence-output behaviour, with its "currently" wording, the Core predicate as the single narrowing point, the spike tests as package-internals pins, and the checkpoint refusal of Wait. The benefit of a latent Wait is small by comparison: output 2 would start during output 1's Wait and a pause would be acknowledged earlier; a 1 s Wait beside a 5-minute agent call would still resume after the call because supersteps are barriers.
+- Reopen triggers: a concrete scenario where output 2 must start during output 1's Wait or where pause-acknowledgement latency matters; a run-loop refactor that segments streams for another reason (for example durable Wait); or a framework API that makes halt quiescence observable.
+- If reopened: halt-then-send only (c1), Sequence outputs only, runner mode gated on a Wait existing, no child-run Waits, byte-identical regression suites for linear Waits and approvals, and spike additions for a duplicate request id, a count that never returns to zero and a Wait in a loop. The corrected counter is not a production default.
+- Fork-branch Waits stay rejected.
+- Next effort: finish the Sequence-in-For-Each production-path gates, then function-port shapes (builds on shipped shaped JSON), then close the Decision 0082 prerequisites for records, then events (Decision 0080).
