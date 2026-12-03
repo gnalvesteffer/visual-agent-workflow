@@ -194,7 +194,7 @@ public sealed class WaitNodeTests
         edges[$"{from}-{fromPin}-{to}-{toPin}"] = Execution(from, fromPin, to, toPin);
 
     [Fact]
-    public void A_wait_inside_a_sequence_output_is_rejected()
+    public void A_wait_on_a_linear_sequence_output_is_no_longer_inside_a_rejected_region()
     {
         var definition = Skeleton((nodes, execution, _) =>
         {
@@ -206,8 +206,10 @@ public sealed class WaitNodeTests
             Edge(execution, "sequence", SequenceOutputLimits.PinId("second"), "output", "execute");
         });
 
-        Assert.Equal(["wait"], WorkflowWaitPlacement.NodesInsideRegions(definition).ToArray());
-        Assert.Contains(WorkflowValidator.Validate(definition), issue => issue.Code == "wait.placement" && issue.Path == "nodes.wait");
+        // Decision 0081 (2026-12-03): the Sequence runs its outputs one at a time, so the Wait is legal there.
+        Assert.Empty(WorkflowWaitPlacement.NodesInsideRegions(definition));
+        Assert.DoesNotContain(WorkflowValidator.Validate(definition), issue => issue.Code == "wait.placement");
+        Assert.Equal(["sequence"], WorkflowWaitPlacement.SequencesWithWaitingOutputs(definition).ToArray());
     }
 
     private static WorkflowDefinition LoopWithWait(string loopType, bool waitInBody, long milliseconds = 1_000, int maximumIterations = 3, bool waitOnFeedbackOnly = false)
@@ -562,14 +564,17 @@ public sealed class WaitNodeTests
     {
         // Guards the fail-closed shortcut: a genuine schema 2.0 graph keeps its edges in ExecutionConnections.
         Assert.NotNull(TopLevel().ExecutionConnections);
-        Assert.Equal(["wait"], WorkflowWaitPlacement.NodesInsideRegions(Skeleton((nodes, execution, _) =>
+        // With its edges the Wait is on a linear Sequence output path (legal); without them the walk fails closed.
+        var definition = Skeleton((nodes, execution, _) =>
         {
             nodes["sequence"] = new(NodeTypes.Sequence, "1.0.0") { Sequence = new([new("first", "First")]) };
             nodes["wait"] = Wait();
             Edge(execution, "input", "then", "sequence", "execute");
             Edge(execution, "sequence", SequenceOutputLimits.PinId("first"), "wait", "execute");
             Edge(execution, "wait", "then", "output", "execute");
-        })).ToArray());
+        });
+        Assert.Empty(WorkflowWaitPlacement.NodesInsideRegions(definition));
+        Assert.Equal(["wait"], WorkflowWaitPlacement.NodesInsideRegions(definition with { ExecutionConnections = null }).ToArray());
     }
 
     // ---- mixed-region characterization -------------------------------------------------------------------------

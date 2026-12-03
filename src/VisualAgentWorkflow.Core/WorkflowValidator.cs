@@ -41,6 +41,20 @@ public static class WorkflowValidator
     private static bool IsBodyLocalSequenceBarrierRouteNode(string type) =>
         type is NodeTypes.Agent or NodeTypes.SequenceReverse or NodeTypes.SequenceUppercase;
 
+    /// <summary>
+    /// Non-blocking notes about how a definition will run. They are never returned by <see cref="Validate"/>, never block saving,
+    /// publishing or running, and reuse <see cref="ValidationIssue"/> only for its code/path/message shape. Today the only note is
+    /// <c>sequence.outputs.sequential</c> on each Sequence named by <see cref="WorkflowWaitPlacement.SequencesWithWaitingOutputs"/>:
+    /// its outputs currently run one at a time (Decision 0081, 2026-12-03; current behaviour, not a permanent contract).
+    /// </summary>
+    public static ImmutableArray<ValidationIssue> Notes(WorkflowDefinition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        return [.. WorkflowWaitPlacement.SequencesWithWaitingOutputs(definition).Select(sequenceId => new ValidationIssue(
+            "sequence.outputs.sequential", $"nodes.{sequenceId}",
+            "Outputs currently run one at a time, because an output contains a Wait: each output starts only after the previous one finishes. This is current behaviour, not a permanent contract; a non-blocking Wait is under investigation."))];
+    }
+
     public static ImmutableArray<ValidationIssue> Validate(WorkflowDefinition definition)
     {
         ArgumentNullException.ThrowIfNull(definition);
@@ -98,6 +112,11 @@ public static class WorkflowValidator
             issues.AddRange(ValidateDefinition(child).Select(issue => issue with { Path = childPath + issue.Path }));
             // Decision 0081 (2026-11-30): a child's own Wait is validated by ValidateDefinition(child) above, with the same
             // placement rules as a top-level Wait. Only the call nodes that reach a Wait are placement-checked in the caller.
+            // Decision 0081 (2026-12-03): the one-at-a-time Sequence output lift is root-only; a child's Sequence output Wait stays rejected.
+            if (child.ExecutionConnections is { } childEdges)
+                foreach (var waitId in WorkflowWaitPlacement.WaitsOnLinearSequenceOutputs(child, childEdges).Order(StringComparer.Ordinal))
+                    issues.Add(new("wait.placement", $"{childPath}nodes.{waitId}",
+                        "A wait in a Sequence output is legal only in the root workflow, not inside a sub-workflow."));
             ValidateNested(child, depth + 1, childPath, ancestry, ref expandedNodes, issues);
             ancestry.Remove(childWorkflowId);
         }
@@ -797,7 +816,7 @@ public static class WorkflowValidator
 
         foreach (var waitId in WorkflowWaitPlacement.NodesInsideRegions(definition))
             Error("wait.placement", $"nodes.{waitId}",
-                "A wait is legal only on a top-level execution path: not inside a Sequence output or Fork/Join branch (a sequential Loop or For Each body is allowed).");
+                "A wait is legal only on a top-level execution path, a sequential Loop or For Each body, or a linear Sequence output path (whose Sequence then runs its outputs one at a time); not inside a Fork/Join branch or a region nested in a Sequence output.");
 
         // A call whose pinned child (at any depth) contains a Wait holds a wait slot while the call runs, so it follows the Wait rule.
         foreach (var callId in WorkflowWaitPlacement.WaitingCallsInsideRegions(definition))
@@ -1229,7 +1248,9 @@ public static class WorkflowValidator
             {
                 NodeTypes.Input, NodeTypes.Sequence, NodeTypes.Output, NodeTypes.Condition,
                 NodeTypes.BooleanBranch, NodeTypes.Merge, NodeTypes.Agent, NodeTypes.McpTool,
-                NodeTypes.SequenceUppercase, NodeTypes.SequenceReverse, NodeTypes.WorkflowInterfaceCall
+                NodeTypes.SequenceUppercase, NodeTypes.SequenceReverse, NodeTypes.WorkflowInterfaceCall,
+                // Decision 0081 (2026-12-03): a Wait on a Sequence output path; the Sequence then runs its outputs one at a time.
+                NodeTypes.Wait
             };
             foreach (var (nodeId, node) in definition.Nodes)
                 if (node is not null &&
@@ -1271,7 +1292,7 @@ public static class WorkflowValidator
             {
                 if (visited.Count > SequencePathTopologyAnalyzer.MaximumPathNodes || !owned.Add(current) ||
                     !definition.Nodes.TryGetValue(current, out var node) || node.Type is not
-                        (NodeTypes.Agent or NodeTypes.McpTool or NodeTypes.SequenceUppercase or NodeTypes.SequenceReverse or NodeTypes.WorkflowInterfaceCall))
+                        (NodeTypes.Agent or NodeTypes.McpTool or NodeTypes.SequenceUppercase or NodeTypes.SequenceReverse or NodeTypes.WorkflowInterfaceCall or NodeTypes.Wait))
                 {
                     error("sequence.path.node", $"nodes.{current}", "Each Sequence output requires a bounded, disjoint linear processing path ending at Output.");
                     break;

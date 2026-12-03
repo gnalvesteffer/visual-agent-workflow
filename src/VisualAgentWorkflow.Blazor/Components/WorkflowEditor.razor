@@ -114,6 +114,7 @@
     </ContextMenu>
         <NodeContent Context="id">
             @if (Definition.Nodes.TryGetValue(id, out var summaryNode)) { <p class="vaw-node-summary">@(summaryNode.Type == NodeTypes.ObjectGet ? ObjectGetSummary(id, summaryNode) : Summary(summaryNode))</p> }
+            <SequenceOutputsNote Definition="Definition" NodeId="@id" />
         </NodeContent>
         <NodeInspector Context="id">
             @if (Definition.Nodes.TryGetValue(id, out var node))
@@ -446,7 +447,7 @@
                     }
                     else if (node.Type == NodeTypes.Wait)
                     {
-                        <p>Holds the run for a fixed duration measured by the host on a monotonic clock, then continues. The run releases its execution slot while waiting. A restart or stop ends the wait and is never resumed. Legal only on top-level paths (not in a Sequence, loop body, Fork branch, or sub-workflow). The host rejects, and never shortens, a duration above its maximum.</p>
+                        <p>Holds the run for a fixed duration measured by the host on a monotonic clock, then continues. The run releases its execution slot while waiting. A restart or stop ends the wait and is never resumed. Legal on top-level paths, in a Loop or For Each body, in a sub-workflow, and on a straight Sequence output path of the root workflow (that Sequence's outputs then currently run one at a time); not in a Fork branch or a region nested in a Sequence output. The host rejects, and never shortens, a duration above its maximum.</p>
                         @if (!ReadOnly)
                         {
                             <label>Duration (milliseconds, 1 to @WorkflowWaitLimits.MaximumDurationMilliseconds)
@@ -511,7 +512,14 @@
                     }
                     else if (node.Type == NodeTypes.Sequence)
                     {
-                        <p>Activates each ordered execution output without waiting for earlier paths to complete. Output order is semantic; stable output IDs and wires are preserved when labels or order change.</p>
+                        @if (WorkflowWaitPlacement.RunsOutputsOneAtATime(Definition, id))
+                        {
+                            <SequenceOutputsNote Definition="Definition" NodeId="@id" Detailed="true" />
+                        }
+                        else
+                        {
+                            <p>Activates each ordered execution output without waiting for earlier paths to complete. Output order is semantic; stable output IDs and wires are preserved when labels or order change.</p>
+                        }
                         @if (node.Sequence is { } sequenceConfiguration)
                         {
                             <fieldset aria-label="Sequence outputs">

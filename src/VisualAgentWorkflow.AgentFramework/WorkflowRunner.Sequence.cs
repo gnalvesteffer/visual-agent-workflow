@@ -447,11 +447,17 @@ public sealed partial class WorkflowRunner
                     path.ChildRevisionId, path.ChildContentHash)), StringComparer.Ordinal);
         var coordinator = sequenceDispatchSession?.Coordinator ?? new SequenceRuntimeCoordinator(sequenceInvocationId, plan.SequenceNodeId,
             plan.Outputs.Select(output => output.OutputId).ToArray(), connectionIds, plan.AllowSingleOutput,
-            callSettlements, sequenceDispatchSession?.ActivationFrame.ScopeId ?? passScopeId)
+            callSettlements, sequenceDispatchSession?.ActivationFrame?.ScopeId ?? passScopeId)
         {
             DrainInFlightOutputs = true,
             AbandonableStop = onAbandonableSequenceStop
         };
+        // Decision 0081 (2026-12-03): a root Sequence whose outputs can reach a Wait dispatches them one at a time, so a Wait never
+        // runs beside a sibling output. Only the source sees this session; Break wiring and edge tables keep the root (null) session.
+        var sourceDispatchSession = sequenceDispatchSession ??
+            (passScopeId is null && WorkflowWaitPlacement.RunsOutputsOneAtATime(revision.Definition, plan.SequenceNodeId)
+                ? SequenceProductionDispatchSession.OneAtATimeAtRoot(coordinator)
+                : null);
         var sequenceEventGate = new SemaphoreSlim(1, 1);
 
         async ValueTask FlushSequenceEvents()
@@ -540,7 +546,7 @@ public sealed partial class WorkflowRunner
                 admissionScopeFallback: passScopeId,
                 passScopeFrameOwner: passScopeId is null ? null : activationFrameOwner), StringComparer.Ordinal);
         var source = new SequenceProductionSource(plan.SequenceNodeId, plan, coordinator, FlushSequenceEvents, emit,
-            gate, sequenceDispatchSession, dispatchAdmissionOwner, passScopeId);
+            gate, sourceDispatchSession, dispatchAdmissionOwner, passScopeId);
         var collector = new SequenceProductionCollector(SequenceRuntimeExecutors.CollectorNodeId, plan, coordinator,
             FlushSequenceEvents, emit, dispatchAdmissionOwner, passScopeId);
         var sink = new SequenceProductionSink(dispatchAdmissionOwner);
@@ -712,13 +718,22 @@ public sealed partial class WorkflowRunner
         string SourceNodeId, string SourcePortId, string ConnectionId);
 
     internal sealed class SequenceProductionDispatchSession(SequenceRuntimeCoordinator coordinator,
-        StructuredActivationFrame activationFrame, IReadOnlySet<string> breakNodeIds, int maximumConcurrentOutputs)
+        StructuredActivationFrame? activationFrame, IReadOnlySet<string> breakNodeIds, int maximumConcurrentOutputs)
     {
         private readonly object gate = new();
         private StructuredActivationBreakRequest? breakRequest;
 
+        /// <summary>
+        /// Decision 0081 (2026-12-03): the root session for a Sequence whose outputs can reach a Wait. It admits one output at a
+        /// time, has no activation frame (root messages stay frame-less, so boundary scopes and a root Wait's null
+        /// <c>ScopeId</c> are unchanged), and accepts no Break.
+        /// </summary>
+        public static SequenceProductionDispatchSession OneAtATimeAtRoot(SequenceRuntimeCoordinator coordinator) =>
+            new(coordinator, null, ImmutableHashSet<string>.Empty, maximumConcurrentOutputs: 1);
+
         public SequenceRuntimeCoordinator Coordinator { get; } = coordinator;
-        public StructuredActivationFrame ActivationFrame { get; } = activationFrame;
+        /// <summary>Null only for <see cref="OneAtATimeAtRoot"/>.</summary>
+        public StructuredActivationFrame? ActivationFrame { get; } = activationFrame;
         public IReadOnlySet<string> BreakNodeIds { get; } = breakNodeIds;
 
         public StructuredActivationBreakRequest? BreakRequest
@@ -731,6 +746,7 @@ public sealed partial class WorkflowRunner
             lock (gate)
             {
                 if (breakRequest is not null) return null;
+                if (ActivationFrame is null) return Coordinator.TryDispatchNext(Guid.NewGuid(), maximumConcurrentOutputs);
                 var activation = ActivationFrame.BreakScope.TryAdmit(() =>
                     Coordinator.TryDispatchNext(Guid.NewGuid(), maximumConcurrentOutputs));
                 if (activation is null && ActivationFrame.BreakScope.Request is { } request)
@@ -745,7 +761,7 @@ public sealed partial class WorkflowRunner
 
         public void RequestBreak(SequenceMessageLineage lineage, StructuredActivationBreakRequest request)
         {
-            if (!BreakNodeIds.Contains(request.SourceNodeId) || request.SourceFrameId != ActivationFrame.Id ||
+            if (ActivationFrame is null || !BreakNodeIds.Contains(request.SourceNodeId) || request.SourceFrameId != ActivationFrame.Id ||
                 request.ScopeId != ActivationFrame.ScopeId)
                 throw new InvalidOperationException("The Sequence Break request does not belong to its active frame.");
             var signal = ActivationFrame.ConsumeNearestBreak(request);
@@ -788,6 +804,9 @@ public sealed partial class WorkflowRunner
                     {
                         await flushSequenceEvents();
                         var nextOutput = plan.Outputs[admitted.Ordinal];
+                        // The one-at-a-time root session keeps the per-output dispatch boundary the concurrent root path passes.
+                        if (gate is not null && sequenceDispatchSession!.ActivationFrame is null)
+                            await gate.WaitForBoundaryAsync($"sequence:{nextOutput.OutputId}", cancellationToken);
                         var nextLineage = new SequenceMessageLineage(coordinator.SequenceInvocationId,
                             coordinator.SequenceNodeId, admitted.OutputId, admitted.Ordinal,
                             admitted.ActivationId!.Value, nextOutput.ConnectionId,

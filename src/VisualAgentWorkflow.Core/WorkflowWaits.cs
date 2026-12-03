@@ -303,11 +303,12 @@ public static class WorkflowWaitScope
     }
 }
 
-/// <summary>Placement analysis for Wait nodes. Legal on top-level execution paths and in sequential Loop or For Each bodies.</summary>
+/// <summary>Placement analysis for Wait nodes. Legal on top-level execution paths, in sequential Loop or For Each bodies, and on linear Sequence output paths.</summary>
 public static class WorkflowWaitPlacement
 {
     /// <summary>
-    /// Returns the Wait nodes that sit inside a Sequence output path or a Fork/Join branch. A Loop or For Each body is not a rejected region.
+    /// Returns the Wait nodes that sit inside a Fork/Join branch, or inside a Sequence output that is not a linear sequential path
+    /// (see <see cref="WaitsOnLinearSequenceOutputs"/>; such a Sequence runs its outputs one at a time). A Loop or For Each body is not a rejected region.
     /// A region is everything execution-reachable from its opening pins. Reaching a Loop or For Each through its
     /// feedback pin ends the region walk, and a Join continues the walk only when its Fork is itself inside a region.
     /// Sub-workflow bodies are rejected separately because they are validated as child definitions.
@@ -328,7 +329,9 @@ public static class WorkflowWaitPlacement
                 ? [.. definition.Nodes.Where(entry => entry.Value?.Type == NodeTypes.Wait).Select(entry => entry.Key).Order(StringComparer.Ordinal)]
                 : [];
         }
-        return NodesReachableFromOpeners(definition, edges, IsRegionOpener, node => node?.Type == NodeTypes.Wait);
+        // Decision 0081 (2026-12-03): a Wait on a linear Sequence output path is legal, because that Sequence runs its outputs one at a time.
+        var lifted = WaitsOnLinearSequenceOutputs(definition, edges);
+        return [.. NodesReachableFromOpeners(definition, edges, IsRegionOpener, node => node?.Type == NodeTypes.Wait).Where(id => !lifted.Contains(id))];
     }
 
     /// <summary>
@@ -374,6 +377,85 @@ public static class WorkflowWaitPlacement
         return NodesReachableFromOpeners(definition, edges, IsConcurrentSequence, node => node?.Type == NodeTypes.Approval);
     }
 
+    /// <summary>
+    /// Returns the Sequence nodes whose outputs can reach a Wait: a Wait node, or a call whose pinned child contains a Wait at any
+    /// depth, execution-reachable from any of the Sequence's output pins (through nested regions too). The runner dispatches such a
+    /// Sequence's outputs one at a time, and the validator and Studio use the same predicate (Decision 0081, 2026-12-03).
+    /// Without an edge table every Sequence is named when any Wait exists (fail closed toward one-at-a-time).
+    /// </summary>
+    public static ImmutableArray<string> SequencesWithWaitingOutputs(WorkflowDefinition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        if (definition.Nodes is null) return [];
+        var sequences = definition.Nodes.Where(entry => entry.Value?.Type == NodeTypes.Sequence).Select(entry => entry.Key).ToArray();
+        if (sequences.Length == 0) return [];
+        bool Waits(NodeDefinition? node) => node?.Type == NodeTypes.Wait ||
+            node is { } && (node.WorkflowCall is not null || node.WorkflowInterfaceCall is not null) && WorkflowWaitClosure.CallContainsWait(node, definition.WorkflowId);
+        if (definition.ExecutionConnections is not { } edges)
+            return definition.Nodes.Values.Any(Waits) ? [.. sequences.Order(StringComparer.Ordinal)] : [];
+        var outgoing = Outgoing(edges);
+        return [.. sequences.Where(id => OutputReach(definition, outgoing, id).Any(reached => Waits(definition.Nodes.GetValueOrDefault(reached))))
+            .Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>True when <paramref name="sequenceNodeId"/> is one of <see cref="SequencesWithWaitingOutputs"/>.</summary>
+    public static bool RunsOutputsOneAtATime(WorkflowDefinition definition, string sequenceNodeId) =>
+        SequencesWithWaitingOutputs(definition).Contains(sequenceNodeId, StringComparer.Ordinal);
+
+    /// <summary>
+    /// The Wait nodes that sit only on linear Sequence output paths and are therefore legal (Decision 0081, 2026-12-03). A Wait qualifies
+    /// when no Fork branch reaches it, it is not in a Loop or For Each body, and every Sequence whose outputs reach it is itself on a
+    /// sequential path (not reachable from another region opener or a loop body) and holds no nested region, iterator or Sequence on
+    /// its output paths. A call that reaches a Wait is never lifted, and a child workflow's Sequence is rejected by the validator.
+    /// </summary>
+    internal static ImmutableHashSet<string> WaitsOnLinearSequenceOutputs(WorkflowDefinition definition, ImmutableSortedDictionary<string, ConnectionDefinition> edges)
+    {
+        var outgoing = Outgoing(edges);
+        var forkRegion = ReachableFromOpeners(definition, edges, node => node?.Type == NodeTypes.ParallelFork);
+        var anyRegion = ReachableFromOpeners(definition, edges, IsRegionOpener);
+        var loopReach = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var loopId in definition.Nodes.Where(entry => entry.Value?.Type is NodeTypes.Loop or NodeTypes.ForEach).Select(entry => entry.Key))
+            loopReach.UnionWith(LoopBodyNodes(definition, outgoing, loopId));
+        var reachingSequences = new Dictionary<string, List<bool>>(StringComparer.Ordinal);
+        // Only the Sequences named by the shared predicate can lift a Wait: a Sequence reaching a Wait is one of them by definition,
+        // and narrowing the predicate (for example for a later non-blocking Wait) narrows the lift in the same place.
+        foreach (var sequenceId in SequencesWithWaitingOutputs(definition))
+        {
+            var reach = OutputReach(definition, outgoing, sequenceId);
+            var linear = !anyRegion.Contains(sequenceId) && !loopReach.Contains(sequenceId) && !reach.Contains(sequenceId) &&
+                !reach.Any(id => definition.Nodes.GetValueOrDefault(id)?.Type is NodeTypes.Sequence or NodeTypes.ParallelFork or
+                    NodeTypes.ParallelBranch or NodeTypes.ParallelJoin or NodeTypes.ParallelRendezvous or NodeTypes.Loop or
+                    NodeTypes.ForEach or NodeTypes.LoopBody or NodeTypes.Break);
+            foreach (var id in reach)
+            {
+                if (!reachingSequences.TryGetValue(id, out var verdicts)) reachingSequences[id] = verdicts = [];
+                verdicts.Add(linear);
+            }
+        }
+        return definition.Nodes.Where(entry => entry.Value?.Type == NodeTypes.Wait && !forkRegion.Contains(entry.Key) && !loopReach.Contains(entry.Key) &&
+                reachingSequences.TryGetValue(entry.Key, out var verdicts) && verdicts.All(linear => linear))
+            .Select(entry => entry.Key).ToImmutableHashSet(StringComparer.Ordinal);
+    }
+
+    private static ILookup<string, ConnectionDefinition> Outgoing(ImmutableSortedDictionary<string, ConnectionDefinition> edges) =>
+        edges.Values.Where(edge => edge?.Source is not null && edge.Target is not null).ToLookup(edge => edge.Source.NodeId, StringComparer.Ordinal);
+
+    /// <summary>Nodes execution-reachable from a Sequence's output pins; a Loop or For Each feedback pin ends the walk.</summary>
+    private static HashSet<string> OutputReach(WorkflowDefinition definition, ILookup<string, ConnectionDefinition> outgoing, string sequenceId)
+    {
+        var reached = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Queue<string>();
+        foreach (var edge in outgoing[sequenceId])
+            if (reached.Add(edge.Target.NodeId)) pending.Enqueue(edge.Target.NodeId);
+        while (pending.TryDequeue(out var current))
+            foreach (var edge in outgoing[current])
+            {
+                if (definition.Nodes.GetValueOrDefault(edge.Target.NodeId)?.Type is NodeTypes.Loop or NodeTypes.ForEach && edge.Target.PortId == "feedback") continue;
+                if (reached.Add(edge.Target.NodeId)) pending.Enqueue(edge.Target.NodeId);
+            }
+        return reached;
+    }
+
     private static bool IsRegionOpener(NodeDefinition? node) => node?.Type is NodeTypes.Sequence or NodeTypes.ParallelFork;
 
     private static bool IsConcurrentSequence(NodeDefinition? node) =>
@@ -386,6 +468,14 @@ public static class WorkflowWaitPlacement
     /// </summary>
     private static ImmutableArray<string> NodesReachableFromOpeners(WorkflowDefinition definition, ImmutableSortedDictionary<string, ConnectionDefinition> edges,
         Func<NodeDefinition?, bool> isOpener, Func<NodeDefinition?, bool> isTarget)
+    {
+        var inside = ReachableFromOpeners(definition, edges, isOpener);
+        return [.. definition.Nodes.Where(entry => inside.Contains(entry.Key) && isTarget(entry.Value))
+            .Select(entry => entry.Key).Order(StringComparer.Ordinal)];
+    }
+
+    private static HashSet<string> ReachableFromOpeners(WorkflowDefinition definition, ImmutableSortedDictionary<string, ConnectionDefinition> edges,
+        Func<NodeDefinition?, bool> isOpener)
     {
         var outgoing = edges.Values.Where(edge => edge?.Source is not null && edge.Target is not null)
             .ToLookup(edge => edge.Source.NodeId, StringComparer.Ordinal);
@@ -431,8 +521,7 @@ public static class WorkflowWaitPlacement
             deferredJoins.RemoveAll(join => inside.Contains(join.ForkId));
         }
 
-        return [.. definition.Nodes.Where(entry => inside.Contains(entry.Key) && isTarget(entry.Value))
-            .Select(entry => entry.Key).Order(StringComparer.Ordinal)];
+        return inside;
     }
 
     /// <summary>Nodes execution-reachable from a Loop or For Each <c>body</c> pin; a feedback pin ends the walk.</summary>

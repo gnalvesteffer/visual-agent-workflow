@@ -7,10 +7,13 @@ using Xunit;
 namespace VisualAgentWorkflow.AgentFramework.Tests;
 
 /// <summary>
-/// Decision 0081, "Sequence output Wait facts (2026-11-25)". Characterization only: the validator still rejects a Wait in a
-/// Sequence output (<c>wait.placement</c>), so the runner is driven through a test-only seam that ignores exactly that issue
-/// (and <c>approval.placement</c> for the approval-driven cases, which are bypass-only) and otherwise uses the production dispatcher, admission owner, coordinator, and the host <see cref="ControlledRun"/> gate.
-/// Waits are driven by <see cref="ManualTimeProvider"/>; the tests poll the journal in real time only to observe recorded events.
+/// Decision 0081, "Sequence output Wait facts (2026-11-25)" and "Wait in Sequence outputs and Fork branches: review outcome
+/// (2026-12-03)". A Wait on a linear Sequence output path now validates, and a Sequence whose outputs can reach a Wait dispatches its
+/// outputs one at a time. These tests drive the production runner, dispatcher, admission owner, coordinator, and the host
+/// <see cref="ControlledRun"/> gate through the validated production entry point. Shapes the validator still rejects (an approval
+/// or a Terminate in a Sequence output) use the test-only seam that ignores exactly <c>wait.placement</c>, <c>approval.placement</c>
+/// and <c>sequence.path.*</c>. Waits are driven by <see cref="ManualTimeProvider"/>; the tests poll the journal in real time only to
+/// observe recorded events.
 /// </summary>
 public sealed class SequenceOutputWaitFactsTests : IDisposable
 {
@@ -143,12 +146,17 @@ public sealed class SequenceOutputWaitFactsTests : IDisposable
     }
 
     private Host StartHost(WorkflowDefinition definition, INodeToolBroker? broker = null, TimeSpan? grace = null,
-        WorkflowWaitOptions? waits = null, int waitLimit = 1)
+        WorkflowWaitOptions? waits = null, int? waitLimit = null, bool ignorePlacement = false)
     {
         var store = new SignalingStore(new FileRunJournal(directory));
-        var revision = WorkflowRevision.CreateProofOnly(definition, "test");
+        // The validated production path unless the shape is one the validator still rejects.
+        var revision = ignorePlacement ? WorkflowRevision.CreateProofOnly(definition, "test") : WorkflowRevision.Create(definition, "test");
         var header = store.Create(revision, "hello").Header;
-        var control = new ControlledRun(store, header, slot, clock, waits ?? new(TimeSpan.FromHours(1), TimeSpan.FromHours(2), 4)) { ConcurrentWaitLimit = waitLimit };
+        var options = waits ?? new(TimeSpan.FromHours(1), TimeSpan.FromHours(2), 4);
+        // Production keeps the default ConcurrentWaitLimit of 1; only an explicit test override changes it.
+        var control = waitLimit is { } limit
+            ? new ControlledRun(store, header, slot, clock, options) { ConcurrentWaitLimit = limit }
+            : new ControlledRun(store, header, slot, clock, options);
         var host = new Host { Store = store, Header = header, Control = control, Completion = Task.FromResult<string?>(null) };
         disposables.Add(host);
         var runner = new WorkflowRunner(broker) { Clock = clock, SequenceAbandonGrace = grace };
@@ -157,7 +165,9 @@ public sealed class SequenceOutputWaitFactsTests : IDisposable
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(control.Cancellation.Token);
             try
             {
-                var result = await runner.ExecuteIgnoringWaitPlacementProofAsync(header.RunId, revision, "hello", control.RecordAsync, control, linked.Token);
+                var result = ignorePlacement
+                    ? await runner.ExecuteIgnoringWaitPlacementProofAsync(header.RunId, revision, "hello", control.RecordAsync, control, linked.Token)
+                    : await runner.ExecuteControlledWithParametersAndOutcomeAsync(header.RunId, revision, "hello", null, control.RecordAsync, control, linked.Token);
                 return result.Output;
             }
             catch (OperationCanceledException) { return "cancelled"; }
@@ -238,16 +248,17 @@ public sealed class SequenceOutputWaitFactsTests : IDisposable
     // ---- Placement is unchanged -----------------------------------------------------------------------------------
 
     [Fact]
-    public void The_validator_still_rejects_a_wait_in_a_sequence_output_and_the_path_profile_rejects_it_independently()
+    public void The_validator_accepts_a_wait_on_a_linear_sequence_output_and_notes_that_the_outputs_run_one_at_a_time()
     {
-        var issues = WorkflowValidator.Validate(Graph());
-
-        Assert.Contains(issues, issue => issue.Code == "wait.placement" && issue.Path == "nodes.wait");
-        // A second, independent gate: the unified Sequence path allowlist has no Wait.
-        Assert.Contains(issues, issue => issue.Code == "sequence.path.node" && issue.Path == "nodes.wait");
-        Assert.Empty(WorkflowValidator.Validate(Graph(waitInFirst: false)));
-        // The production entry point refuses it too; only the test-only seam ignores exactly these families.
-        Assert.Throws<ArgumentException>(() => WorkflowRevision.Create(Graph(), "test"));
+        Assert.Empty(WorkflowValidator.Validate(Graph()));
+        Assert.Empty(WorkflowValidator.Validate(Graph(waitInSecond: true)));
+        Assert.Equal(["sequence"], WorkflowWaitPlacement.SequencesWithWaitingOutputs(Graph()).ToArray());
+        Assert.Empty(WorkflowWaitPlacement.SequencesWithWaitingOutputs(Graph(waitInFirst: false)));
+        Assert.Equal("sequence.outputs.sequential", Assert.Single(WorkflowValidator.Notes(Graph())).Code);
+        Assert.NotNull(WorkflowRevision.Create(Graph(), "test"));
+        // An approval in a Sequence output stays rejected (approval.placement), and a Terminate is still off the Sequence path profile.
+        Assert.Contains(WorkflowValidator.Validate(Graph(approvalBeforeFirstTool: true)), issue => issue.Code == "approval.placement");
+        Assert.Contains(WorkflowValidator.Validate(Graph(secondTerminates: true)), issue => issue.Code.StartsWith("sequence.path.", StringComparison.Ordinal));
     }
 
     // ---- Question 2: scope, lineage and evidence ------------------------------------------------------------------
@@ -291,60 +302,88 @@ public sealed class SequenceOutputWaitFactsTests : IDisposable
     }
 
     [Fact]
-    public async Task A_wait_stalls_the_sibling_output_after_its_first_node_because_outputs_advance_in_lockstep_supersteps()
+    public async Task The_second_output_is_dispatched_and_its_first_node_starts_only_after_the_wait_elapsed()
     {
-        using var host = StartHost(Graph(), Instant());
+        var broker = Instant();
+        using var host = StartHost(Graph(), broker);
         await WaitRequested(host);
+        await Task.Delay(200);
         var pending = host.Store.Get(host.RunId)!;
-        // The sibling's first node already ran and completed concurrently with the wait request...
-        Assert.Contains(pending.Events, evt => evt.Kind == ExecutionEventKinds.NodeCompleted && evt.NodeId == "second-tool");
-
-        clock.Advance(TimeSpan.FromMinutes(1));
-        await Terminal(host);
-        var finished = host.Store.Get(host.RunId)!;
-        // ...but its Output step and its settlement come only after the wait elapsed.
-        var secondSettled = finished.Events.ToList().FindIndex(evt => evt.Kind == ExecutionEventKinds.SequenceOutputCompleted && Payload(evt).GetProperty("outputId").GetString() == "second");
-        Assert.True(Index(finished, ExecutionEventKinds.WaitElapsed) < secondSettled);
-    }
-
-    // ---- Concurrency of two waits (Question 1 consequence) --------------------------------------------------------
-
-    [Fact]
-    public async Task Two_waits_in_two_outputs_collide_at_the_default_limit_and_the_first_settles_as_interrupted_once()
-    {
-        using var host = StartHost(Graph(waitInSecond: true), Instant());
-        await Terminal(host);
-        var run = host.Store.Get(host.RunId)!;
-
-        Assert.Equal("failed", run.Status);
-        Assert.StartsWith("faulted:", await host.Completion);
-        // The loser never recorded a request; the winner's wait is settled by the failure cascade, not by an elapsed timer.
-        Assert.Equal(1, Count(run, ExecutionEventKinds.WaitRequested));
-        Assert.Equal(1, Count(run, ExecutionEventKinds.WaitInterrupted));
-        Assert.Equal(0, Count(run, ExecutionEventKinds.WaitCancelled));
-        AssertSettledExactlyOnce(run);
-    }
-
-    [Fact]
-    public async Task With_a_limit_of_two_both_output_waits_run_concurrently_each_with_its_own_id_and_no_scope()
-    {
-        using var host = StartHost(Graph(waitInSecond: true), Instant(), waitLimit: 2);
-        await WaitRequested(host, 2);
-        var pending = host.Store.Get(host.RunId)!;
-        var requests = pending.Events.Where(evt => evt.Kind == ExecutionEventKinds.WaitRequested).ToArray();
-        Assert.Equal(["wait", "wait-second"], requests.Select(evt => evt.NodeId).Order());
-        Assert.Equal(2, requests.Select(evt => Payload(evt).GetProperty("waitId").GetGuid()).Distinct().Count());
-        Assert.All(requests, evt => Assert.Null(evt.ScopeId));
-        Assert.Equal([60_000L, 120_000L], requests.Select(evt => Payload(evt).GetProperty("bound").GetProperty("cumulativeRequestedMilliseconds").GetInt64()).Order());
+        // Nothing of the second output has run while the first output waits.
+        lock (broker.Started) Assert.DoesNotContain("demo.second", broker.Started);
+        Assert.Empty(OutputEvents(pending, ExecutionEventKinds.SequenceOutputDispatched, "second"));
+        Assert.DoesNotContain(pending.Events, evt => evt.Kind == ExecutionEventKinds.NodeStarted && evt.NodeId == "second-tool");
 
         clock.Advance(TimeSpan.FromMinutes(1));
         await Terminal(host);
         var finished = host.Store.Get(host.RunId)!;
         Assert.Equal("completed", finished.Status);
-        Assert.Equal(2, Count(finished, ExecutionEventKinds.WaitElapsed));
-        AssertSettledExactlyOnce(finished);
+        var events = finished.Events.ToList();
+        var firstCompleted = events.IndexOf(OutputEvents(finished, ExecutionEventKinds.SequenceOutputCompleted, "first").Single());
+        var secondDispatched = events.IndexOf(OutputEvents(finished, ExecutionEventKinds.SequenceOutputDispatched, "second").Single());
+        Assert.True(Index(finished, ExecutionEventKinds.WaitElapsed) < Index(finished, ExecutionEventKinds.NodeStarted, "second-tool"));
+        Assert.True(firstCompleted < secondDispatched, "The second output is admitted only after the first output completes.");
         Assert.True(SequenceEvidence.TryReconstructPlayback(finished.Events, out var playback));
         Assert.Equal("completed", playback!.Status);
+        Assert.All(playback.Outputs, output => Assert.Equal("completed", output.State));
+    }
+
+    // ---- Concurrency of two waits (Question 1 consequence) --------------------------------------------------------
+
+    private sealed class RecordingGate : IWorkflowExecutionGate, IWorkflowWaitGate
+    {
+        public List<string?> Boundaries { get; } = [];
+        public ValueTask WaitForBoundaryAsync(string? nextNodeId, CancellationToken cancellationToken)
+        {
+            lock (Boundaries) Boundaries.Add(nextNodeId);
+            return ValueTask.CompletedTask;
+        }
+        public ValueTask WaitAsync(WorkflowWaitRequest request, CancellationToken cancellationToken)
+        {
+            lock (Boundaries) Boundaries.Add("wait:" + request.NodeId);
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task Each_output_still_passes_its_sequence_dispatch_boundary_and_the_second_one_comes_after_the_first_output_ran()
+    {
+        var gate = new RecordingGate();
+        var result = await new WorkflowRunner(Instant()) { Clock = clock }.ExecuteControlledWithParametersAndOutcomeAsync(Guid.NewGuid(),
+            WorkflowRevision.Create(Graph(), "test"), "hello", null, _ => ValueTask.CompletedTask, gate).WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.False(result.Failed);
+        var boundaries = gate.Boundaries.ToList();
+        Assert.Equal(1, boundaries.Count(id => id == "sequence:first"));
+        Assert.Equal(1, boundaries.Count(id => id == "sequence:second"));
+        Assert.True(boundaries.IndexOf("wait:wait") < boundaries.IndexOf("sequence:second"));
+        Assert.True(boundaries.IndexOf("first-tool") < boundaries.IndexOf("sequence:second"));
+    }
+
+    [Fact]
+    public async Task Two_waits_in_two_outputs_run_one_after_the_other_at_the_default_limit_of_one()
+    {
+        using var host = StartHost(Graph(waitInSecond: true), Instant());
+        await WaitRequested(host);
+        await Task.Delay(200);
+        Assert.Equal(1, Count(host.Store.Get(host.RunId)!, ExecutionEventKinds.WaitRequested));
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await WaitRequested(host, 2);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await Terminal(host);
+        var run = host.Store.Get(host.RunId)!;
+
+        Assert.Equal("completed", run.Status);
+        Assert.Equal(2, Count(run, ExecutionEventKinds.WaitElapsed));
+        var requests = run.Events.Where(evt => evt.Kind == ExecutionEventKinds.WaitRequested).ToArray();
+        Assert.Equal(new[] { "wait", "wait-second" }, requests.Select(evt => evt.NodeId!).ToArray());
+        Assert.All(requests, evt => Assert.Null(evt.ScopeId));
+        // The second request comes only after the first wait elapsed; the static budget is the exact serial sum.
+        var firstElapsed = run.Events.ToList().FindIndex(evt => evt.Kind == ExecutionEventKinds.WaitElapsed);
+        Assert.True(firstElapsed < run.Events.ToList().IndexOf(requests[1]));
+        Assert.Equal([60_000L, 120_000L], requests.Select(evt => Payload(evt).GetProperty("bound").GetProperty("cumulativeRequestedMilliseconds").GetInt64()).ToArray());
+        AssertSettledExactlyOnce(run);
     }
 
     // ---- Question 3: stop, pause, failure, drain, abandon ---------------------------------------------------------
@@ -367,7 +406,10 @@ public sealed class SequenceOutputWaitFactsTests : IDisposable
         Assert.Equal(0, Count(run, ExecutionEventKinds.WaitElapsed));
         AssertSettledExactlyOnce(run);
         Assert.Single(OutputEvents(run, ExecutionEventKinds.SequenceOutputCancelled, "first"));
-        Assert.Single(OutputEvents(run, ExecutionEventKinds.SequenceOutputCancelled, "second"));
+        // The second output was never dispatched, so it is recorded skipped, not cancelled.
+        Assert.Empty(OutputEvents(run, ExecutionEventKinds.SequenceOutputDispatched, "second"));
+        Assert.Empty(OutputEvents(run, ExecutionEventKinds.SequenceOutputCancelled, "second"));
+        Assert.Single(OutputEvents(run, ExecutionEventKinds.SequenceOutputSkipped, "second"));
         Assert.Equal(1, Count(run, ExecutionEventKinds.SequenceCancelled));
         Assert.Equal(0, Count(run, ExecutionEventKinds.SequenceFailed));
         Assert.True(SequenceEvidence.TryReconstructPlayback(run.Events, out var playback));
@@ -396,22 +438,22 @@ public sealed class SequenceOutputWaitFactsTests : IDisposable
     }
 
     [Fact]
-    public async Task Known_gap_pause_is_acknowledged_at_the_wait_although_a_sibling_output_tool_is_still_executing()
+    public async Task Pause_is_acknowledged_at_the_wait_with_nothing_executing_because_the_sibling_output_has_not_started()
     {
+        // Formerly a known gap: with concurrent outputs the sibling tool was still executing when run.paused was recorded.
         var release = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var broker = new GateBroker((id, token) => id == "demo.second" ? release.Task.WaitAsync(token) : Task.FromResult("tool-result"));
         using var host = StartHost(Graph(), broker);
         await WaitRequested(host);
-        await UntilAsync(() => { lock (broker.Started) return broker.Started.Contains("demo.second"); });
 
         host.Control.RequestPause();
-        await host.Store.WhenAsync(host.RunId, run => run.Events.Any(evt => evt.Kind == ExecutionEventKinds.Paused));
+        var paused = await host.Store.WhenAsync(host.RunId, run => run.Events.Any(evt => evt.Kind == ExecutionEventKinds.Paused));
 
-        // Characterization of a defect that exists only because of the Wait (see the passing no-Wait control above): the sibling tool is still held, yet run.paused was recorded.
-        // The runner's boundary calls keep the host's in-flight count at one for the whole Sequence, so the wait's request
-        // drops it to zero. Fixing it needs per-output in-flight accounting (WaitForBranchStartAsync is not called for outputs).
-        Assert.True(broker.Started.Contains("demo.second") && !release.Task.IsCompleted);
-        Assert.Contains(host.Store.Get(host.RunId)!.Events, evt => evt.Kind == ExecutionEventKinds.Paused);
+        // Nothing else is executing: the sibling output was not dispatched and its tool never started.
+        lock (broker.Started) Assert.DoesNotContain("demo.second", broker.Started);
+        Assert.Empty(OutputEvents(paused, ExecutionEventKinds.SequenceOutputDispatched, "second"));
+        var started = paused.Events.Where(evt => evt.Kind == ExecutionEventKinds.NodeStarted && evt.NodeId is "first-tool" or "second-tool" or "output");
+        Assert.Empty(started);
 
         release.SetResult("tool-result");
         host.Control.Resume();
@@ -447,81 +489,98 @@ public sealed class SequenceOutputWaitFactsTests : IDisposable
         Assert.Equal("completed", host.Store.Get(host.RunId)!.Status);
     }
 
-    [Fact(Skip = "DESIRED BEHAVIOR, not implemented: a pause must not be acknowledged while a sibling output's node is executing. " +
-        "ControlledRun keeps one in-flight count for the whole Sequence, so a Wait in one output (still rejected by the validator) " +
-        "drops it to zero. Fixing it needs per-node in-flight tracking across concurrent outputs; see Decision 0081, " +
-        "'Sequence output pause acknowledgement design note'.")]
-    public async Task A_pause_is_not_acknowledged_at_a_wait_while_a_sibling_output_tool_is_executing()
+    [Fact]
+    public async Task A_pause_is_not_acknowledged_while_an_earlier_output_tool_executes_and_the_later_output_wait_has_not_started()
     {
+        // The desired behaviour that was skipped while outputs ran concurrently: a pause is never acknowledged at a wait while a
+        // sibling output's node is executing. With one-at-a-time outputs the wait cannot even be requested while the sibling runs.
         var release = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var broker = new GateBroker((id, token) => id == "demo.second" ? release.Task.WaitAsync(token) : Task.FromResult("tool-result"));
-        using var host = StartHost(Graph(), broker);
-        await WaitRequested(host);
-        await UntilAsync(() => { lock (broker.Started) return broker.Started.Contains("demo.second"); });
+        var broker = new GateBroker((id, token) => id == "demo.first" ? release.Task.WaitAsync(token) : Task.FromResult("tool-result"));
+        using var host = StartHost(Graph(waitInFirst: false, waitInSecond: true), broker);
+        await UntilAsync(() => { lock (broker.Started) return broker.Started.Contains("demo.first"); });
 
         host.Control.RequestPause();
         await Task.Delay(500);
-        Assert.DoesNotContain(host.Store.Get(host.RunId)!.Events, evt => evt.Kind == ExecutionEventKinds.Paused);
+        var held = host.Store.Get(host.RunId)!;
+        Assert.DoesNotContain(held.Events, evt => evt.Kind == ExecutionEventKinds.Paused);
+        Assert.Equal(0, Count(held, ExecutionEventKinds.WaitRequested));
 
         release.SetResult("tool-result");
+        var paused = await host.Store.WhenAsync(host.RunId, run => run.Events.Any(evt => evt.Kind == ExecutionEventKinds.Paused));
+        Assert.True(Index(paused, ExecutionEventKinds.NodeCompleted, "first-tool") < Index(paused, ExecutionEventKinds.Paused));
         host.Control.Resume();
+        await WaitRequested(host);
         clock.Advance(TimeSpan.FromMinutes(1));
         await Terminal(host);
+        var run = host.Store.Get(host.RunId)!;
+        Assert.Equal("completed", run.Status);
+        AssertSettledExactlyOnce(run);
     }
 
     [Fact]
-    public async Task A_failing_sibling_output_settles_the_pending_wait_as_interrupted_with_the_host_stopped_reason()
+    public async Task A_failing_later_output_runs_after_the_wait_elapsed_and_fails_the_sequence_with_the_wait_settled_once()
     {
-        var failNow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var broker = new GateBroker(async (id, token) =>
-        {
-            if (id != "demo.second") return "tool-result";
-            await failNow.Task.WaitAsync(token);
-            throw new InvalidOperationException("boom");
-        });
+        var broker = new GateBroker((id, _) => id == "demo.second" ? Task.FromException<string>(new InvalidOperationException("boom")) : Task.FromResult("tool-result"));
         using var host = StartHost(Graph(), broker);
         await WaitRequested(host);
-        failNow.SetResult();
+        clock.Advance(TimeSpan.FromMinutes(1));
         await Terminal(host);
         await host.Completion;
         var run = host.Store.Get(host.RunId)!;
 
         Assert.Equal("failed", run.Status);
-        // Finding: the wait is not wait.cancelled (the host never asked to stop) and its reason text blames the host.
-        var settlement = Assert.Single(run.Events, evt => evt.Kind is ExecutionEventKinds.WaitInterrupted or ExecutionEventKinds.WaitCancelled);
-        Assert.Equal(ExecutionEventKinds.WaitInterrupted, settlement.Kind);
-        Assert.Contains("host stopped", Payload(settlement).GetProperty("reason").GetString(), StringComparison.Ordinal);
+        // The failure can no longer cut a pending wait short: the wait had elapsed before the failing output was dispatched.
+        Assert.Equal(1, Count(run, ExecutionEventKinds.WaitElapsed));
+        Assert.Equal(0, Count(run, ExecutionEventKinds.WaitInterrupted));
         AssertSettledExactlyOnce(run);
+        Assert.Single(OutputEvents(run, ExecutionEventKinds.SequenceOutputCompleted, "first"));
         Assert.Single(OutputEvents(run, ExecutionEventKinds.SequenceOutputFailed, "second"));
-        Assert.Single(OutputEvents(run, ExecutionEventKinds.SequenceOutputCancelled, "first"));
         Assert.Equal(1, Count(run, ExecutionEventKinds.SequenceFailed));
         Assert.True(SequenceEvidence.TryReconstructPlayback(run.Events, out var playback));
         Assert.Equal("failed", playback!.Status);
     }
 
     [Fact]
-    public async Task A_failure_termination_in_a_sibling_output_is_invisible_while_the_wait_runs_so_drain_and_abandon_grace_cannot_act()
+    public async Task A_failing_earlier_output_after_its_wait_skips_the_later_output()
     {
-        using var host = StartHost(Graph(secondTerminates: true), Instant(), grace: TimeSpan.FromSeconds(5));
+        var broker = new GateBroker((id, _) => id == "demo.first" ? Task.FromException<string>(new InvalidOperationException("boom")) : Task.FromResult("tool-result"));
+        using var host = StartHost(Graph(), broker);
         await WaitRequested(host);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await Terminal(host);
+        await host.Completion;
+        var run = host.Store.Get(host.RunId)!;
 
-        // The grace is shorter than the wait. It never starts because the failed output is only settled by the collector,
-        // which runs in the superstep after the wait.
+        Assert.Equal("failed", run.Status);
+        lock (broker.Started) Assert.DoesNotContain("demo.second", broker.Started);
+        Assert.Single(OutputEvents(run, ExecutionEventKinds.SequenceOutputFailed, "first"));
+        Assert.Empty(OutputEvents(run, ExecutionEventKinds.SequenceOutputDispatched, "second"));
+        Assert.Single(OutputEvents(run, ExecutionEventKinds.SequenceOutputSkipped, "second"));
+        Assert.Equal(1, Count(run, ExecutionEventKinds.SequenceFailed));
+        AssertSettledExactlyOnce(run);
+        Assert.True(SequenceEvidence.TryReconstructPlayback(run.Events, out var playback));
+        Assert.Equal("failed", playback!.Status);
+    }
+
+    [Fact]
+    public async Task A_failure_termination_in_a_later_output_is_reached_only_after_the_wait_elapsed()
+    {
+        // Bypass-only: a Terminate is not on the unified Sequence path profile.
+        using var host = StartHost(Graph(secondTerminates: true), Instant(), grace: TimeSpan.FromSeconds(5), ignorePlacement: true);
+        await WaitRequested(host);
         clock.Advance(TimeSpan.FromSeconds(10));
         await Task.Delay(200);
         var during = host.Store.Get(host.RunId)!;
         Assert.False(during.IsTerminal);
-        Assert.DoesNotContain(during.Events, evt => evt.Kind is ExecutionEventKinds.SequenceOutputFailed or ExecutionEventKinds.SequenceOutputAbandoned);
-        Assert.Equal(1, Count(during, ExecutionEventKinds.WaitRequested));
-        Assert.Equal(0, Count(during, ExecutionEventKinds.WaitElapsed));
+        Assert.Empty(OutputEvents(during, ExecutionEventKinds.SequenceOutputDispatched, "second"));
 
         clock.Advance(TimeSpan.FromMinutes(1));
         await Terminal(host);
         var run = host.Store.Get(host.RunId)!;
         Assert.Equal("failed", run.Status);
-        // Drain semantics: the waiting output ran to completion after the sibling's failure, then the Sequence ended failed.
-        Assert.Single(OutputEvents(run, ExecutionEventKinds.SequenceOutputFailed, "second"));
         Assert.Single(OutputEvents(run, ExecutionEventKinds.SequenceOutputCompleted, "first"));
+        Assert.Single(OutputEvents(run, ExecutionEventKinds.SequenceOutputFailed, "second"));
+        Assert.True(Index(run, ExecutionEventKinds.WaitElapsed) < run.Events.ToList().IndexOf(OutputEvents(run, ExecutionEventKinds.SequenceOutputDispatched, "second").Single()));
         Assert.Equal(1, Count(run, ExecutionEventKinds.SequenceFailed));
         AssertSettledExactlyOnce(run);
     }
@@ -554,7 +613,7 @@ public sealed class SequenceOutputWaitFactsTests : IDisposable
         var onlyExpected = issues.Select(issue => issue.Code).Distinct().Order().ToArray();
         Assert.All(onlyExpected, code => Assert.True(code is "wait.placement" or "approval.placement" || code.StartsWith("sequence.path.", StringComparison.Ordinal), code));
 
-        using var host = StartHost(definition, Instant());
+        using var host = StartHost(definition, Instant(), ignorePlacement: true);
         await WaitRequested(host);
         Assert.DoesNotContain(host.Store.Get(host.RunId)!.Events, evt => evt.Kind == ExecutionEventKinds.ApprovalRequested);
         clock.Advance(TimeSpan.FromMinutes(1));

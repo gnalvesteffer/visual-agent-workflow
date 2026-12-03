@@ -137,7 +137,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
     /// <summary>
     /// Characterization-only: runs a definition through the ordinary production dispatcher while ignoring the
     /// <c>wait.placement</c>, <c>approval.placement</c> and <c>sequence.path.*</c> validation issues, so tests can observe a Wait or an approval
-    /// that the validator still rejects (Decision 0081, "Sequence output Wait facts" and "Approval placement rule"). Not reachable from persisted content or any host.
+    /// that the validator still rejects, such as a Wait in a Fork branch or nested region, an approval beside Sequence outputs, or a Terminate path (Decision 0081, "Sequence output Wait facts", "Approval placement rule" and "Sequence output Wait: implementation"). A Wait on a linear Sequence output path now validates and runs through the production entry. Not reachable from persisted content or any host.
     /// </summary>
     internal Task<WorkflowExecutionResult> ExecuteIgnoringWaitPlacementProofAsync(Guid runId,
         WorkflowRevision revision, string input, Func<ExecutionEvent, ValueTask> record, IWorkflowExecutionGate gate,

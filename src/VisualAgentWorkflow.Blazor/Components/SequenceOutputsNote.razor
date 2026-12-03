@@ -1,0 +1,21 @@
+@namespace VisualAgentWorkflow.Blazor.Components
+@* Decision 0081 (2026-12-03): shown on a Sequence named by the shared Core predicate WorkflowWaitPlacement.SequencesWithWaitingOutputs.
+   Worded as current behaviour, not a permanent contract: a non-blocking Wait is under investigation. *@
+@if (Applies)
+{
+    <p class="vaw-sequence-serial @(Detailed ? "is-detailed" : null)" role="note" data-sequence-outputs="one-at-a-time">
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 3h10M3 8h10M3 13h10" /><path d="m11 1.5 2 1.5-2 1.5M11 6.5l2 1.5-2 1.5M11 11.5l2 1.5-2 1.5" /></svg>
+        <span><strong>Outputs currently run one at a time</strong>@(Detailed
+            ? " because an output contains a Wait. Each output starts after the previous one finishes. A non-blocking Wait that lets later outputs start sooner is under investigation."
+            : " · an output contains a Wait")</span>
+    </p>
+}
+
+@code {
+    [Parameter, EditorRequired] public WorkflowDefinition Definition { get; set; } = default!;
+    [Parameter, EditorRequired] public string NodeId { get; set; } = default!;
+    [Parameter] public bool Detailed { get; set; }
+
+    private bool Applies => Definition.Nodes.GetValueOrDefault(NodeId)?.Type == NodeTypes.Sequence &&
+        WorkflowWaitPlacement.RunsOutputsOneAtATime(Definition, NodeId);
+}

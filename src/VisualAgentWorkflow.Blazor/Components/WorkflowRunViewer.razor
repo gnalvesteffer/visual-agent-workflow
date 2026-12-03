@@ -172,6 +172,7 @@
                         </div>
                     </details>
                 }
+                <SequenceOutputsNote Definition="Snapshot.Header.Definition" NodeId="@nodeId" />
                 @if (node.Type == NodeTypes.Sequence && SequencePassEvidence(nodeId) is { } passEvidence)
                 {
                     @SequencePassEvidenceMarkup(passEvidence, false)
@@ -208,6 +209,7 @@
                     <h4>Output</h4><pre>@(completed?.Data ?? "Not recorded at this position")</pre>
                 }
                 @if (failure is not null) { <h4>@StateLabel(failure)</h4><pre>@failure.Data</pre> }
+                <SequenceOutputsNote Definition="Snapshot.Header.Definition" NodeId="@selectedNode" Detailed="true" />
                 @if (node.Type == NodeTypes.Sequence && SequencePassEvidence(selectedNode) is { } passEvidence)
                 {
                     @SequencePassEvidenceMarkup(passEvidence, true)

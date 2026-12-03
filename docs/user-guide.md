@@ -196,6 +196,15 @@ stable IDs. Each output starts a bounded, acyclic, disjoint processing path to
 the workflow Output barrier. Paths dispatch in order and may finish in a
 different order. The run waits for every admitted path.
 
+When any output path contains a **Wait**, the Sequence currently runs its
+outputs **one at a time**: each output starts only after the previous one has
+finished, and the Sequence node says **Outputs currently run one at a time**
+in the editor and the run viewer. This differs from Unreal Engine, where a
+Sequence fires `Then 1` as soon as `Then 0` reaches a Delay. It is current
+behaviour, not a permanent contract: a non-blocking Wait that lets later
+outputs start sooner is under investigation. See
+[Decision 0081](decisions/0081-latent-and-time-based-work.md#sequence-output-wait-implementation-2026-12-03).
+
 Current Sequence paths support direct MCP tools, Agents, deterministic text
 steps, and pinned child-workflow paths with the existing bounded JSON
 composition contracts. In unified schema 2.0, one output path may also contain
@@ -456,7 +465,7 @@ Use the **Wait** node (palette, Flow) to hold a run for a fixed duration, for ex
 
 Rules to know:
 
-1. Place the Wait on a main path, in a Loop or For each body, or inside a sub-workflow that the calling workflow runs on a main path or in such a body. The editor rejects a Wait inside a Sequence output or a Fork branch, including inside a sub-workflow, and rejects a **call** to a sub-workflow that contains a Wait when the call sits in a Sequence output or Fork branch. A Wait after a Join is fine. In a workflow that also has a loop, the loop checks can still refuse it. The wait budget counts a sub-workflow's waits and multiplies them by every enclosing loop, in the caller and in the sub-workflow, so a loop of calls to a waiting sub-workflow needs a budget for all of its waits. A caller that contains a waiting sub-workflow counts toward the host's waiting-run cap.
+1. Place the Wait on a main path, in a Loop or For each body, on a straight Sequence output path, or inside a sub-workflow that the calling workflow runs on a main path or in such a body. A Wait on a Sequence output makes that Sequence's outputs currently run one at a time (see [Ordered Sequence nodes](#ordered-sequence-nodes)); this is allowed only in the workflow you run, not inside a sub-workflow. The editor rejects a Wait inside a Fork branch, or behind a Fork, loop or other region inside a Sequence output, and rejects a **call** to a sub-workflow that contains a Wait when the call sits in a Sequence output or Fork branch. A Wait after a Join is fine. In a workflow that also has a loop, the loop checks can still refuse it. The wait budget counts a sub-workflow's waits and multiplies them by every enclosing loop, in the caller and in the sub-workflow, so a loop of calls to a waiting sub-workflow needs a budget for all of its waits. A caller that contains a waiting sub-workflow counts toward the host's waiting-run cap.
 2. A waiting run shows **Waiting** with its recorded duration and deadline. When the wait is inside a sub-workflow, the call node shows **Child waiting** with the same recorded values. The deadline is the time recorded at the start and is for display only.
 3. **Pause** marks the run paused at once, but the time keeps running. After the time passes, the run stays held until you **Resume**. **Cancel** ends the wait.
 4. The wait lives in the running process. Restarting the host interrupts the run and the wait is **not** resumed. Reconciliation lists it as unresolved work.
