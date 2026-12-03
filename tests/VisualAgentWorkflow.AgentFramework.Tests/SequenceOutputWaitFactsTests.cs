@@ -15,7 +15,7 @@ namespace VisualAgentWorkflow.AgentFramework.Tests;
 /// and <c>sequence.path.*</c>. Waits are driven by <see cref="ManualTimeProvider"/>; the tests poll the journal in real time only to
 /// observe recorded events.
 /// </summary>
-public sealed class SequenceOutputWaitFactsTests : IDisposable
+public sealed partial class SequenceOutputWaitFactsTests : IDisposable
 {
     private static readonly DateTimeOffset Start = new(2031, 5, 6, 7, 8, 9, TimeSpan.Zero);
     private readonly string directory = Path.Combine(Path.GetTempPath(), "vaw-seqwait-" + Guid.NewGuid());

@@ -649,9 +649,35 @@ predicate below is the one place to narrow when that happens.
 **Unreal difference.** In Unreal Engine a Sequence fires `Then 1` as soon as `Then 0` reaches a Delay. Here, when an output contains a Wait,
 output 2 starts only after output 1 has finished, Wait included. The user guide and run-control docs say so.
 
-**Not verified.** A real browser (component render tests only); a Wait on a Condition/Boolean Branch inside a Sequence output (the branchable
-allowlist accepts `core.wait`, but no runtime test covers it); restart reconciliation of an unsettled Sequence-output wait (same evidence shape
-as a top-level wait, so expected to match, not tested); Sequences on the older WorkflowCall Sequence contracts, which still reject a Wait.
+**Not verified.** A real browser (component render tests only); Sequences on the older WorkflowCall Sequence contracts, which still reject a
+Wait; a Sequence containing a WorkflowCall with a Wait-bearing sibling output; a Wait on a Condition (string) arm (only the Boolean Branch arm
+is run-tested). The branch-arm Wait and restart reconciliation of an unsettled Sequence-output Wait are now covered below.
+
+### Sequence output Wait: branch and reconciliation coverage (2026-12-03)
+
+Run-level tests in [`SequenceOutputWaitBranchTests`](../../tests/VisualAgentWorkflow.AgentFramework.Tests/SequenceOutputWaitBranchTests.cs)
+(a partial of `SequenceOutputWaitFactsTests`, sharing its host and journal helpers; validated production entry
+`ExecuteControlledWithParametersAndOutcomeAsync`). Graph: Sequence output `first` is a Boolean Branch whose true arm is `Wait -> tool -> Merge`
+and whose false arm is `tool -> Merge`; output `second` is a plain tool.
+
+- **Taken arm.** The Wait registers after `branch.selected` with a null `ScopeId`, no `sequenceLineage` on the wait event (the lineage is on the
+  node's own `execution.activated`, joined by invocation id), and the static budget equals the requested milliseconds. The arm's tool starts only
+  after `wait.elapsed`, and output `second` is dispatched only after output `first` completes. Playback reconstructs `completed`, the wait settles
+  once, no unresolved work remains.
+- **Not-taken arm.** No `wait.*` event and no Wait activation exist; the run completes without the clock advancing and `second` follows `first`
+  immediately, so the one-at-a-time rule costs nothing when the Wait is on the other arm.
+- **Stop and pause.** Stop during the branch Wait records one `wait.cancelled`, cancels `first`, records `second` skipped (never dispatched) and
+  reconstructs `cancelled`. Pause is acknowledged at the Wait with no tool started and `second` undispatched; the clock keeps running, the
+  continuation stays behind the pause boundary, and resume completes the arm and the later output.
+- **Restart reconciliation.** The journal prefix of a real run (Wait pending in a Sequence output arm) is copied to a fresh file journal as a crashed
+  process leaves it, and the restart sweep (`MarkUnfinishedAsInterrupted`) runs. The run becomes `interrupted` with no wait settlement, and
+  `WorkflowRunReconciliation.Assess` reports `UnresolvedWork`, `CanResume == false`, with one `Node` item correlated by the wait id, the Wait node and
+  its invocation id. This is the same shape as the top-level wait test in `WaitExecutionTests`, now proven for the Sequence-output arm.
+- **Result.** All new tests passed on first run: no production defect was found and no code changed. The tests are not vacuous: with
+  `RunsOutputsOneAtATime` forced to false (reverted), the taken-arm, not-taken-arm, stop and pause tests fail, along with the existing facts tests.
+
+**Still not verified:** a Sequence containing a WorkflowCall with a Wait-bearing sibling output (the predicate names call-reachable Waits, but no
+run test exists), and a Wait on a Condition (string) arm.
 
 ## Latent Wait spike result (2026-12-03)
 
