@@ -70,12 +70,13 @@ public sealed class IteratorAuthoringGateTests
         (T)typeof(WorkflowEditor).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(editor, args)!;
 
     [Fact]
-    public void The_option_is_a_public_editor_parameter_that_defaults_to_off()
+    public void The_option_is_a_public_editor_parameter_that_defaults_to_on()
     {
         var property = typeof(WorkflowEditor).GetProperty("AllowIteratorAuthoring");
         Assert.NotNull(property);
         Assert.Equal(typeof(bool), property.PropertyType);
         Assert.NotNull(property.GetCustomAttribute<ParameterAttribute>());
+        Assert.True((bool)property.GetValue(Activator.CreateInstance(typeof(WorkflowEditor))!)!);
     }
 
     [Theory]
@@ -86,25 +87,25 @@ public sealed class IteratorAuthoringGateTests
         var property = wrapper.GetProperty("AllowIteratorAuthoring");
         Assert.NotNull(property);
         Assert.NotNull(property.GetCustomAttribute<ParameterAttribute>());
-        Assert.False((bool)property.GetValue(Activator.CreateInstance(wrapper)!)!);
+        Assert.True((bool)property.GetValue(Activator.CreateInstance(wrapper)!)!);
     }
 
-    [Theory]
-    [InlineData(null)]
-    [InlineData(false)]
-    public async Task The_palette_omits_for_each_and_break_by_default_but_keeps_loop_and_loop_body(bool? allow)
+    [Fact]
+    public async Task The_palette_omits_for_each_and_break_when_the_operator_switches_creation_off_but_keeps_loop_and_loop_body()
     {
-        var (html, _, _) = await Render(Plain(), allow);
+        var (html, _, _) = await Render(Plain(), false);
         Assert.DoesNotContain($"data-node-key=\"{NodeTypes.ForEach}\"", html);
         Assert.DoesNotContain($"data-node-key=\"{NodeTypes.Break}\"", html);
         Assert.Contains($"data-node-key=\"{NodeTypes.Loop}\"", html);
         Assert.Contains($"data-node-key=\"{NodeTypes.LoopBody}\"", html);
     }
 
-    [Fact]
-    public async Task The_palette_offers_for_each_and_break_when_the_option_is_on()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(true)]
+    public async Task The_palette_offers_for_each_and_break_by_default_and_when_the_option_is_on(bool? allow)
     {
-        var (html, _, _) = await Render(Plain(), true);
+        var (html, _, _) = await Render(Plain(), allow);
         Assert.Contains($"data-node-key=\"{NodeTypes.ForEach}\"", html);
         Assert.Contains($"data-node-key=\"{NodeTypes.Break}\"", html);
     }
@@ -124,7 +125,7 @@ public sealed class IteratorAuthoringGateTests
     }
 
     [Fact]
-    public async Task The_wire_menu_hides_the_insert_for_each_region_action_by_default_and_shows_it_when_on()
+    public async Task The_wire_menu_hides_the_insert_for_each_region_action_when_switched_off_and_shows_it_when_on()
     {
         var (_, off, _) = await Render(Plain(), false);
         Assert.False(Invoke<bool>(off, "ShowsForEachRegionAction", WireMenu()));

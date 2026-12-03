@@ -6,14 +6,15 @@ namespace VisualAgentWorkflow.Studio;
 /// Host-level editor options. Read only from operator configuration, never from workflow content or the browser.
 /// </summary>
 /// <param name="AllowIteratorAuthoring">
-/// Preview gate for creating For each and Break (<c>WorkflowStudio:AllowIteratorAuthoring</c>, environment
-/// <c>WorkflowStudio__AllowIteratorAuthoring</c>). Default off; existing iterator nodes work regardless.
+/// Whether Studio offers creating For each and Break (<c>WorkflowStudio:AllowIteratorAuthoring</c>, environment
+/// <c>WorkflowStudio__AllowIteratorAuthoring</c>). Default on since the 2026-12-03 public gate (Decision 0070); set it to
+/// <c>false</c> to switch creation off. Existing iterator nodes work regardless.
 /// </param>
 public sealed record StudioEditorOptions(bool AllowIteratorAuthoring)
 {
     public const string AllowIteratorAuthoringKey = "WorkflowStudio:AllowIteratorAuthoring";
 
-    /// <summary>An unparseable value throws rather than silently enabling or hiding the preview.</summary>
+    /// <summary>An unparseable value throws rather than silently enabling or hiding creation.</summary>
     public static StudioEditorOptions FromConfiguration(IConfiguration configuration) =>
-        new(configuration.GetValue<bool>(AllowIteratorAuthoringKey));
+        new(configuration.GetValue(AllowIteratorAuthoringKey, true));
 }

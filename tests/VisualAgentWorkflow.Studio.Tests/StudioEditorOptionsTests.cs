@@ -11,9 +11,9 @@ public sealed class StudioEditorOptionsTests
         new ConfigurationBuilder().AddInMemoryCollection(values.ToDictionary(v => v.Key, v => (string?)v.Value)).Build();
 
     [Fact]
-    public void Iterator_authoring_is_off_when_nothing_is_configured()
+    public void Iterator_authoring_is_on_when_nothing_is_configured()
     {
-        Assert.False(StudioEditorOptions.FromConfiguration(Config()).AllowIteratorAuthoring);
+        Assert.True(StudioEditorOptions.FromConfiguration(Config()).AllowIteratorAuthoring);
     }
 
     [Theory]
