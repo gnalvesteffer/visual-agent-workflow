@@ -103,6 +103,17 @@ public sealed class ForEachStudioAuthoringRenderingTests
     private static string Text(string html) => Regex.Replace(Regex.Replace(html, "<[^>]+>", " "), @"\s+", " ");
 
     [Fact]
+    public async Task The_selected_wire_has_a_keyboard_reachable_action_that_opens_the_wire_menu()
+    {
+        // Insert For each region lives on the wire context menu, which the pointer opens by right-clicking a wire; the ContextMenu key
+        // only opens the canvas menu. The wire panel (a native select plus buttons) must offer the same menu.
+        var (definition, _, _, _) = Region();
+        var html = (await Render(definition)).Html;
+
+        Assert.Matches(new Regex("<button[^>]*type=\"button\"[^>]*>\\s*Open wire actions\\s*</button>", RegexOptions.Singleline), html);
+    }
+
+    [Fact]
     public async Task The_for_each_inspector_offers_every_element_type_with_the_current_one_selected()
     {
         var (definition, eachId, _, _) = Region();

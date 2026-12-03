@@ -416,7 +416,7 @@
                                 <ul class="vaw-bottom-issues vaw-dependency-issues">@foreach (var issue in dependencyIssues) { <li @key="(issue.AssetKind, issue.Id, issue.Version, issue.Kind)"><strong>@issue.Kind · @issue.AssetKind @($"{issue.Id}@{issue.Version}")</strong><span>@issue.Message</span></li> }</ul>
                             }
                             @if (WorkflowValidator.Validate(definition) is { Length: > 0 } issues)
-                            { <ul class="vaw-bottom-issues">@foreach (var issue in issues) { <li @key="(issue.Path, issue.Code)"><strong>@issue.Path</strong><span>@issue.Message</span></li> }</ul> }
+                            { <ul class="vaw-bottom-issues">@foreach (var issue in issues) { <li @key="(issue.Path, issue.Code)"><strong title="@($"{issue.Code} · {issue.Path}")">@VisualAgentWorkflow.Blazor.IssueLocation.Describe(definition, layout, issue.Path)</strong><span>@issue.Message</span></li> }</ul> }
                             else { <p class="vaw-bottom-empty">No workflow issues. This graph is valid and ready to run.</p> }
                         </section>
                         <section class="vaw-bottom-panel" role="tabpanel" aria-label="Workflow output" hidden="@(bottomTab != "output")">

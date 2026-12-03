@@ -2111,7 +2111,7 @@
         }
         catch (ArgumentException exception)
         {
-            error = $"The graph edit is invalid: {WithoutParameterSuffix(exception.Message)}";
+            error = $"The graph edit is invalid: {IssueLocation.Humanize(WithoutParameterSuffix(exception.Message), Definition, EffectiveLayout)}";
             await RefreshInspectorAfterRejection();
         }
     }

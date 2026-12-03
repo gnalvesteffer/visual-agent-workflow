@@ -467,6 +467,16 @@ public partial class WorkflowGraphCanvas
         await InvokeAsync(StateHasChanged);
     }
 
+    /// <summary>Keyboard and screen-reader route to the wire context menu that a pointer opens with a right-click.</summary>
+    private async Task OpenWireActions(string wireId)
+    {
+        var connection = FindConnection(wireId);
+        if (connection is null) return;
+        var points = new[] { connection.Definition.Source.NodeId, connection.Definition.Target.NodeId }
+            .Select(id => Layout.Nodes.TryGetValue(id, out var node) ? node.Position : new GraphPoint(0, 0)).ToArray();
+        await OpenContextMenu(null, wireId, 0, (points[0].X + points[1].X) / 2, (points[0].Y + points[1].Y) / 2, 160, 160);
+    }
+
     [JSInvokable]
     public Task CloseContextMenu(string id)
     {

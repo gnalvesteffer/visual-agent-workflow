@@ -282,7 +282,7 @@ public partial class WorkflowEditor
             canvas?.FitAfterNextRender();
             await CommitEdit(next, layout, forkId);
         }
-        catch (ArgumentException exception) { error = $"The graph edit is invalid: {exception.Message}"; }
+        catch (ArgumentException exception) { error = $"The graph edit is invalid: {IssueLocation.Humanize(exception.Message, Definition, EffectiveLayout)}"; }
     }
 
     private bool CanInsertForEachRegion(GraphContextRequest context) => ForEachRegionProblem(context) is null;
@@ -325,7 +325,7 @@ public partial class WorkflowEditor
             canvas?.FitAfterNextRender();
             await CommitEdit(next, layout, eachId);
         }
-        catch (ArgumentException exception) { error = $"The graph edit is invalid: {exception.Message}"; }
+        catch (ArgumentException exception) { error = $"The graph edit is invalid: {IssueLocation.Humanize(exception.Message, Definition, EffectiveLayout)}"; }
     }
 
     private WorkflowLayout PlaceForEachRegion(WorkflowLayout layout, GraphPoint pointer, string eachId, string arrayId, string bodyId)

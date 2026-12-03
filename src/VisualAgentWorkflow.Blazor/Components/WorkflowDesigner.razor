@@ -464,7 +464,7 @@
                 @if (providerChoicesError is not null) { <p class="vaw-error">@providerChoicesError</p> }
                 @if (WorkflowValidator.Validate(definition) is { Length: > 0 } issues)
                 {
-                    <ul class="vaw-bottom-issues">@foreach (var issue in issues) { <li @key="(issue.Path, issue.Code)"><strong>@issue.Path</strong><span>@issue.Message</span></li> }</ul>
+                    <ul class="vaw-bottom-issues">@foreach (var issue in issues) { <li @key="(issue.Path, issue.Code)"><strong title="@($"{issue.Code} · {issue.Path}")">@IssueLocation.Describe(definition, layout, issue.Path)</strong><span>@issue.Message</span></li> }</ul>
                     <p class="vaw-help">Save this draft if needed; resolve every issue before running it.</p>
                 }
                 else { <p class="vaw-bottom-empty">No workflow issues. The current graph is valid for its schema.</p> }

@@ -265,6 +265,7 @@
                     {
                         var route = Route(wireId);
                         @if (!ReadOnly) { <button type="button" @onclick="() => ConnectionDisconnectRequested.InvokeAsync(wireId)" disabled="@(!CanEdit)">Disconnect wire</button> }
+                        @if (!ReadOnly && EnableContextMenu && ContextMenu is not null) { <button type="button" @onclick="() => OpenWireActions(wireId)" disabled="@(!CanEdit)">Open wire actions</button> }
                         <label>Wire style <select aria-label="Wire style" value="@route.Style" @onchange="args => Style(wireId, args)"><option value="curve">Curved</option><option value="orthogonal">Right-angle</option></select></label>
                         <button type="button" @onclick="() => AddMidpoint(wireId)" disabled="@(route.Points.Length >= 32)">Add reroute point</button>
                         <button type="button" @onclick="() => ClearRoute(wireId)">Reset wire route</button>
