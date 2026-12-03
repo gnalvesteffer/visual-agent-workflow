@@ -46,9 +46,12 @@ public sealed class ForEachSequenceEvidenceGateTests : IDisposable
     private static ExecutionEvent Event(RunSnapshot run, long sequence, string kind, string? scope) =>
         new(run.Header.RunId, run.Header.RevisionId, sequence, DateTimeOffset.UtcNow, kind) { ScopeId = scope };
 
-    private static RunSnapshot Seed(IWorkflowRunStore store, params string?[] sequenceScopes)
+    private static RunSnapshot Seed(IWorkflowRunStore store, params string?[] sequenceScopes) =>
+        Seed(store, Revision(), sequenceScopes);
+
+    private static RunSnapshot Seed(IWorkflowRunStore store, WorkflowRevision revision, params string?[] sequenceScopes)
     {
-        var run = store.Create(Revision(), "go");
+        var run = store.Create(revision, "go");
         var events = new List<ExecutionEvent> { Event(run, 1, ExecutionEventKinds.Started, null) };
         foreach (var scope in sequenceScopes)
             events.Add(Event(run, events.Count + 1, ExecutionEventKinds.SequenceStarted, scope));
@@ -91,6 +94,88 @@ public sealed class ForEachSequenceEvidenceGateTests : IDisposable
     public void Root_child_call_and_unrelated_scopes_are_not_the_gated_shape(string? scope)
     {
         var run = Seed(Store(true), scope);
+
+        Assert.False(ForEachSequenceEvidenceGate.ContainsPassScopedSequenceEvidence(run));
+        Assert.DoesNotContain(ForEachSequenceEvidenceGate.ReasonCode, WorkflowCheckpointRecovery.Assess(run, null).Reason);
+    }
+
+    /// <summary>
+    /// The root holds For Each <c>each</c>, a nested For Each <c>inner</c> in its body, and in that body a pinned call <c>call</c>
+    /// whose child holds its own For Each <c>each</c>. Only the definitions matter to the gate; the histories are synthetic.
+    /// </summary>
+    private static WorkflowRevision NestedRevision()
+    {
+        var child = Revision();
+        var nodes = new Dictionary<string, NodeDefinition>
+        {
+            ["input"] = new(NodeTypes.Input, "1.0.0"),
+            ["items"] = new(NodeTypes.ArrayLiteral, "1.0.0") { ArrayLiteral = new(WorkflowDataTypes.String, "[\"a\",\"b\"]") },
+            ["inner-items"] = new(NodeTypes.ArrayLiteral, "1.0.0") { ArrayLiteral = new(WorkflowDataTypes.String, "[\"1\",\"2\"]") },
+            ["each"] = new(NodeTypes.ForEach, "1.0.0") { ArrayElementType = WorkflowDataTypes.String },
+            ["inner"] = new(NodeTypes.ForEach, "1.0.0") { ArrayElementType = WorkflowDataTypes.String },
+            ["body"] = new(NodeTypes.LoopBody, "1.0.0"),
+            ["inner-body"] = new(NodeTypes.LoopBody, "1.0.0"),
+            ["call"] = new(NodeTypes.WorkflowCall, "1.0.0")
+            {
+                WorkflowCall = new(child.Definition.WorkflowId, child.RevisionId, 1, child.ContentHash, child.Definition)
+            },
+            ["done-text"] = new(NodeTypes.StringConstant, "1.0.0") { StringConstant = new("done") },
+            ["output"] = new(NodeTypes.Output, "1.0.0")
+        };
+        var data = new Dictionary<string, ConnectionDefinition>
+        {
+            ["items-each"] = new(new("items", "out"), new("each", "array"), "data"),
+            ["items-inner"] = new(new("inner-items", "out"), new("inner", "array"), "data"),
+            ["item-call"] = new(new("inner", "item"), new("call", "in"), "data"),
+            ["result"] = new(new("done-text", "out"), new("output", "in"), "data")
+        };
+        var definition = new WorkflowDefinition(WorkflowSchemaVersions.UnifiedWorkflowGraph, "gate-nested", "input",
+            nodes.ToImmutableSortedDictionary(StringComparer.Ordinal), data.ToImmutableSortedDictionary(StringComparer.Ordinal))
+        {
+            ExecutionConnections = new Dictionary<string, ConnectionDefinition>
+            {
+                ["start"] = new(new("input", "then"), new("each", "execute"), "execution"),
+                ["body-start"] = new(new("each", "body"), new("body", "execute"), "execution"),
+                ["enter-inner"] = new(new("body", "then"), new("inner", "execute"), "execution"),
+                ["inner-start"] = new(new("inner", "body"), new("inner-body", "execute"), "execution"),
+                ["process"] = new(new("inner-body", "then"), new("call", "execute"), "execution"),
+                ["inner-return"] = new(new("call", "out"), new("inner", "feedback"), "execution"),
+                ["body-return"] = new(new("inner", "completed"), new("each", "feedback"), "execution"),
+                ["complete"] = new(new("each", "completed"), new("output", "execute"), "execution")
+            }.ToImmutableSortedDictionary(StringComparer.Ordinal)
+        };
+        return WorkflowRevision.Create(definition, "test");
+    }
+
+    [Theory]
+    [InlineData("each/1/inner/2")]
+    [InlineData("inner/3/each/1")]
+    [InlineData("each/2/other/1")]
+    [InlineData("call/each/1")]
+    [InlineData("each/1/call/each/2")]
+    [InlineData("each/01/inner/2")]
+    [InlineData("each/1/inner/0")]
+    [InlineData("each/1/unknown/each/1")]
+    public void Nested_and_child_level_pass_scoped_sequence_evidence_is_the_gated_shape(string scope)
+    {
+        var run = Seed(Store(true), NestedRevision(), scope);
+
+        Assert.True(ForEachSequenceEvidenceGate.ContainsPassScopedSequenceEvidence(run));
+        Assert.Equal(ForEachSequenceEvidenceGate.RefusalReason, WorkflowCheckpointRecovery.Assess(run, null).Reason);
+    }
+
+    [Theory]
+    [InlineData("call")]
+    [InlineData("each/1/call")]
+    [InlineData("each/2/inner/1/call")]
+    [InlineData("each/1/call/other/1")]
+    [InlineData("inner/0/each/x")]
+    [InlineData("each/1/inner")]
+    [InlineData("each/1/unknown")]
+    [InlineData("other/1/inner/01")]
+    public void Child_call_sequence_evidence_under_a_pass_and_scopes_without_a_canonical_pass_are_not_the_gated_shape(string scope)
+    {
+        var run = Seed(Store(true), NestedRevision(), scope);
 
         Assert.False(ForEachSequenceEvidenceGate.ContainsPassScopedSequenceEvidence(run));
         Assert.DoesNotContain(ForEachSequenceEvidenceGate.ReasonCode, WorkflowCheckpointRecovery.Assess(run, null).Reason);
