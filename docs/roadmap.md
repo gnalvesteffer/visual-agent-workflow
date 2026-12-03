@@ -358,7 +358,7 @@ settlement, and shared budgets across both runtime execution shapes. Continue
 with private unit proofs; do not add schema/capability gates or claim array
 iteration is shipped. See [Decision 0070](decisions/0070-bounded-array-iteration-contract.md).
 
-**Studio authoring gate (2026-12-03 review):** creating For each and Break in Studio is off by default behind `WorkflowStudio:AllowIteratorAuthoring` (editor parameter `AllowIteratorAuthoring`); existing iterator nodes load, render and run regardless. The gate lifts with For Each's public gate.
+**Shipped, bounded (2026-12-03):** typed For Each and Break passed their public gate after the named items closed (accumulation through an array variable, continuation scope fix, Break frame-ownership tests, limits and outcome-unknown contract documented, guarded Break driven in a browser). Creating them in Studio is on by default; `WorkflowStudio:AllowIteratorAuthoring=false` (editor parameter `AllowIteratorAuthoring`) switches creation off; existing iterator nodes load, render and run regardless. Open limits are listed in the user guide and Decision 0070; an inline Sequence in a body stays refused.
 
 **Sequence in a For Each body (2026-12-03 review):** an inline Sequence in an
 iterator body stays refused. Internal-seam increments 3, 4, 5 and 7 (per-item
@@ -395,7 +395,7 @@ and the owner/loop unit selection passes 20/20. This proves one private
 coordinator composition seam only: it bypasses outer graph scheduling, does
 not derive item inputs or activation ownership from an authored iterator node,
 and does not complete the supported-body, concurrency, persistence, or
-recovery matrix. Public iteration/Break and Studio authoring remain gated.
+recovery matrix. Public iteration/Break and Studio authoring were gated until the 2026-12-03 public-gate review.
 
 A separate one-item proof now sends a supplied activation frame through the
 production Sequence workflow builder and dispatcher. Its unit test verifies
@@ -451,7 +451,7 @@ next item. This covers the in-memory concurrent-drain boundary. Uncertain
 MCP outcome from a held sibling tool also keeps the root `outcome-unknown` and
 prevents the next item; this is currently in-memory evidence. File/SQLite
 playback for the combined path remains unproven. Public For Each and Break
-remain gated. See
+were gated until the 2026-12-03 public-gate review. See
 [Decision 0070](decisions/0070-bounded-array-iteration-contract.md).
 
 The private multi-item Sequence proof also holds one of two concurrently
