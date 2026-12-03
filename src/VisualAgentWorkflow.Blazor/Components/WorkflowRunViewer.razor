@@ -101,6 +101,10 @@
                     <p class="vaw-node-recovery">Run ended · start a new run to retry.</p>
                 }
                 @if (activity is not null) { <p class="vaw-node-activity" role="status">@activity</p> }
+                @if (node.Type == NodeTypes.ForEach && IteratorPlayback.ForEachProgress([.. RootEvents], nodeId) is { } progress)
+                { <p class="vaw-node-iteration" role="status">@progress</p> }
+                else if (state is not null && IteratorPlayback.PassLabel(Snapshot.Header.Definition, state) is { } passLabel)
+                { <p class="vaw-node-iteration">Latest run: @passLabel.ToLowerInvariant()</p> }
                 @if (node.Type == NodeTypes.Agent && AgentMetrics(nodeId) is { } metrics)
                 {
                     var compactContext = ContextUsage(metrics);
@@ -362,7 +366,9 @@
         finally { debugCommandPending = false; }
     }
     private WorkflowLayout Presentation = default!;
-    private IEnumerable<ExecutionEvent> RootEvents => VisibleEvents.Where(e => e.ScopeId is null);
+    // Events of the root definition: unscoped, or recorded in an iterator pass (frame pairs only). A child workflow's
+    // events carry a call segment and are read through RunEventAttribution, never as the root node's own state.
+    private IEnumerable<ExecutionEvent> RootEvents => VisibleEvents.Where(e => WorkflowWaitScope.IsRootScope(e.ScopeId));
     private ExecutionEvent? State(string id) => RootEvents.LastOrDefault(e => e.NodeId == id && e.Kind is ExecutionEventKinds.NodeStarted or ExecutionEventKinds.NodeCompleted or ExecutionEventKinds.NodeFailed or ExecutionEventKinds.NodeCancelled);
     private ExecutionEvent? DataEvaluation(string id) => RootEvents.LastOrDefault(e => e.NodeId == id && e.Kind == ExecutionEventKinds.DataEvaluated);
     private static string EvaluatedValue(ExecutionEvent evt)
@@ -414,7 +420,7 @@
                     _ => child.Kind
                 };
         }
-        if (Snapshot?.Header.Definition.Nodes.GetValueOrDefault(id)?.Type is NodeTypes.Loop or NodeTypes.ForEach &&
+        if (Snapshot?.Header.Definition.Nodes.GetValueOrDefault(id)?.Type is NodeTypes.Loop &&
             RootEvents.LastOrDefault(evt => evt.NodeId == id && evt.Kind is ExecutionEventKinds.LoopIterationStarted or ExecutionEventKinds.LoopIterationCompleted or ExecutionEventKinds.LoopStopped) is { } loopActivity)
             return LoopActivity(loopActivity, "Preparing loop");
         if (parallelActivation is not null)

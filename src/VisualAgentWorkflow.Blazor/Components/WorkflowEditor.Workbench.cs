@@ -301,9 +301,11 @@ public partial class WorkflowEditor
 
     // The loop validator names its rule by code; say what the author can do instead. Other messages are shown, bounded.
     private static string ForEachProblemText(string message) =>
-        message.Contains("loop.feedback.root", StringComparison.Ordinal)
+        message.Contains("loop.feedback.", StringComparison.Ordinal) || message.Contains("foreach.", StringComparison.Ordinal)
             ? "a For each can currently start only on the wire leaving Input (or the Input to Agent prefix), not after other nodes, and a workflow may enter one root loop."
-            : message.Length <= 240 ? message : message[..240] + "…";
+            : message.Contains("Select an execution edge entering", StringComparison.Ordinal)
+                ? "a For each is inserted on a wire that enters a node's execute pin, not one that enters a loop body, a branch or a feedback input."
+                : WithoutParameterSuffix(message) is { Length: > 240 } text ? text[..240] + "…" : WithoutParameterSuffix(message);
 
     private bool ShowsForEachRegionAction(GraphContextRequest context) => AllowIteratorAuthoring && IsUnifiedGraph && TryGetExecutionConnectionId(context.ConnectionId, out _);
 
@@ -453,7 +455,7 @@ public partial class WorkflowEditor
         {
             // Preview gate: the entries are withheld, not disabled, because a host option (not the author) controls them.
             var index = entries.FindIndex(entry => entry.Key == NodeTypes.Wait) + 1;
-            entries.Insert(index, ContractEntry(NodeTypes.Break, canAdd, "End the enclosing For each early. One per For each; rejected after a Sequence or nested loop; inside a Fork branch only as a Boolean Branch outcome."));
+            entries.Insert(index, ContractEntry(NodeTypes.Break, canAdd, "End the enclosing For each early. Add it after a Condition or Boolean Branch output inside a For each body; a Break placed elsewhere is refused. One per For each; rejected after a Sequence or nested loop; inside a Fork branch only as a Boolean Branch outcome."));
             entries.Insert(index + 1, ContractEntry(NodeTypes.ForEach, canAdd, "Run the body once per item of a typed array, in order."));
         }
         entries.AddRange((FunctionCatalog?.List() ?? []).Select(entry => new WorkflowNodeLibraryEntry(

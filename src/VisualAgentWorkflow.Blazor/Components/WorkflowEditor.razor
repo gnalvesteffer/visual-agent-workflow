@@ -382,6 +382,11 @@
                         else
                         { <p>Continue while @node.Loop!.ContinueWhile.Operator @node.Loop.ContinueWhile.Operand · maximum @node.Loop.MaximumIterations iterations.</p> }
                     }
+                    else if (node.Type == NodeTypes.Break)
+                    {
+                        <p>Ends the enclosing For each early; the For each then continues on Completed. Guard it with a Condition or Boolean Branch, or it ends the loop on the first item.</p>
+                        <p class="vaw-help">A For each body may hold at most one Break. Place it on a linear path: not after a Sequence, collaboration rendezvous or nested loop. Inside a Fork branch it may only be a Boolean Branch outcome. A Break has no outputs.</p>
+                    }
                     else if (node.Type == NodeTypes.LoopBody)
                     {
                         <p>Start of the loop body. Insert text transforms, workflow values, agents, or MCP tools after this anchor. The body must return to the loop input.</p>
@@ -740,6 +745,7 @@
                         @if (node.Type == NodeTypes.ForEach)
                         {
                             <p>Runs the body once per array item in order. Outputs the item and its zero-based index, then continues on Completed. Return the body to Feedback; add a Loop body node after Body.</p>
+                            <p class="vaw-help">Limits: an array has at most @WorkflowJsonArrayLimits.MaximumItems items, and every item pass draws from one pool of @WorkflowLoopLimits.MaximumTotalBodyPassesPerRun.ToString("N0") body passes shared by all loops and For each nodes in the run, including pinned child workflows. A larger array or an exhausted pool fails the run when it happens, not when you edit. A body may hold at most one Break, on a linear path. To change the element type, first disconnect the Array input and any wired Item pin.</p>
                         }
                         else
                         {
@@ -1798,7 +1804,11 @@
     {
         var type = args.Value?.ToString() ?? WorkflowDataTypes.Json;
         if (!ArrayElementTypes.Contains(type)) throw new ArgumentException("Choose a supported array element type.");
-        return GraphEditing.ReplaceNode(Definition, id, Definition.Nodes[id] with { ArrayElementType = type });
+        try { return GraphEditing.ReplaceNode(Definition, id, Definition.Nodes[id] with { ArrayElementType = type }); }
+        catch (ArgumentException) when (Definition.Nodes[id].Type == NodeTypes.ForEach)
+        {
+            throw new ArgumentException($"Cannot change the element type to {type} while wires still carry {Definition.Nodes[id].ArrayElementType ?? WorkflowDataTypes.Json} values. Disconnect the Array input and any wired Item pin first, then change the type and reconnect matching pins.");
+        }
     });
 
     private static string ArrayOperationHelp(string nodeType) => nodeType switch
@@ -2064,6 +2074,9 @@
         return ReplaceProcessing(id, node with { Agent = node.Agent! with { Tools = node.Agent!.Tools.RemoveAll(t => t.BindingId == bindingId) } });
     });
 
+    // ArgumentException appends " (Parameter 'definition')" to its message; that is a C# argument name, not author guidance.
+    private static string WithoutParameterSuffix(string message) => System.Text.RegularExpressions.Regex.Replace(message, @" \(Parameter '[^']*'\)$", "");
+
     private async Task Edit(Func<WorkflowDefinition> edit, GraphContextRequest? placement = null, PortReference? insertion = null,
         string? preserveSelection = null, string? copyPresentationFrom = null)
     {
@@ -2098,7 +2111,7 @@
         }
         catch (ArgumentException exception)
         {
-            error = $"The graph edit is invalid: {exception.Message}";
+            error = $"The graph edit is invalid: {WithoutParameterSuffix(exception.Message)}";
             await RefreshInspectorAfterRejection();
         }
     }

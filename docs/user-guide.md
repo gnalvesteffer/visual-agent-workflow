@@ -237,6 +237,26 @@ Save the draft as usual. A valid graph can run and publish; disconnected or inco
 
 Creating **For each** and **Break** in Studio is a preview gate and is currently disabled by default. Studio hides both palette entries and the "Insert For each region" wire action unless the operator sets `WorkflowStudio:AllowIteratorAuthoring` to `true` (environment variable `WorkflowStudio__AllowIteratorAuthoring=true`, or `--WorkflowStudio:AllowIteratorAuthoring=true`) and restarts Studio. The setting is host configuration, never workflow content; an unparseable value fails startup. It gates creation only: existing workflows that contain For each or Break still load, render, show the element-type selector, validate, run, undo and delete normally. Embedding hosts set the `AllowIteratorAuthoring` parameter on `WorkflowEditor` (default `false`). Copy/paste and Duplicate already refuse iterator nodes, and templates and functions are pure graphs, so none of them creates an iterator.
 
+### Authoring For each and Break
+
+This section applies only when the operator has enabled [iterator authoring](#iterator-authoring-preview-gate); existing For each and Break nodes in a saved workflow are edited the same way regardless of the option.
+
+1. Right-click the execution wire that leaves **Input** (or the Input to Agent prefix) and choose **Insert For each region**. Studio adds a For each, its **Loop body** anchor, the return wire to **Feedback**, the **Completed** continuation and a sample two-item string array wired to **Array**. On any other wire the button stays visible but disabled and says why: a For each can currently start only on the wire leaving Input, a workflow may enter one root loop, and a wire that enters a loop body, a branch or a feedback input is not eligible.
+2. Edit the sample array (or wire your own array of the same type) and add body nodes after **Body**. Each item runs the body once, in order. **Item** carries the current element and **Index** its zero-based position; both are available to body nodes. Select the For each to see its inspector.
+3. Choose the **Array element type** (string, integer, number, boolean or json). The type must match the wired array and any consumer of **Item**. Studio refuses a change while wires still carry the old type and asks you to disconnect the Array input and any wired Item pin first, then reconnect matching pins.
+4. To stop early, add a **Break** after the **true** (or a Boolean Branch) output of a Condition inside the body; **Break** is offered in the palette but is refused anywhere outside a For each body. The For each then continues on **Completed**. A Break has no outputs.
+
+Limits that apply to a For each, none of which the editor can check against your data:
+
+- **64 items.** An array holds at most 64 items. A longer array fails the run when it is evaluated, not when you edit.
+- **Shared pass pool.** Every item pass draws from one pool of 1,024 body passes for the whole run. Every loop and For each in the run, and every pinned child workflow it calls, spends from the same pool, so a 64-item For each that calls a child workflow with its own 64-item For each on every item would need far more than 1,024 passes and fails when the pool runs out. Exhausting the pool fails the run with the aggregate body-pass message.
+- **One Break per body**, on a **linear path**. A second Break reports `foreach.break.multiple`, and a Break after a Sequence, a collaboration rendezvous or a nested loop reports `foreach.break.nonlinear`. Both appear under Problems with the Break node's path. Inside a Fork branch a Break is allowed only as a Boolean Branch outcome.
+- **No inline Sequence.** A graph that contains a Sequence cannot also contain a For each or Loop (`foreach.sequence.unsupported`). To run ordered paths per item, put the Sequence in a pinned child workflow and call that child from the body; each item then runs one child Sequence, recorded under that item's call scope.
+- **Checkpoint recovery is an opt-in arm.** It is off by default, covers only a narrow deterministic shape (see [checkpoint recovery](checkpoint-recovery.md)) and never applies to a workflow with a Break.
+- **Creation is gated.** The palette entries and the insert action are hidden unless the operator enables iterator authoring; the gate stays default-off until For Each's public review passes.
+
+To play back a recorded For each in **Run inspector**, step through the events: each body node shows its latest state and a **Latest run: item N** line, and the For each card shows **Item N of M · index N-1** while a pass runs and then **All M items processed** or **Stopped early by Break after item N**. The node count badge (for example 3x for a two-item run) counts every invocation, including the For each's own re-entry after each item. **View events** lists a body node's events from every item with their `each/N` scope; for an Agent or MCP tool in the body this is where its model and tool evidence per item is read. The canvas does not draw a visual grouping around the body, and the item value is shown only where a node's recorded input or output carries it.
+
 ### Sequence Agent topology proof seam
 
 The platform includes a diagnostic-only Core analyzer for a future Sequence
