@@ -23,10 +23,21 @@
             <div class="vaw-shape-field-row">
                 <label>Type
                     <select aria-label="Type for field @shapeField.Id" value="@shapeField.Type"
-                            @onchange="args => ChangeType.InvokeAsync((shapeField.Id, args.Value?.ToString() ?? string.Empty))" disabled="@(Disabled || ReadOnly)">
+                            @onchange="args => ChangeKind(shapeField, args.Value?.ToString() ?? string.Empty)" disabled="@(Disabled || ReadOnly)">
                         <option value="string">Text</option><option value="integer">Integer</option><option value="number">Number</option><option value="boolean">Boolean</option>
+                        <option value="@JsonObjectFieldKinds.List">List</option>
                     </select>
                 </label>
+                @if (shapeField.Type == JsonObjectFieldKinds.List)
+                {
+                    <label>Item type
+                        <select aria-label="Item type for field @shapeField.Id" value="@shapeField.Element"
+                                @onchange="args => ChangeElement(shapeField, args.Value?.ToString() ?? string.Empty)" disabled="@(Disabled || ReadOnly)">
+                            @foreach (var (elementValue, elementLabel) in JsonObjectFieldKinds.ElementTypes)
+                            { <option value="@elementValue">@elementLabel</option> }
+                        </select>
+                    </label>
+                }
                 <label class="vaw-check"><input type="checkbox" aria-label="Field @shapeField.Id is required" checked="@shapeField.Required"
                        @onchange="args => ChangeRequired.InvokeAsync((shapeField.Id, args.Value is true))" disabled="@(Disabled || ReadOnly)" /> Required</label>
             </div>
@@ -70,6 +81,19 @@
     [Parameter] public EventCallback<string> Remove { get; set; }
     [Parameter] public EventCallback<(string FieldId, int Direction)> Move { get; set; }
     [Parameter] public EventCallback<(string FieldId, string Name)> Rename { get; set; }
-    [Parameter] public EventCallback<(string FieldId, string Type)> ChangeType { get; set; }
+    /// <summary>A field's kind or list item type changed: the new <c>type</c> (a scalar or <c>array</c>) and, for a list, its scalar element.</summary>
+    [Parameter] public EventCallback<(string FieldId, string Type, string? Element)> ChangeType { get; set; }
     [Parameter] public EventCallback<(string FieldId, bool Required)> ChangeRequired { get; set; }
+
+    internal Task ChangeKind(JsonObjectFieldShape field, string kind)
+    {
+        var (type, element) = JsonObjectFieldKinds.ChangeKind(field, kind);
+        return ChangeType.InvokeAsync((field.Id, type, element));
+    }
+
+    internal Task ChangeElement(JsonObjectFieldShape field, string element)
+    {
+        var (type, newElement) = JsonObjectFieldKinds.ChangeElement(element);
+        return ChangeType.InvokeAsync((field.Id, type, newElement));
+    }
 }

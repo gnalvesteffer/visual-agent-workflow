@@ -6,7 +6,7 @@ namespace VisualAgentWorkflow.Blazor.Components;
 /// <see cref="ArgumentException.Message"/> ends with " (Parameter 'name')", a C# argument name that is not author
 /// guidance. Editors that show a Core refusal to the author show it without that suffix.
 /// </summary>
-internal static partial class ArgumentGuidance
+public static partial class ArgumentGuidance
 {
     public static string Of(ArgumentException exception) => WithoutParameterSuffix(exception.Message);
 

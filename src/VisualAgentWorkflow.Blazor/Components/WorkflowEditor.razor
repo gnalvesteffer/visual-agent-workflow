@@ -146,7 +146,7 @@
                                                    Remove="fieldId => Edit(() => GraphEditing.RemoveInputShapeField(Definition, id, fieldId))"
                                                    Move="move => Edit(() => GraphEditing.MoveInputShapeField(Definition, id, move.FieldId, move.Direction))"
                                                    Rename="rename => Edit(() => GraphEditing.RenameInputShapeField(Definition, id, rename.FieldId, rename.Name))"
-                                                   ChangeType="change => Edit(() => GraphEditing.SetInputShapeFieldType(Definition, id, change.FieldId, change.Type))"
+                                                   ChangeType="change => ChangeInputShapeFieldType(id, change)"
                                                    ChangeRequired="change => Edit(() => GraphEditing.SetInputShapeFieldRequired(Definition, id, change.FieldId, change.Required))" />
                         }
                     }
@@ -185,13 +185,13 @@
                         else if (!ReadOnly)
                         {
                             <label>Field
-                                <select aria-label="Field to read for @id" value="@(selectedField?.Id ?? "")" @onchange="args => Edit(() => GraphEditing.SetObjectGetField(Definition, id, args.Value?.ToString() ?? string.Empty))" disabled="@Disabled">
+                                <select aria-label="Field to read for @id" value="@(selectedField?.Id ?? "")" @onchange="args => SelectObjectGetField(id, args.Value?.ToString() ?? string.Empty)" disabled="@Disabled">
                                     @if (selectedField is null) { <option value="">Choose a field…</option> }
-                                    @foreach (var choice in choices) { <option value="@choice.Id">@choice.Name (@choice.Type)</option> }
+                                    @foreach (var choice in choices) { <option value="@choice.Id">@choice.Name (@JsonObjectFieldKinds.Describe(choice))</option> }
                                 </select>
                             </label>
                         }
-                        <p>@(selectedField is null ? "No field is selected, so the output type is not yet derived from a shape." : $"Outputs {selectedField.Type}{(selectedField.Required ? "" : "; this field is optional, so the node fails when the caller omits it")}. The type follows the shape; it is not edited here.")</p>
+                        <p>@(selectedField is null ? "No field is selected, so the output type is not yet derived from a shape." : $"Outputs {JsonObjectFieldKinds.Describe(selectedField)}{(selectedField.Type == JsonObjectFieldKinds.List ? $" (wire type {JsonObjectShapes.WireType(selectedField)})" : "")}{(selectedField.Required ? "" : "; this field is optional, so the node fails when the caller omits it")}. The type follows the shape; it is not edited here.")</p>
                     }
                     else if (node.Type == NodeTypes.JsonSelectString)
                     {
@@ -1174,10 +1174,16 @@
 
     private static string PortTypeLabel(GraphFunctionPort port) => port.DataType == WorkflowDataTypes.Json ? "JSON object" : port.DataType;
 
+    /// <summary>A kind or list item type change on a shaped Input field; a guard refusal (a Get object field reads it) shows as the editor's graph-edit message.</summary>
+    private Task ChangeInputShapeFieldType(string inputId, (string FieldId, string Type, string? Element) change) =>
+        Edit(() => GraphEditing.SetInputShapeFieldType(Definition, inputId, change.FieldId, change.Type, change.Element));
+
+    private Task SelectObjectGetField(string nodeId, string fieldId) => Edit(() => GraphEditing.SetObjectGetField(Definition, nodeId, fieldId));
+
     private string ObjectGetSummary(string id, NodeDefinition node)
     {
         var field = GraphEditing.ObjectGetFieldChoices(Definition, id).FirstOrDefault(choice => choice.Id == node.ObjectGet?.FieldId);
-        return field is null ? "Get object field · choose a field" : $"Get {field.Name} · {field.Type}";
+        return field is null ? "Get object field · choose a field" : $"Get {field.Name} · {JsonObjectFieldKinds.Describe(field)}";
     }
     private string Summary(NodeDefinition node) => node.Type switch
     {

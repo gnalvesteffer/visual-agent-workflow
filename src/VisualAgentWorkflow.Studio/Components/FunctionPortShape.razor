@@ -15,7 +15,7 @@
                                Remove="fieldId => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.RemoveField(function, PortId, fieldId))"
                                Move="move => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.MoveField(function, PortId, move.FieldId, move.Direction))"
                                Rename="rename => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.RenameField(function, PortId, rename.FieldId, rename.Name))"
-                               ChangeType="change => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.SetFieldType(function, PortId, change.FieldId, change.Type))"
+                               ChangeType="change => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.SetFieldType(function, PortId, change.FieldId, change.Type, change.Element))"
                                ChangeRequired="change => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.SetFieldRequired(function, PortId, change.FieldId, change.Required))" />
     }
     else

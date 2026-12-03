@@ -289,7 +289,7 @@
     private Task EditShape(Func<GraphFunctionDefinition, GraphFunctionDefinition> change)
     {
         try { ApplyFunction(change(BuildFunction())); error = null; MarkDirty(); }
-        catch (ArgumentException exception) { error = exception.Message; }
+        catch (ArgumentException exception) { error = VisualAgentWorkflow.Blazor.Components.ArgumentGuidance.Of(exception); }
         return Task.CompletedTask;
     }
 

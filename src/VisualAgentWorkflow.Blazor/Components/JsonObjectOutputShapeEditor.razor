@@ -11,7 +11,7 @@
     {
         <ul class="vaw-help" aria-label="Output shape fields">
             @foreach (var field in Fields)
-            { <li @key="field.Id"><code>@field.Id</code> @field.Name · @field.Type@(field.Required ? "" : " · optional")</li> }
+            { <li @key="field.Id"><code>@field.Id</code> @field.Name · @JsonObjectFieldKinds.Describe(field)@(field.Required ? "" : " · optional")</li> }
         </ul>
         <p class="vaw-help">@DeclaredHelp</p>
     }
