@@ -197,22 +197,22 @@ public sealed class ForEachBodyLocalSequenceLineageTests
     }
 
     [Fact]
-    public async Task The_sequence_collector_records_each_route_settlement_in_its_pass_descendant_scope()
+    public async Task Each_route_settlement_is_recorded_on_the_sequence_node_in_its_pass_scope_not_on_the_collector()
     {
         var (result, probe, _) = await RunOnSeamAsync();
         var events = probe.Events.OrderBy(evt => evt.Sequence).ToArray();
 
         Assert.False(result.Failed);
-        // The root collector records a route's settlement in the route's descendant scope ("sequence/<output>"); in a
-        // pass that scope is qualified by the pass, so settlements of different passes never share a scope.
-        var settlements = events.Where(evt => evt.NodeId == SequenceDispatchEdgeTable.CollectorId &&
-            evt.Kind is ExecutionEventKinds.NodeStarted or ExecutionEventKinds.NodeCompleted).ToArray();
-        Assert.Equal(12, settlements.Length);
-        var expected = PassScopes.SelectMany(scope => new[] { $"{scope}/sequence/first", $"{scope}/sequence/second" })
-            .Order(StringComparer.Ordinal).ToArray();
-        Assert.Equal(expected, settlements.Select(evt => evt.ScopeId ?? "").Distinct().Order(StringComparer.Ordinal));
-        Assert.All(settlements, evt => Assert.Equal(
-            evt.ConnectionId == "first-agent" ? "first" : "second", evt.ScopeId!.Split('/')[^1]));
+        // Production path review, step 1b (this test pinned the old shape before it): the collector records nothing
+        // under its pseudo-node id. A route's settlement is its pass invocation's sequence.output.completed on the
+        // Sequence node, in the pass scope, naming the route's dispatch connection; passes never share a scope.
+        Assert.DoesNotContain(events, evt => evt.NodeId == SequenceDispatchEdgeTable.CollectorId);
+        var settlements = events.Where(evt => evt.Kind == ExecutionEventKinds.SequenceOutputCompleted).ToArray();
+        Assert.Equal(6, settlements.Length);
+        Assert.All(settlements, evt => Assert.Equal("sequence", evt.NodeId));
+        var expected = PassScopes.SelectMany(scope => new[] { (scope, "first-agent"), (scope, "second-b") })
+            .Order().ToArray();
+        Assert.Equal(expected, settlements.Select(evt => (evt.ScopeId ?? "", evt.ConnectionId ?? "")).Order());
     }
 
     /// <summary>A scripted Agent that makes one model call and one tool call through the configured broker.</summary>

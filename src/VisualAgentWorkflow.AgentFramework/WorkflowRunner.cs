@@ -3064,12 +3064,22 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
             else if (bodyLocalSequenceBarrier is { } barrier && barrier.LoopNodeId == Id &&
                 received.SourceNode == SequenceDispatchEdgeTable.CollectorId && received.SourcePort == "completed")
             {
-                // Decision 0070 slice (b) increment 3 (internal test seam only): the joined barrier is this pass's one
-                // return. It is recorded against the region's feedback connection and names every joined return.
-                var feedbackConnectionId = barrier.ReturnConnectionIds[0];
-                await Emit(ExecutionEventKinds.ExecutionActivated, Id, invocation, $"execution:{feedbackConnectionId}",
-                    JsonSerializer.Serialize(new { sequenceBarrier = barrier.SequenceNodeId, returnConnectionIds = barrier.ReturnConnectionIds }));
-                incomingPort = revision.Definition.ExecutionConnections![feedbackConnectionId].Target.PortId;
+                // Decision 0070 slice (b) (internal test seam only): the joined barrier is this pass's one return. It is
+                // its own activation, keyed by the Sequence invocation and the pass scope, with no connection: no return
+                // connection delivered it, so none is credited (production path review, step 1a).
+                if (received.SequenceAggregateCompletion is not { } joined || joined.SequenceNodeId != barrier.SequenceNodeId ||
+                    joined.TerminalEventKind != ExecutionEventKinds.SequenceCompleted || received.ActivationFrame is null ||
+                    joined.FrameId != received.ActivationFrame.Id)
+                    throw new InvalidOperationException(
+                        $"For Each '{Id}' received a Sequence barrier return without its completed pass invocation.");
+                await Emit(ExecutionEventKinds.ExecutionActivated, Id, invocation, null, JsonSerializer.Serialize(new
+                {
+                    sequenceBarrier = barrier.SequenceNodeId,
+                    sequenceInvocationId = joined.SequenceInvocationId,
+                    returnConnectionIds = barrier.ReturnConnectionIds
+                }));
+                incomingPort = barrier.ReturnConnectionIds
+                    .Select(id => revision.Definition.ExecutionConnections![id].Target.PortId).Distinct(StringComparer.Ordinal).Single();
             }
             else if (received.SourceNode is not null)
             {

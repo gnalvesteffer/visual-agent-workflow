@@ -312,12 +312,11 @@ public sealed partial class WorkflowRunner
             {
                 message = run.deliveryProbe?.Invoke(Id, message) ?? message;
                 run.admission?.Begin(message.DispatchTicketId, Id);
-                var invocation = Guid.NewGuid();
-                // Set only once the return is proven to belong to its live pass, as in the source. As the root
-                // collector does, a route's settlement is recorded in the route's descendant scope, derived from the
-                // verified pass scope; tickets and the pass's joined return stay in the pass scope.
-                string? scope = null;
-                string? settlementScope = null;
+                // Decision 0070 slice (b) production path review, step 1b: a route's settlement is recorded only by its
+                // pass invocation's sequence.output.* event, on the Sequence node in the verified pass scope. The
+                // collector records nothing under its own pseudo-node id. A return refused before its pass is proven is
+                // recorded, as the source records its refusals, as a root-scoped failure of the Sequence node.
+                var proven = false;
                 try
                 {
                     if (message.SequenceLineage is not { } lineage || message.ActivationFrame is not { } frame ||
@@ -327,36 +326,32 @@ public sealed partial class WorkflowRunner
                     if (!string.Equals(entry.Scope, frame.ScopeId, StringComparison.Ordinal))
                         throw new InvalidOperationException($"{BodyLocalSequencePassEvidence.ForgedScopeCode}: '{Id}' refused pass scope " +
                             $"'{frame.ScopeId}' because Sequence invocation {lineage.SequenceInvocationId} runs in pass scope '{entry.Scope}'.");
-                    scope = frame.ScopeId;
-                    settlementScope = DescendantScope(scope!, lineage.OutputId);
-                    await run.emit(ExecutionEventKinds.NodeStarted, Id, invocation, lineage.ConnectionId, message.Text, settlementScope);
+                    proven = true;
+                    var scope = frame.ScopeId;
                     var terminalState = message.FailureSignal ? SequenceTerminalState.Failed : SequenceTerminalState.Completed;
                     entry.Coordinator.Complete(lineage.OutputActivationId, terminalState,
                         terminalState == SequenceTerminalState.Completed && message.HasValue ? message.Text : null);
                     await run.FlushAsync(entry.Coordinator, entry.Delivery);
-                    await run.emit(ExecutionEventKinds.NodeCompleted, Id, invocation, lineage.ConnectionId,
-                        terminalState == SequenceTerminalState.Completed ? "Sequence output completed." :
-                        $"Sequence output ended with {terminalState}.", settlementScope);
                     // Only the call that observes the terminal invocation and removes it sends the pass's one return.
                     if (!entry.Coordinator.IsTerminal || !run.live.TryRemove(lineage.SequenceInvocationId, out _))
                         return new GraphMessage(string.Empty, Id, "pending", HasValue: false, ActivationFrame: frame);
                     if (entry.Coordinator.AggregateTerminalEventKind != ExecutionEventKinds.SequenceCompleted)
                         throw new InvalidOperationException(
                             $"Sequence '{lineage.SequenceNodeId}' in pass scope '{scope}' did not complete; the pass cannot continue.");
+                    // Step 1a: the joined return carries the terminal invocation's identity, so the For Each records it as
+                    // the barrier's own activation keyed by the Sequence and the pass, not as a return connection's.
+                    var joined = SequenceAggregateCompletionSignal.Create(entry.Coordinator,
+                        new(lineage.SequenceInvocationId, lineage.SequenceNodeId, lineage.OutputId, lineage.Ordinal,
+                            lineage.OutputActivationId, lineage.ConnectionId, lineage.DescendantScopeId), frame.Id);
                     return new GraphMessage(entry.Coordinator.DeterministicResult ?? message.Text, Id, "completed",
                         DataType: "string", LoopIteration: message.LoopIteration, ActivationFrame: frame,
-                        DispatchTicketId: run.admission?.Admit(run.barrier.LoopNodeId, scope));
+                        DispatchTicketId: run.admission?.Admit(run.barrier.LoopNodeId, scope),
+                        SequenceAggregateCompletion: joined);
                 }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                catch (Exception) when (!proven)
                 {
-                    await run.emit(ExecutionEventKinds.NodeCancelled, Id, invocation, message.SequenceLineage?.ConnectionId,
-                        "Sequence output cancelled.", settlementScope);
-                    throw;
-                }
-                catch
-                {
-                    await run.emit(ExecutionEventKinds.NodeFailed, Id, invocation, message.SequenceLineage?.ConnectionId,
-                        "Sequence output failed.", settlementScope);
+                    await run.emit(ExecutionEventKinds.NodeFailed, run.barrier.SequenceNodeId, Guid.NewGuid(), null,
+                        "Sequence route return refused.", null);
                     throw;
                 }
                 finally

@@ -140,6 +140,11 @@ public sealed class ForEachBodyLocalSequenceForgedScopeTests
         Assert.DoesNotContain(run.Events, evt => evt.Kind == ExecutionEventKinds.LoopIterationCompleted && evt.ScopeId == "each/2");
         Assert.DoesNotContain(run.Events, evt => evt.Kind == ExecutionEventKinds.SequenceCompleted && evt.ScopeId == "each/2");
         Assert.DoesNotContain(run.Events, evt => evt.Kind == ExecutionEventKinds.LoopIterationStarted && evt.ScopeId == "each/3");
+        // Production path review, step 1b: the refusal is recorded on the Sequence node in the root scope, as the source
+        // records its refusals, never under the collector's pseudo-node id or in the unproven pass's scope.
+        Assert.DoesNotContain(run.Events, evt => evt.NodeId == SequenceDispatchEdgeTable.CollectorId);
+        Assert.Single(run.Events, evt => evt.Kind == ExecutionEventKinds.NodeFailed && evt.NodeId == "sequence" &&
+            evt.ScopeId is null && evt.Data == "Sequence route return refused.");
     }
 
     [Fact]

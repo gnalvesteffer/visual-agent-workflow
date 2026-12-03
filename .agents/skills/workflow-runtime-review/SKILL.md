@@ -78,6 +78,13 @@ abandon-unsettled and abandon-after-grace hooks for every live coordinator.
 Without them a failed, cancelled or abandoned pass leaves its invocation with
 no terminal lifecycle event, and a token-ignoring route hangs host cancel
 (verified by `ForEachBodyLocalSequenceHardeningTests`, seam only).
+Record such a seam's evidence on definition nodes in the pass scope: a
+route's settlement is its invocation's `sequence.output.*` on the Sequence
+node, never a `sequence-collector` pseudo-node event in `<pass>/sequence/<output>`
+(Studio attribution does not read that scope as a pass), and the joined return is
+one connection-less `execution.activated` on the iterator naming the Sequence
+invocation, not an activation of the first return connection (verified by
+`ForEachBodyLocalSequenceEvidenceShapeTests`, seam only).
 
 When a fork sibling reports an unknown external outcome after a Break cancels
 it, preserve the correlated uncertainty and fail the activation run; do not let
