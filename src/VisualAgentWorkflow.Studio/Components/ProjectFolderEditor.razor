@@ -10,6 +10,7 @@
 @inject StudioFolderWorkflowRunner FolderRunner
 @inject VisualAgentWorkflow.Hosting.LocalWorkflowRuntime Runtime
 @inject ILogger<ProjectFolderEditor> Logger
+@inject StudioEditorOptions EditorOptions
 
 <section id="@PanelId" class="vaw-project-folder-editor" role="tabpanel" aria-labelledby="@TabId"
     aria-label="Project folder editor" hidden="@(!IsActive)" aria-hidden="@(!IsActive)">
@@ -386,7 +387,7 @@
                             }
                         </section>
                     }
-                    <WorkflowEditor IdeMode="true" ShowWorkflowSettings="false" @key="definition.WorkflowId" ProjectId="@ProjectId" Definition="definition" DefinitionChanged="DefinitionChanged" HideNodeLibrary="true"
+                    <WorkflowEditor IdeMode="true" ShowWorkflowSettings="false" AllowIteratorAuthoring="EditorOptions.AllowIteratorAuthoring" @key="definition.WorkflowId" ProjectId="@ProjectId" Definition="definition" DefinitionChanged="DefinitionChanged" HideNodeLibrary="true"
                         Layout="layout" LayoutChanged="LayoutChanged" Bindings="bindings" Providers="providers" SkillLibrary="skillSource"
                         AgentProfileLibrary="profileSource" FunctionCatalog="graphFunctionCatalog" FunctionAuthoringCatalog="graphFunctionCatalog" InterfaceImplementations="interfaceImplementations">
                     </WorkflowEditor>

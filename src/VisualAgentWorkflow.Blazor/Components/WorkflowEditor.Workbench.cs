@@ -305,11 +305,11 @@ public partial class WorkflowEditor
             ? "a For each can currently start only on the wire leaving Input (or the Input to Agent prefix), not after other nodes, and a workflow may enter one root loop."
             : message.Length <= 240 ? message : message[..240] + "…";
 
-    private bool ShowsForEachRegionAction(GraphContextRequest context) => IsUnifiedGraph && TryGetExecutionConnectionId(context.ConnectionId, out _);
+    private bool ShowsForEachRegionAction(GraphContextRequest context) => AllowIteratorAuthoring && IsUnifiedGraph && TryGetExecutionConnectionId(context.ConnectionId, out _);
 
     private async Task InsertForEachRegion(GraphContextRequest context)
     {
-        if (!CanInsertForEachRegion(context) || !TryGetExecutionConnectionId(context.ConnectionId, out var connectionId)) return;
+        if (!AllowIteratorAuthoring || !CanInsertForEachRegion(context) || !TryGetExecutionConnectionId(context.ConnectionId, out var connectionId)) return;
         await CloseMenu(context);
         if (ReadOnly || Disabled) return;
         try
@@ -414,8 +414,6 @@ public partial class WorkflowEditor
             ContractEntry(NodeTypes.Merge, canAdd),
             ContractEntry(NodeTypes.Loop, canAdd),
             ContractEntry(NodeTypes.Wait, canAdd, "Hold the run for a bounded duration (milliseconds). On a main path, in a loop body, in a sub-workflow, or on a straight Sequence output path (outputs then currently run one at a time); not in a Fork branch. In-process, so a restart interrupts the run."),
-            ContractEntry(NodeTypes.Break, canAdd, "End the enclosing For each early. One per For each; rejected after a Sequence or nested loop; inside a Fork branch only as a Boolean Branch outcome."),
-            ContractEntry(NodeTypes.ForEach, canAdd, "Run the body once per item of a typed array, in order."),
             ContractEntry(NodeTypes.LoopBody, canAdd),
             ContractEntry(NodeTypes.StringConstant, canAdd),
             ContractEntry(NodeTypes.TextConcat, canAdd),
@@ -451,6 +449,13 @@ public partial class WorkflowEditor
             ContractEntry(NodeTypes.VariableGet, canAdd, "Read a declared run-scoped value at this execution point."),
             ContractEntry(NodeTypes.VariableSet, canAdd, "Replace a declared run-scoped value at this execution point.")
         };
+        if (AllowIteratorAuthoring)
+        {
+            // Preview gate: the entries are withheld, not disabled, because a host option (not the author) controls them.
+            var index = entries.FindIndex(entry => entry.Key == NodeTypes.Wait) + 1;
+            entries.Insert(index, ContractEntry(NodeTypes.Break, canAdd, "End the enclosing For each early. One per For each; rejected after a Sequence or nested loop; inside a Fork branch only as a Boolean Branch outcome."));
+            entries.Insert(index + 1, ContractEntry(NodeTypes.ForEach, canAdd, "Run the body once per item of a typed array, in order."));
+        }
         entries.AddRange((FunctionCatalog?.List() ?? []).Select(entry => new WorkflowNodeLibraryEntry(
             FunctionKey(entry.Function), $"Function · {entry.Function.Definition.DisplayName} v{entry.Function.Definition.Version}",
             "Functions", $"{entry.Function.Definition.Inputs.Count} inputs · {entry.Function.Definition.Outputs.Count} outputs · snapshot pinned on insert", canAdd)));

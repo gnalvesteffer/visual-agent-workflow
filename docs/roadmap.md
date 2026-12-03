@@ -358,6 +358,8 @@ settlement, and shared budgets across both runtime execution shapes. Continue
 with private unit proofs; do not add schema/capability gates or claim array
 iteration is shipped. See [Decision 0070](decisions/0070-bounded-array-iteration-contract.md).
 
+**Studio authoring gate (2026-12-03 review):** creating For each and Break in Studio is off by default behind `WorkflowStudio:AllowIteratorAuthoring` (editor parameter `AllowIteratorAuthoring`); existing iterator nodes load, render and run regardless. The gate lifts with For Each's public gate.
+
 **Sequence in a For Each body (2026-12-03 review):** an inline Sequence in an
 iterator body stays refused. Internal-seam increments 3, 4, 5 and 7 (per-item
 runner path, pass lineage, forged-scope refusal, Studio not-shown state) are

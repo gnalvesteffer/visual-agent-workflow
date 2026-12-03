@@ -4,6 +4,7 @@
 @inject IToolBindingCatalog Tools
 @inject IAgentProviderCatalog Agents
 @inject StudioProjectWorkspace ProjectWorkspace
+@inject StudioEditorOptions EditorOptions
 @inject NavigationManager Navigation
 
 <PageTitle>Visual Agent Workflow</PageTitle>
@@ -15,7 +16,7 @@
     }
     <WorkflowErrorBoundary>
         <ChildContent>
-            <WorkflowStudio @key="(ProjectWorkspace.CurrentProjectId, WorkflowId)" ProjectId="@ProjectWorkspace.CurrentProjectId" InitialWorkflowId="@WorkflowId" IdeMode="true" DraftSaved="RefreshProjectExplorer" WorkflowSelected="SelectWorkflow" Client="ProjectWorkspace.Client" Catalog="ProjectWorkspace.Catalog" ToolCatalog="Tools" AgentCatalog="Agents" SkillLibrary="ProjectWorkspace.Skills" AgentProfileLibrary="ProjectWorkspace.AgentProfiles" FunctionCatalog="ProjectWorkspace.Functions" TemplateCatalog="ProjectWorkspace.Templates" InterfaceImplementations="@InterfaceImplementations" />
+            <WorkflowStudio @key="(ProjectWorkspace.CurrentProjectId, WorkflowId)" AllowIteratorAuthoring="EditorOptions.AllowIteratorAuthoring" ProjectId="@ProjectWorkspace.CurrentProjectId" InitialWorkflowId="@WorkflowId" IdeMode="true" DraftSaved="RefreshProjectExplorer" WorkflowSelected="SelectWorkflow" Client="ProjectWorkspace.Client" Catalog="ProjectWorkspace.Catalog" ToolCatalog="Tools" AgentCatalog="Agents" SkillLibrary="ProjectWorkspace.Skills" AgentProfileLibrary="ProjectWorkspace.AgentProfiles" FunctionCatalog="ProjectWorkspace.Functions" TemplateCatalog="ProjectWorkspace.Templates" InterfaceImplementations="@InterfaceImplementations" />
         </ChildContent>
         <ErrorContent>
             <section class="vaw-viewer" role="alert">

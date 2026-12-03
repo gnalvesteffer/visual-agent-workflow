@@ -108,6 +108,7 @@ builder.Services.AddScoped<IAgentProfileLibrary>(services => services.GetRequire
 builder.Services.AddScoped<IGraphFunctionCatalog>(services => services.GetRequiredService<StudioProjectWorkspace>().Functions);
 builder.Services.AddScoped<IGraphTemplateCatalog>(services => services.GetRequiredService<StudioProjectWorkspace>().Templates);
 builder.Services.AddSingleton<ObservationSources>();
+builder.Services.AddSingleton(StudioEditorOptions.FromConfiguration(builder.Configuration));
 var app = builder.Build();
 
 // The document is the cache-busting boundary for the interactive shell. Never

@@ -1070,6 +1070,12 @@
     [Parameter] public RenderFragment? EditorActions { get; set; }
     [Parameter] public bool IdeMode { get; set; }
     [Parameter] public bool ShowWorkflowSettings { get; set; } = true;
+    /// <summary>
+    /// Preview gate (adversarial review 2026-12-03): offers creating For each and Break from the palette and the
+    /// wire menu. Host/editor configuration, never workflow content. Existing iterator nodes load, render, edit,
+    /// validate, run, undo and delete regardless; the gate only withholds the creation entry points.
+    /// </summary>
+    [Parameter] public bool AllowIteratorAuthoring { get; set; }
     [Parameter] public EventCallback<WorkflowGraphEdit> GraphEdited { get; set; }
     private WorkflowGraphCanvas? canvas;
     [Parameter] public EventCallback<WorkflowDefinition> DefinitionChanged { get; set; }

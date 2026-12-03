@@ -16,6 +16,8 @@ public partial class WorkflowStudio
     [Parameter] public IReadOnlyList<WorkflowInterfaceImplementationRevision> InterfaceImplementations { get; set; } = [];
     [Parameter] public string ProjectId { get; set; } = "default";
     [Parameter] public bool IdeMode { get; set; }
+    /// <summary>Preview gate passed through to the editor: offers creating For each and Break. Host configuration, default off.</summary>
+    [Parameter] public bool AllowIteratorAuthoring { get; set; }
     [Parameter] public string? InitialWorkflowId { get; set; }
     [Parameter] public Func<Task>? DraftSaved { get; set; }
     [Parameter] public EventCallback<string> WorkflowSelected { get; set; }
