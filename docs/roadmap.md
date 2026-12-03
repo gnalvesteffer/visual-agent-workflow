@@ -358,6 +358,15 @@ settlement, and shared budgets across both runtime execution shapes. Continue
 with private unit proofs; do not add schema/capability gates or claim array
 iteration is shipped. See [Decision 0070](decisions/0070-bounded-array-iteration-contract.md).
 
+**Sequence in a For Each body (2026-12-03 review):** an inline Sequence in an
+iterator body stays refused. Internal-seam increments 3, 4, 5 and 7 (per-item
+runner path, pass lineage, forged-scope refusal, Studio not-shown state) are
+proofs only. The supported pattern is a pinned child workflow that contains the
+Sequence, called from the body. Next: fix the seam's evidence shapes before
+anything persists them, finish increment 6, then design region-aware
+validation; production enablement waits for a versioned validation context
+and For Each's own public gate.
+
 **Progress:** ordinary execution and the private iterator proof now share the
 same serialized event writer for event construction, accepted sequence
 advancement, and activation-ledger transitions. Recorder uncertainty, root
