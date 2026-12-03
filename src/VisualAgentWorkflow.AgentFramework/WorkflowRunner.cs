@@ -902,7 +902,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         if (bodyLocalSequenceBarrier is not null)
         {
             var barrierRun = new BodyLocalSequenceBarrierRun(definition, bodyLocalSequenceBarrier, emit,
-                activationFrameOwner.MarkRootEventRecorderUncertain, dispatchAdmissionOwner, gate);
+                activationFrameOwner!, dispatchAdmissionOwner, gate, BodyLocalSequenceBarrierDeliveryProbe);
             executors[bodyLocalSequenceBarrier.SequenceNodeId] = barrierRun.CreateSource();
             executors[SequenceDispatchEdgeTable.CollectorId] = barrierRun.CreateCollector();
         }
@@ -1092,7 +1092,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
             new(Guid.NewGuid(), this, loopNodeId, index, item, parameters) { ItemDataType = itemDataType };
     }
 
-    internal sealed class StructuredActivationFrameOwner : IDisposable
+    internal sealed partial class StructuredActivationFrameOwner : IDisposable
     {
         private readonly StructuredActivationGraphPlan? plan;
         private readonly StructuredActivationFrame? graphEntryFrame;
@@ -1181,7 +1181,12 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         private WorkflowDispatchAdmissionOwner? admissionOwner;
 
         /// <summary>Links this frame owner to the run's admission owner so frame completion can require settled work.</summary>
-        public void BindAdmissionOwner(WorkflowDispatchAdmissionOwner? owner) => admissionOwner = owner;
+        public void BindAdmissionOwner(WorkflowDispatchAdmissionOwner? owner)
+        {
+            admissionOwner = owner;
+            // Decision 0070 slice (b) increment 5: only a body-local barrier plan (internal seam) checks admission scopes.
+            if (plan is { SequenceBarriersByLoopNodeId.Count: > 0 }) owner?.BindScopeAuthority(EnsureBarrierAdmissionScope);
+        }
 
         /// <summary>
         /// Fails closed when work admitted in a frame's scope is still unsettled, ignoring the ticket the caller is
@@ -1472,6 +1477,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 ? frame.ScopeId
                 : $"{loopEvidenceScopePrefix}/{frame.ScopeId}";
             runBudget.EvidenceBudget.RegisterLoopScope(evidenceScope);
+            TrackBarrierPass(frame);
             return frame;
         }
 
@@ -3637,6 +3643,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                     if (completedFrame is not null)
                     {
                         activationFrameOwner?.EnsureFrameSettled(completedFrame.ScopeId, received.DispatchTicketId);
+                        activationFrameOwner?.SettleBarrierPass(completedFrame);
                         await Emit(ExecutionEventKinds.LoopIterationCompleted, Id, invocation, null,
                             JsonSerializer.Serialize(new { iteration = completedIteration }), completedFrame.ScopeId);
                     }

@@ -43,6 +43,19 @@ internal sealed class WorkflowDispatchAdmissionOwner
 
     private static readonly VisualAgentWorkflow.Core.WorkflowReservationRequest OneTicket = new(DispatchTickets: 1);
 
+    private Action<IReadOnlyCollection<string>, string?>? scopeAuthority;
+
+    /// <summary>
+    /// Decision 0070 slice (b) increment 5 (internal barrier seam only): a check that throws when a ticket's scope is not
+    /// one its receivers may be admitted in. It runs before the ticket is reserved. Production runs bind none.
+    /// </summary>
+    public void BindScopeAuthority(Action<IReadOnlyCollection<string>, string?> authority)
+    {
+        ArgumentNullException.ThrowIfNull(authority);
+        if (Interlocked.CompareExchange(ref scopeAuthority, authority, null) is not null)
+            throw new InvalidOperationException("The admission owner already has a scope authority.");
+    }
+
     internal Action<Ticket>? Observer => onAdmitted;
     internal Action<WorkflowDispatchAdmissionOwner>? Probe => probe;
 
@@ -168,6 +181,7 @@ internal sealed class WorkflowDispatchAdmissionOwner
         if (targets.Length == 0)
             throw new ArgumentException("A graph-dispatch ticket needs at least one receiver.", nameof(targetNodeIds));
         foreach (var target in targets) ArgumentException.ThrowIfNullOrWhiteSpace(target);
+        Volatile.Read(ref scopeAuthority)?.Invoke(targets, scopeId);
         var id = Guid.NewGuid();
         if (reservation is { } ticketPool && !ticketPool.TryReserve(null, OneTicket))
             throw new InvalidOperationException("The run's dispatch-ticket reservation is exhausted.");

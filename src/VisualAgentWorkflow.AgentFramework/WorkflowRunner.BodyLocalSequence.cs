@@ -27,6 +27,83 @@ public sealed partial class WorkflowRunner
     }
 
     /// <summary>
+    /// Test seam (Decision 0070 slice (b) increment 5): sees, and may replace, each message delivered to the barrier source
+    /// or collector, keyed by the receiving executor id, so a test can deliver a forged pass scope inside a real run.
+    /// </summary>
+    internal Func<string, GraphMessage, GraphMessage>? BodyLocalSequenceBarrierDeliveryProbe { get; init; }
+
+    /// <summary>
+    /// Decision 0070 slice (b) increment 5: the live passes of the run plan's body-local barrier For Each. A pass scope is
+    /// accepted for barrier work only while the frame the For Each created for it is live; it is retired when the For
+    /// Each completes that pass. Only a barrier plan (internal seam) tracks anything, so production frames are unaffected.
+    /// </summary>
+    internal sealed partial class StructuredActivationFrameOwner
+    {
+        private readonly ConcurrentDictionary<string, (string LoopNodeId, Guid FrameId)> liveBarrierPasses =
+            new(StringComparer.Ordinal);
+
+        private void TrackBarrierPass(StructuredActivationFrame frame)
+        {
+            if (plan is null || !plan.SequenceBarriersByLoopNodeId.ContainsKey(frame.LoopNodeId)) return;
+            if (!liveBarrierPasses.TryAdd(frame.ScopeId, (frame.LoopNodeId, frame.Id)))
+                throw Forged(frame.LoopNodeId, frame.ScopeId, "a live pass already holds that scope");
+        }
+
+        /// <summary>Retires a completed barrier pass; a no-op for any other frame.</summary>
+        public void SettleBarrierPass(StructuredActivationFrame frame) =>
+            liveBarrierPasses.TryRemove(new KeyValuePair<string, (string, Guid)>(frame.ScopeId, (frame.LoopNodeId, frame.Id)));
+
+        /// <summary>
+        /// Refuses a message to a barrier node unless its frame is the live pass, created by the For Each that the plan
+        /// says owns <paramref name="barrier"/>, with exactly the ancestor iterators the plan gives that For Each.
+        /// </summary>
+        public void EnsureLiveBarrierPass(LoopFeedbackSequenceBarrierProof barrier, StructuredActivationFrame? frame,
+            string receiverNodeId)
+        {
+            if (frame is null)
+                throw Forged(receiverNodeId, null, $"it carries no pass frame of For Each '{barrier.LoopNodeId}'");
+            if (!IsPlannedFrameChain(barrier.LoopNodeId, frame))
+                throw Forged(receiverNodeId, frame.ScopeId, $"the plan does not give For Each '{barrier.LoopNodeId}' that scope");
+            if (!liveBarrierPasses.TryGetValue(frame.ScopeId, out var live) || live.LoopNodeId != barrier.LoopNodeId ||
+                live.FrameId != frame.Id)
+                throw Forged(receiverNodeId, frame.ScopeId, $"it is not a live pass of For Each '{barrier.LoopNodeId}'");
+        }
+
+        /// <summary>Admission check bound to the run's admission owner when the plan holds a barrier.</summary>
+        private void EnsureBarrierAdmissionScope(IReadOnlyCollection<string> targetNodeIds, string? scopeId)
+        {
+            foreach (var loopNodeId in plan!.SequenceBarriersByLoopNodeId.Keys)
+            {
+                var body = plan.RegionsByLoopNodeId[loopNodeId].BodyNodeIds;
+                var receiver = targetNodeIds.FirstOrDefault(target =>
+                    target == SequenceDispatchEdgeTable.CollectorId || body.Contains(target));
+                if (receiver is null) continue;
+                if (scopeId is null || !liveBarrierPasses.TryGetValue(scopeId, out var live) || live.LoopNodeId != loopNodeId)
+                    throw Forged(receiver, scopeId, $"it is not a live pass of For Each '{loopNodeId}'");
+            }
+        }
+
+        private bool IsPlannedFrameChain(string loopNodeId, StructuredActivationFrame frame)
+        {
+            StructuredActivationFrame? current = frame;
+            string? expected = loopNodeId;
+            while (current is not null && expected is not null)
+            {
+                if (current.LoopNodeId != expected || current.Index < 1 ||
+                    !plan!.RegionsByLoopNodeId.TryGetValue(expected, out var region))
+                    return false;
+                current = current.Parent;
+                expected = region.ParentLoopNodeId;
+            }
+            return current is null && expected is null;
+        }
+
+        private static InvalidOperationException Forged(string receiverNodeId, string? scopeId, string reason) =>
+            new($"{BodyLocalSequencePassEvidence.ForgedScopeCode}: '{receiverNodeId}' refused pass scope " +
+                $"'{scopeId ?? "<root>"}' because {reason}.");
+    }
+
+    /// <summary>
     /// The run-local state of one body-local Sequence barrier: a fresh coordinator per pass, keyed by its invocation id.
     /// The source dispatches every output in the pass frame's scope; the collector settles them and, once the invocation
     /// is terminal, sends the single joined return to the For Each feedback pin.
@@ -35,19 +112,22 @@ public sealed partial class WorkflowRunner
     {
         private readonly LoopFeedbackSequenceBarrierProof barrier;
         private readonly Func<string, string?, Guid?, string?, string?, string?, ValueTask> emit;
-        private readonly Action markRecorderUncertain;
+        private readonly StructuredActivationFrameOwner frames;
+        private readonly Func<string, GraphMessage, GraphMessage>? deliveryProbe;
         private readonly WorkflowDispatchAdmissionOwner? admission;
         private readonly IWorkflowExecutionGate? gate;
         private readonly IReadOnlyList<(string OutputId, string PinId, string TargetNodeId, string ConnectionId)> outputs;
-        private readonly ConcurrentDictionary<Guid, (SequenceRuntimeCoordinator Coordinator, SemaphoreSlim Delivery)> live = new();
+        private readonly ConcurrentDictionary<Guid, (SequenceRuntimeCoordinator Coordinator, SemaphoreSlim Delivery, string Scope)> live = new();
 
         public BodyLocalSequenceBarrierRun(WorkflowDefinition definition, LoopFeedbackSequenceBarrierProof barrier,
-            Func<string, string?, Guid?, string?, string?, string?, ValueTask> emit, Action markRecorderUncertain,
-            WorkflowDispatchAdmissionOwner? admission, IWorkflowExecutionGate? gate)
+            Func<string, string?, Guid?, string?, string?, string?, ValueTask> emit, StructuredActivationFrameOwner frames,
+            WorkflowDispatchAdmissionOwner? admission, IWorkflowExecutionGate? gate,
+            Func<string, GraphMessage, GraphMessage>? deliveryProbe)
         {
             this.barrier = barrier;
             this.emit = emit;
-            this.markRecorderUncertain = markRecorderUncertain;
+            this.frames = frames;
+            this.deliveryProbe = deliveryProbe;
             this.admission = admission;
             this.gate = gate;
             var sequence = definition.Nodes[barrier.SequenceNodeId].Sequence ??
@@ -61,6 +141,9 @@ public sealed partial class WorkflowRunner
                 return (output.Id, pin, edge.Value.Target.NodeId, edge.Key);
             }).ToArray();
         }
+
+        /// <summary>The pass-qualified descendant scope of one output route: "&lt;pass scope&gt;/sequence/&lt;output&gt;".</summary>
+        private static string DescendantScope(string passScopeId, string outputId) => $"{passScopeId}/sequence/{outputId}";
 
         public Executor<GraphMessage, GraphMessage> CreateSource() => new Source(this);
 
@@ -86,7 +169,7 @@ public sealed partial class WorkflowRunner
                     catch
                     {
                         coordinator.MarkEventDeliveryUncertain(batch.DeliveryId);
-                        markRecorderUncertain();
+                        frames.MarkRootEventRecorderUncertain();
                         throw;
                     }
                 }
@@ -103,15 +186,16 @@ public sealed partial class WorkflowRunner
             public override async ValueTask<GraphMessage> HandleAsync(GraphMessage message, IWorkflowContext context,
                 CancellationToken cancellationToken = default)
             {
+                message = run.deliveryProbe?.Invoke(Id, message) ?? message;
                 run.admission?.Begin(message.DispatchTicketId, Id);
                 var invocation = Guid.NewGuid();
+                // Set only once the pass is proven live, so a refusal never records an event in a forged scope.
+                string? scope = null;
                 try
                 {
-                    var frame = message.ActivationFrame is { } passFrame && passFrame.LoopNodeId == run.barrier.LoopNodeId
-                        ? passFrame
-                        : throw new InvalidOperationException(
-                            $"Sequence '{Id}' runs only inside a pass of For Each '{run.barrier.LoopNodeId}'.");
-                    var scope = frame.ScopeId;
+                    run.frames.EnsureLiveBarrierPass(run.barrier, message.ActivationFrame, Id);
+                    var frame = message.ActivationFrame!;
+                    scope = frame.ScopeId;
                     await run.emit(ExecutionEventKinds.NodeStarted, Id, invocation, null, message.Text, scope);
                     var coordinator = new SequenceRuntimeCoordinator(Guid.NewGuid(), Id,
                         run.outputs.Select(output => output.OutputId).ToArray(),
@@ -121,7 +205,7 @@ public sealed partial class WorkflowRunner
                         DrainInFlightOutputs = true
                     };
                     var delivery = new SemaphoreSlim(1, 1);
-                    if (!run.live.TryAdd(coordinator.SequenceInvocationId, (coordinator, delivery)))
+                    if (!run.live.TryAdd(coordinator.SequenceInvocationId, (coordinator, delivery, scope)))
                         throw new InvalidOperationException("A Sequence invocation id was reused.");
                     await run.FlushAsync(coordinator, delivery);
                     var pending = new List<Task>();
@@ -129,8 +213,11 @@ public sealed partial class WorkflowRunner
                     {
                         if (run.gate is not null) await run.gate.WaitForBoundaryAsync($"sequence:{output.OutputId}", cancellationToken);
                         var activation = coordinator.DispatchNext(Guid.NewGuid());
+                        // Increment 4: the root Sequence names a route's descendant scope "sequence/<output>"; inside a
+                        // pass it is qualified by the pass scope, so settlements of different passes never share a scope.
                         var lineage = new SequenceMessageLineage(coordinator.SequenceInvocationId, Id, activation.OutputId,
-                            activation.Ordinal, activation.ActivationId!.Value, output.ConnectionId, $"sequence/{activation.OutputId}");
+                            activation.Ordinal, activation.ActivationId!.Value, output.ConnectionId,
+                            DescendantScope(scope, activation.OutputId));
                         await run.FlushAsync(coordinator, delivery);
                         var ticket = run.admission?.Admit(output.TargetNodeId, scope);
                         var outgoing = new GraphMessage(message.Text, Id, output.PinId, DataType: "string", LoopIteration: message.LoopIteration,
@@ -144,14 +231,12 @@ public sealed partial class WorkflowRunner
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    await run.emit(ExecutionEventKinds.NodeCancelled, Id, invocation, null, "Sequence dispatch cancelled.",
-                        message.ActivationFrame?.ScopeId);
+                    await run.emit(ExecutionEventKinds.NodeCancelled, Id, invocation, null, "Sequence dispatch cancelled.", scope);
                     throw;
                 }
                 catch
                 {
-                    await run.emit(ExecutionEventKinds.NodeFailed, Id, invocation, null, "Sequence dispatch failed.",
-                        message.ActivationFrame?.ScopeId);
+                    await run.emit(ExecutionEventKinds.NodeFailed, Id, invocation, null, "Sequence dispatch failed.", scope);
                     throw;
                 }
                 finally
@@ -181,22 +266,33 @@ public sealed partial class WorkflowRunner
             public override async ValueTask<GraphMessage> HandleAsync(GraphMessage message, IWorkflowContext context,
                 CancellationToken cancellationToken = default)
             {
+                message = run.deliveryProbe?.Invoke(Id, message) ?? message;
                 run.admission?.Begin(message.DispatchTicketId, Id);
                 var invocation = Guid.NewGuid();
-                var scope = message.ActivationFrame?.ScopeId;
+                // Set only once the return is proven to belong to its live pass, as in the source. As the root
+                // collector does, a route's settlement is recorded in the route's descendant scope, derived from the
+                // verified pass scope; tickets and the pass's joined return stay in the pass scope.
+                string? scope = null;
+                string? settlementScope = null;
                 try
                 {
                     if (message.SequenceLineage is not { } lineage || message.ActivationFrame is not { } frame ||
                         !run.live.TryGetValue(lineage.SequenceInvocationId, out var entry))
                         throw new InvalidOperationException("A barrier route returned without its Sequence lineage or pass frame.");
-                    await run.emit(ExecutionEventKinds.NodeStarted, Id, invocation, lineage.ConnectionId, message.Text, scope);
+                    run.frames.EnsureLiveBarrierPass(run.barrier, frame, Id);
+                    if (!string.Equals(entry.Scope, frame.ScopeId, StringComparison.Ordinal))
+                        throw new InvalidOperationException($"{BodyLocalSequencePassEvidence.ForgedScopeCode}: '{Id}' refused pass scope " +
+                            $"'{frame.ScopeId}' because Sequence invocation {lineage.SequenceInvocationId} runs in pass scope '{entry.Scope}'.");
+                    scope = frame.ScopeId;
+                    settlementScope = DescendantScope(scope!, lineage.OutputId);
+                    await run.emit(ExecutionEventKinds.NodeStarted, Id, invocation, lineage.ConnectionId, message.Text, settlementScope);
                     var terminalState = message.FailureSignal ? SequenceTerminalState.Failed : SequenceTerminalState.Completed;
                     entry.Coordinator.Complete(lineage.OutputActivationId, terminalState,
                         terminalState == SequenceTerminalState.Completed && message.HasValue ? message.Text : null);
                     await run.FlushAsync(entry.Coordinator, entry.Delivery);
                     await run.emit(ExecutionEventKinds.NodeCompleted, Id, invocation, lineage.ConnectionId,
                         terminalState == SequenceTerminalState.Completed ? "Sequence output completed." :
-                        $"Sequence output ended with {terminalState}.", scope);
+                        $"Sequence output ended with {terminalState}.", settlementScope);
                     // Only the call that observes the terminal invocation and removes it sends the pass's one return.
                     if (!entry.Coordinator.IsTerminal || !run.live.TryRemove(lineage.SequenceInvocationId, out _))
                         return new GraphMessage(string.Empty, Id, "pending", HasValue: false, ActivationFrame: frame);
@@ -210,13 +306,13 @@ public sealed partial class WorkflowRunner
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     await run.emit(ExecutionEventKinds.NodeCancelled, Id, invocation, message.SequenceLineage?.ConnectionId,
-                        "Sequence output cancelled.", scope);
+                        "Sequence output cancelled.", settlementScope);
                     throw;
                 }
                 catch
                 {
                     await run.emit(ExecutionEventKinds.NodeFailed, Id, invocation, message.SequenceLineage?.ConnectionId,
-                        "Sequence output failed.", scope);
+                        "Sequence output failed.", settlementScope);
                     throw;
                 }
                 finally
