@@ -71,6 +71,14 @@ these state keys is not production scheduler or adapter evidence. Keep the
 existing predicate-based string Loop separate, and do not admit checkpoint
 recovery until frame capture/restoration is proven. See [Decision 0070](../../../docs/decisions/0070-bounded-array-iteration-contract.md).
 
+Any runtime that creates a Sequence coordinator outside the production
+Sequence route (the internal body-local barrier seam creates one per pass) must
+wire route executors' `recordSequenceTerminal` and register the run's
+abandon-unsettled and abandon-after-grace hooks for every live coordinator.
+Without them a failed, cancelled or abandoned pass leaves its invocation with
+no terminal lifecycle event, and a token-ignoring route hangs host cancel
+(verified by `ForEachBodyLocalSequenceHardeningTests`, seam only).
+
 When a fork sibling reports an unknown external outcome after a Break cancels
 it, preserve the correlated uncertainty and fail the activation run; do not let
 the Break turn an unresolved MCP side effect into successful iteration

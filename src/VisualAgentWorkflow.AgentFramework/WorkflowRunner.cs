@@ -526,7 +526,10 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 proofBreakNodeIds: proofBreakNodeIds, activationFrameOwner: activationFrameOwner,
                 arrayIterationFeedbackProof: arrayIterationFeedbackProof,
                 dispatchAdmissionOwner: dispatchAdmissionOwner,
-                bodyLocalSequenceBarrier: bodyLocalSequenceBarrier)
+                bodyLocalSequenceBarrier: bodyLocalSequenceBarrier,
+                registerAbandonUnsettledSequenceOutputs: abandon => abandonUnsettledSequenceOutputs = abandon,
+                registerAbandonSequenceOutputsAfterGrace: abandonAfter => abandonSequenceOutputsAfterGrace = abandonAfter,
+                sequenceAbandonableStop: StartAbandonGrace)
             : BuildSequenceProductionWorkflow(runId, revision, sequencePlan, input, resolvedParameters, Emit,
                 activationFrameOwner.MarkRootEventRecorderUncertain, gate, rootRevision, workflowPath,
                 callScopeCancellation, afterNodeStarted, sequenceDispatchSession, dispatchAdmissionOwner,
@@ -590,9 +593,10 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 static state => _ = CancelStreamingRunAsync((StreamingRun)state!), run);
             // Decision 0070 (abandon limits): a host cancel is an abandonable stop even when no executor ever reports it,
             // because a token-ignoring executor settles nothing. Only the caller's token counts (a collaboration timeout
-            // keeps its own failure), only a production Sequence has outputs to abandon, and only a configured grace
-            // changes behavior.
-            using var hostCancelGraceRegistration = sequencePlan is not null && SequenceAbandonGrace is not null
+            // keeps its own failure), only a production Sequence (or the internal body-local barrier seam, Decision 0070
+            // slice (b) increment 6) has outputs to abandon, and only a configured grace changes behavior.
+            using var hostCancelGraceRegistration = (sequencePlan is not null || bodyLocalSequenceBarrier is not null) &&
+                SequenceAbandonGrace is not null
                 ? callerCancellationToken.Register(StartAbandonGrace)
                 : default;
             GraphMessage? output = null;
@@ -862,7 +866,10 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         WorkflowDispatchAdmissionOwner? dispatchAdmissionOwner = null,
         ForEachCheckpointState? restoredForEach = null,
         Action<IReadOnlyDictionary<string, Executor<GraphMessage, GraphMessage>>>? observeExecutors = null,
-        LoopFeedbackSequenceBarrierProof? bodyLocalSequenceBarrier = null)
+        LoopFeedbackSequenceBarrierProof? bodyLocalSequenceBarrier = null,
+        Action<Func<ValueTask>>? registerAbandonUnsettledSequenceOutputs = null,
+        Action<Func<ValueTask>>? registerAbandonSequenceOutputsAfterGrace = null,
+        Action? sequenceAbandonableStop = null)
     {
         var definition = revision.Definition;
         var executionEdges = WorkflowSchemaVersions.UsesExplicitGraph(definition)
@@ -878,11 +885,23 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         var barrierEdgeTable = bodyLocalSequenceBarrier is null ? null
             : SequenceDispatchEdgeTable.CreateBodyLocal(definition, bodyLocalSequenceBarrier);
         var barrierRouteNodes = bodyLocalSequenceBarrier?.RouteNodeIds.ToHashSet(StringComparer.Ordinal);
+        var barrierRun = bodyLocalSequenceBarrier is null ? null
+            : new BodyLocalSequenceBarrierRun(definition, bodyLocalSequenceBarrier, emit, activationFrameOwner,
+                dispatchAdmissionOwner, gate, BodyLocalSequenceBarrierDeliveryProbe, sequenceAbandonableStop);
+        // Decision 0070 slice (b) increment 6: the run closes every live pass invocation when it stops, so no invocation
+        // lacks a terminal lifecycle event after a failure, cancellation or abandon.
+        if (barrierRun is not null)
+        {
+            registerAbandonUnsettledSequenceOutputs?.Invoke(barrierRun.AbandonUnsettledAsync);
+            registerAbandonSequenceOutputsAfterGrace?.Invoke(barrierRun.AbandonOutputsAsync);
+        }
         var executors = definition.Nodes.ToDictionary(
             n => n.Key,
             n => (Executor<GraphMessage, GraphMessage>)new StringExecutor(n.Key, n.Value,
                 runId, revision, parameters, tools, agents, dataEvaluator, variableStore, emit, gate, null,
-                rootRevision, workflowPath, collaborationOptions, collaborationRuntime, null, boundaryTracker,
+                rootRevision, workflowPath, collaborationOptions, collaborationRuntime,
+                // A barrier route reports its own failure or cancellation to its pass's Sequence invocation.
+                barrierRouteNodes?.Contains(n.Key) == true ? barrierRun!.RecordRouteTerminalAsync : null, boundaryTracker,
                 timeProvider: clock,
                 waitScopePrefix: waitScopePrefix,
                 waitCallInvocationId: waitCallInvocationId,
@@ -899,10 +918,8 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                     n.Value.Type == NodeTypes.ParallelJoin
                     ? executionEdges.Single(edge => edge.Source.NodeId == n.Key && edge.Source.PortId == "then").Target.NodeId
                     : null));
-        if (bodyLocalSequenceBarrier is not null)
+        if (bodyLocalSequenceBarrier is not null && barrierRun is not null)
         {
-            var barrierRun = new BodyLocalSequenceBarrierRun(definition, bodyLocalSequenceBarrier, emit,
-                activationFrameOwner!, dispatchAdmissionOwner, gate, BodyLocalSequenceBarrierDeliveryProbe);
             executors[bodyLocalSequenceBarrier.SequenceNodeId] = barrierRun.CreateSource();
             executors[SequenceDispatchEdgeTable.CollectorId] = barrierRun.CreateCollector();
         }

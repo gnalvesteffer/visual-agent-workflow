@@ -18,12 +18,14 @@ public sealed partial class WorkflowRunner
         CancellationToken cancellationToken = default,
         Action<WorkflowDispatchAdmissionOwner.Ticket>? onAdmitted = null,
         Action<WorkflowDispatchAdmissionOwner>? ownerProbe = null,
-        Action<StructuredActivationFrameOwner>? frameOwnerProbe = null)
+        Action<StructuredActivationFrameOwner>? frameOwnerProbe = null,
+        int? proofMaximumLoopPasses = null)
     {
         ArgumentNullException.ThrowIfNull(record);
         return ExecuteCoreAsync(runId, revision, input, null, record, null, cancellationToken,
             workflowDispatchAdmissionObserver: onAdmitted, workflowDispatchAdmissionProbe: ownerProbe,
-            frameOwnerProbe: frameOwnerProbe, bodyLocalSequenceBarrierProof: true);
+            frameOwnerProbe: frameOwnerProbe, proofMaximumLoopPasses: proofMaximumLoopPasses,
+            bodyLocalSequenceBarrierProof: true);
     }
 
     /// <summary>
@@ -116,15 +118,17 @@ public sealed partial class WorkflowRunner
         private readonly Func<string, GraphMessage, GraphMessage>? deliveryProbe;
         private readonly WorkflowDispatchAdmissionOwner? admission;
         private readonly IWorkflowExecutionGate? gate;
+        private readonly Action? abandonableStop;
         private readonly IReadOnlyList<(string OutputId, string PinId, string TargetNodeId, string ConnectionId)> outputs;
         private readonly ConcurrentDictionary<Guid, (SequenceRuntimeCoordinator Coordinator, SemaphoreSlim Delivery, string Scope)> live = new();
 
         public BodyLocalSequenceBarrierRun(WorkflowDefinition definition, LoopFeedbackSequenceBarrierProof barrier,
             Func<string, string?, Guid?, string?, string?, string?, ValueTask> emit, StructuredActivationFrameOwner frames,
             WorkflowDispatchAdmissionOwner? admission, IWorkflowExecutionGate? gate,
-            Func<string, GraphMessage, GraphMessage>? deliveryProbe)
+            Func<string, GraphMessage, GraphMessage>? deliveryProbe, Action? abandonableStop = null)
         {
             this.barrier = barrier;
+            this.abandonableStop = abandonableStop;
             this.emit = emit;
             this.frames = frames;
             this.deliveryProbe = deliveryProbe;
@@ -146,6 +150,44 @@ public sealed partial class WorkflowRunner
         private static string DescendantScope(string passScopeId, string outputId) => $"{passScopeId}/sequence/{outputId}";
 
         public Executor<GraphMessage, GraphMessage> CreateSource() => new Source(this);
+
+        /// <summary>
+        /// Increment 6: a route executor that fails or is cancelled reports it here, as a production Sequence branch does,
+        /// so its pass's invocation records the output's terminal state in its pass scope. A lineage that names no live
+        /// invocation, or an output that already settled, is ignored: the caller is already failing.
+        /// </summary>
+        public async ValueTask RecordRouteTerminalAsync(SequenceMessageLineage lineage, SequenceTerminalState terminalState)
+        {
+            if (!live.TryGetValue(lineage.SequenceInvocationId, out var entry) ||
+                entry.Coordinator.IsActivationTerminal(lineage.OutputActivationId) ||
+                !entry.Coordinator.OutputActivations.Any(output => output.ActivationId == lineage.OutputActivationId))
+                return;
+            entry.Coordinator.Complete(lineage.OutputActivationId, terminalState);
+            await FlushAsync(entry.Coordinator, entry.Delivery);
+        }
+
+        /// <summary>
+        /// Increment 6: called once the run has stopped after a failure or cancellation. Every live pass invocation settles
+        /// its unreported outputs as cancelled and records its terminal event (failed when an output failed, otherwise
+        /// cancelled), so no started invocation is left without a terminal lifecycle event.
+        /// </summary>
+        public ValueTask AbandonUnsettledAsync() => CloseLiveAsync(coordinator => coordinator.AbandonUnsettled());
+
+        /// <summary>
+        /// Increment 6: called when the abandon grace elapses with executors still running. Every live pass invocation
+        /// records its unreported outputs as abandoned (outcome unknown) and ends failed; a late return is then ignored.
+        /// </summary>
+        public ValueTask AbandonOutputsAsync() => CloseLiveAsync(coordinator => coordinator.AbandonOutputs());
+
+        private async ValueTask CloseLiveAsync(Action<SequenceRuntimeCoordinator> close)
+        {
+            foreach (var invocationId in live.Keys.ToArray())
+            {
+                if (!live.TryRemove(invocationId, out var entry)) continue;
+                close(entry.Coordinator);
+                await FlushAsync(entry.Coordinator, entry.Delivery);
+            }
+        }
 
         public Executor<GraphMessage, GraphMessage> CreateCollector() => new Collector(this);
 
@@ -202,7 +244,9 @@ public sealed partial class WorkflowRunner
                         run.outputs.ToDictionary(output => output.OutputId, output => output.ConnectionId, StringComparer.Ordinal),
                         scopeId: scope)
                     {
-                        DrainInFlightOutputs = true
+                        DrainInFlightOutputs = true,
+                        // Increment 6: a failed or cancelled output stops later passes and starts the abandon grace.
+                        AbandonableStop = run.abandonableStop
                     };
                     var delivery = new SemaphoreSlim(1, 1);
                     if (!run.live.TryAdd(coordinator.SequenceInvocationId, (coordinator, delivery, scope)))
