@@ -60,6 +60,15 @@ public sealed class GraphFunctionEvaluationBudget
 
     internal void Record(string dataType, object value)
     {
+        if (dataType == WorkflowDataTypes.Json)
+        {
+            // Every retained shaped json value (port value or evidence of one) is charged per canonical UTF-8 byte.
+            // A json element that is not canonical text is an item read out of an array already charged as an array; it is unchanged.
+            if (value is not string jsonText) return;
+            Charge(Encoding.UTF8.GetByteCount(jsonText),
+                $"Graph function json values and evidence exceed the {MaximumAggregateArrayBytes}-byte aggregate limit.");
+            return;
+        }
         if (!WorkflowDataTypes.TryGetArrayElementType(dataType, out var elementType))
             return;
 
@@ -68,13 +77,17 @@ public sealed class GraphFunctionEvaluationBudget
         if (!WorkflowArrayLiteral.TryNormalizeValue(elementType, json.GetRawText(), out var retainedJson, out var error))
             throw new InvalidOperationException($"Graph function array value must be a valid {dataType} value: {error}");
 
-        var byteCount = Encoding.UTF8.GetByteCount(retainedJson);
+        Charge(Encoding.UTF8.GetByteCount(retainedJson),
+            $"Graph function array values and evidence exceed the {MaximumAggregateArrayBytes}-byte aggregate limit.");
+    }
+
+    private void Charge(int byteCount, string message)
+    {
         var total = Interlocked.Add(ref retainedArrayBytes, byteCount);
         if (total > MaximumAggregateArrayBytes)
         {
             Interlocked.Add(ref retainedArrayBytes, -byteCount);
-            throw new GraphFunctionEvaluationBudgetExceededException(
-                $"Graph function array values and evidence exceed the {MaximumAggregateArrayBytes}-byte aggregate limit.");
+            throw new GraphFunctionEvaluationBudgetExceededException(message);
         }
     }
 }
@@ -299,6 +312,24 @@ public static class GraphFunctionJson
         return issues.ToImmutable();
     }
 
+    /// <summary>
+    /// Validates json text against the declared shape of a json function input port and returns its canonical form (sorted ordinal
+    /// field IDs, 16,384-character cap on the canonical text). A value that does not fit raises a field-specific
+    /// <see cref="GraphFunctionEvaluationException"/> attributed to the function's input node. Hosts use it so evidence records
+    /// the same bounded text the evaluator runs on.
+    /// </summary>
+    public static string CanonicalizeJsonInput(GraphFunctionDefinition function, string inputId, string jsonText)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        ArgumentNullException.ThrowIfNull(jsonText);
+        if (!function.Inputs.TryGetValue(inputId, out var port) || port.DataType != WorkflowDataTypes.Json || port.Shape is not { } shape)
+            throw new InvalidOperationException($"Graph function input '{inputId}' is not a shaped json port.");
+        var nodeId = function.Nodes.Single(pair => pair.Value.Type == NodeTypes.FunctionInput && pair.Value.FunctionPortId == inputId).Key;
+        if (!JsonObjectShapes.TryCanonicalize(shape, jsonText, out var canonical, out var problem))
+            throw new GraphFunctionEvaluationException(nodeId, $"JSON input '{inputId}' does not match its declared object shape: {problem}");
+        return canonical;
+    }
+
     public static GraphFunctionEvaluation Evaluate(GraphFunctionDefinition function,
         IReadOnlyDictionary<string, GraphFunctionEvaluation> inputs, string outputId,
         Func<int> recordNodeVisit)
@@ -314,17 +345,23 @@ public static class GraphFunctionJson
         ArgumentNullException.ThrowIfNull(budget);
         if (!function.Outputs.TryGetValue(outputId, out var outputContract))
             throw new InvalidOperationException("The requested function output is not declared.");
-        // Step 3 (runtime validation, canonical output, byte budget) has not shipped: refuse rather than pass unvalidated,
-        // uncharged json through the evaluator (Decision 0082, function-port shapes).
-        if (function.Inputs.Values.Concat(function.Outputs.Values).Any(port => port?.DataType == WorkflowDataTypes.Json))
-            throw new InvalidOperationException("Graph functions with json ports cannot run yet: shaped json function execution is not implemented.");
 
         var normalizedInputs = new Dictionary<string, GraphFunctionEvaluation>(StringComparer.Ordinal);
         foreach (var (inputId, inputContract) in function.Inputs)
         {
             if (!inputs.TryGetValue(inputId, out var input) || input.DataType != inputContract.DataType)
                 throw new InvalidOperationException($"Graph function input '{inputId}' requires a value of type {inputContract.DataType}.");
-            if (WorkflowDataTypes.TryGetArrayElementType(inputContract.DataType, out var elementType))
+            if (inputContract.DataType == WorkflowDataTypes.Json)
+            {
+                var inputNodeId = function.Nodes.Single(pair => pair.Value.Type == NodeTypes.FunctionInput &&
+                    pair.Value.FunctionPortId == inputId).Key;
+                if (input.Value is not string jsonText || inputContract.Shape is null)
+                    throw new InvalidOperationException($"Graph function input '{inputId}' requires a shaped json text value.");
+                var canonicalInput = CanonicalizeJsonInput(function, inputId, jsonText);
+                RecordBudget(inputNodeId, input.DataType, canonicalInput);
+                input = input with { Value = canonicalInput };
+            }
+            else if (WorkflowDataTypes.TryGetArrayElementType(inputContract.DataType, out var elementType))
             {
                 var inputNodeId = function.Nodes.Single(pair => pair.Value.Type == NodeTypes.FunctionInput &&
                     pair.Value.FunctionPortId == inputId).Key;
@@ -346,7 +383,21 @@ public static class GraphFunctionJson
         var result = Resolve(edge.Value.Source.NodeId, edge.Value.Source.PortId);
         if (result.DataType != outputContract.DataType)
             throw new InvalidOperationException("The function produced a value that does not match its output contract.");
+        if (result.DataType == WorkflowDataTypes.Json)
+        {
+            if (result.Value is not string jsonText || outputContract.Shape is not { } outputShape)
+                throw new InvalidOperationException($"Graph function output '{outputId}' requires a shaped json text value.");
+            var canonicalOutput = CanonicalizeJson(outputNode, outputShape, jsonText, $"output '{outputId}'");
+            if (!string.Equals(canonicalOutput, jsonText, StringComparison.Ordinal)) result = result with { Value = canonicalOutput };
+        }
         return result with { Values = values.ToImmutable() };
+
+        string CanonicalizeJson(string nodeId, JsonObjectShape shape, string text, string what)
+        {
+            if (!JsonObjectShapes.TryCanonicalize(shape, text, out var canonical, out var problem))
+                throw new GraphFunctionEvaluationException(nodeId, $"JSON {what} does not match its declared object shape: {problem}");
+            return canonical;
+        }
 
         void RecordBudget(string nodeId, string dataType, object value)
         {
@@ -365,7 +416,7 @@ public static class GraphFunctionJson
             var key = (nodeId, portId);
             if (cache.TryGetValue(key, out var cached))
             {
-                if (cached.DataType.StartsWith("array<", StringComparison.Ordinal))
+                if (cached.DataType.StartsWith("array<", StringComparison.Ordinal) || cached.DataType == WorkflowDataTypes.Json)
                     RecordBudget(nodeId, cached.DataType, cached.Value);
                 values.Add(new(nodeId, portId, cached.DataType, cached.Value));
                 return cached;
@@ -406,13 +457,14 @@ public static class GraphFunctionJson
                     NodeTypes.ArrayRemove when portId == "out" => EvaluateArrayRemoval(nodeId, node),
                     NodeTypes.ArrayConcatenate when portId == "out" => EvaluateArrayConcatenation(nodeId, node),
                     NodeTypes.ArrayContains when portId == "out" => EvaluateArrayContains(nodeId, node),
+                    NodeTypes.ObjectGet when portId == "out" => EvaluateObjectGet(nodeId, node),
                     _ => throw new InvalidOperationException("The function data source is not a supported pure value node.")
                 };
                 if (result.DataType == "string" && result.Value is string text && text.Length > GraphFunctionLimits.MaximumStringLength)
                     throw new InvalidOperationException("Function string output exceeds 16,384 characters.");
                 if (result.DataType == "number" && (result.Value is not double finiteNumber || !double.IsFinite(finiteNumber)))
                     throw new InvalidOperationException("Function number values must be finite IEEE-754 doubles.");
-                if (result.DataType.StartsWith("array<", StringComparison.Ordinal))
+                if (result.DataType.StartsWith("array<", StringComparison.Ordinal) || result.DataType == WorkflowDataTypes.Json)
                     RecordBudget(nodeId, result.DataType, result.Value);
                 cache.Add(key, result);
                 values.Add(new(nodeId, portId, result.DataType, result.Value));
@@ -438,6 +490,19 @@ public static class GraphFunctionJson
             if (value.Value is not JsonElement json || json.ValueKind != JsonValueKind.Array)
                 throw new InvalidOperationException($"Function array input '{portId}' must be a bounded {elementType} array.");
             return json;
+        }
+
+        GraphFunctionEvaluation EvaluateObjectGet(string nodeId, NodeDefinition node)
+        {
+            var configuration = node.ObjectGet ?? throw new InvalidOperationException("The object get node is not configured.");
+            var edge = function.Connections.Single(pair => pair.Value.Target.NodeId == nodeId && pair.Value.Target.PortId == "in");
+            var shape = JsonObjectShapes.SourceShape(function, edge.Value.Source)
+                ?? throw new InvalidOperationException("Object get requires a shaped JSON source.");
+            var json = ResolveInput(nodeId, "in", WorkflowDataTypes.Json).Value as string
+                ?? throw new InvalidOperationException("Object get requires json text.");
+            if (!JsonObjectShapes.TryReadField(shape, json, configuration.FieldId, out var value, out var error))
+                throw new GraphFunctionEvaluationException(nodeId, $"Object get could not read field '{configuration.FieldId}': {error}");
+            return new(configuration.DataType, value!, []);
         }
 
         GraphFunctionEvaluation EvaluateArrayLiteral(NodeDefinition node)

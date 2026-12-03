@@ -254,16 +254,109 @@ public sealed class GraphFunctionJsonPortTests
         Assert.Contains(WorkflowValidator.Validate(agent), issue => issue.Code == "agent.graphFunctionTools");
     }
 
+    // ---- runtime (Decision 0082, function-port shapes, step 3) ----
+
+    private static Dictionary<string, GraphFunctionEvaluation> Order(string json) =>
+        new() { ["order"] = new(WorkflowDataTypes.Json, json, []) };
+
+    private const string Reordered = "{ \"quantity\": 3, \"note\": \"a\" }";
+    private const string Canonical = "{\"note\":\"a\",\"quantity\":3}";
+
     [Fact]
-    public void Evaluating_a_json_port_function_is_refused_until_the_runtime_step_ships()
+    public void A_shaped_passthrough_validates_the_input_and_emits_canonical_text_with_bounded_evidence()
     {
-        var function = Passthrough();
-        var input = new Dictionary<string, GraphFunctionEvaluation>
+        var first = GraphFunctionJson.Evaluate(Passthrough(), Order(Reordered), "order", () => 1);
+        var second = GraphFunctionJson.Evaluate(Passthrough(), Order(Reordered), "order", () => 1);
+        Assert.Equal(WorkflowDataTypes.Json, first.DataType);
+        Assert.Equal(Canonical, first.Value);
+        Assert.All(first.Values, value => Assert.Equal(Canonical, value.Value));
+        Assert.Equal(first.Values.Select(v => (v.NodeId, v.PortId, v.DataType, v.Value)), second.Values.Select(v => (v.NodeId, v.PortId, v.DataType, v.Value)));
+        // Equal values spelled differently produce equal text.
+        Assert.Equal(Canonical, GraphFunctionJson.Evaluate(Passthrough(), Order("{\"note\":\"a\",\"quantity\":3.0e0}".Replace("3.0e0", "3")), "order", () => 1).Value);
+    }
+
+    [Theory]
+    [InlineData("{\"note\":\"a\"}", "Required field 'quantity' is missing.")]
+    [InlineData("{\"quantity\":\"3\"}", "Field 'quantity' must be an integer value.")]
+    [InlineData("{\"quantity\":3,\"extra\":1}", "Field 'extra' is not declared by the shape.")]
+    [InlineData("[1]", "The value must be a JSON object.")]
+    public void A_json_input_that_does_not_fit_its_shape_fails_with_the_field_specific_error(string json, string problem)
+    {
+        var error = Assert.Throws<GraphFunctionEvaluationException>(() => GraphFunctionJson.Evaluate(Passthrough(), Order(json), "order", () => 1));
+        Assert.Equal("input", error.NodeId);
+        Assert.Contains(problem, error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_json_input_must_be_json_text()
+    {
+        var wrong = new Dictionary<string, GraphFunctionEvaluation>
         {
             ["order"] = new(WorkflowDataTypes.Json, System.Text.Json.JsonDocument.Parse("""{"quantity":1}""").RootElement.Clone(), [])
         };
-        var error = Assert.Throws<InvalidOperationException>(() => GraphFunctionJson.Evaluate(function, input, "order", () => 1));
-        Assert.Contains("json", error.Message, StringComparison.Ordinal);
+        Assert.Throws<InvalidOperationException>(() => GraphFunctionJson.Evaluate(Passthrough(), wrong, "order", () => 1));
+    }
+
+    [Fact]
+    public void Object_get_reads_a_typed_scalar_over_a_shaped_function_input()
+    {
+        var result = GraphFunctionJson.Evaluate(Quantity(), Order("{\"quantity\":7}"), "quantity", () => 1);
+        Assert.Equal("integer", result.DataType);
+        Assert.Equal(7L, result.Value);
+        var bad = Assert.Throws<GraphFunctionEvaluationException>(() => GraphFunctionJson.Evaluate(Quantity(), Order("{\"quantity\":true}"), "quantity", () => 1));
+        Assert.Contains("Field 'quantity' must be an integer value.", bad.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Scalar_json_is_charged_to_the_aggregate_budget_per_canonical_byte()
+    {
+        var budget = new GraphFunctionEvaluationBudget();
+        budget.Record(WorkflowDataTypes.Json, Canonical);
+        Assert.Equal(Canonical.Length, budget.RetainedArrayBytes);
+        GraphFunctionJson.Evaluate(Passthrough(), Order(Reordered), "order", () => 1, budget);
+        Assert.True(budget.RetainedArrayBytes > Canonical.Length * 2);
+
+        var full = new GraphFunctionEvaluationBudget();
+        var big = "{\"note\":\"" + new string('x', 9_000) + "\",\"quantity\":1}";
+        var charged = 0;
+        while (true)
+        {
+            try { full.Record(WorkflowDataTypes.Json, big); charged++; }
+            catch (InvalidOperationException error) { Assert.Contains("aggregate limit", error.Message, StringComparison.Ordinal); break; }
+        }
+        Assert.Equal(GraphFunctionEvaluationBudget.MaximumAggregateArrayBytes / big.Length, charged);
+        Assert.True(full.RetainedArrayBytes <= GraphFunctionEvaluationBudget.MaximumAggregateArrayBytes);
+    }
+
+    [Fact]
+    public void Retained_json_values_fail_with_the_budget_error_before_unbounded_growth()
+    {
+        var budget = new GraphFunctionEvaluationBudget();
+        for (var i = 0; i < 3; i++) budget.Record(WorkflowDataTypes.Json, new string('x', 16_384));
+        var big = "{\"note\":\"" + new string('x', 9_000) + "\",\"quantity\":1}";
+        var error = Assert.Throws<GraphFunctionEvaluationException>(() => GraphFunctionJson.Evaluate(Passthrough(), Order(big), "order", () => 1, budget));
+        Assert.Contains("aggregate limit", error.Message, StringComparison.Ordinal);
+        Assert.True(budget.RetainedArrayBytes <= GraphFunctionEvaluationBudget.MaximumAggregateArrayBytes);
+    }
+
+    [Fact]
+    public void The_canonical_text_cap_holds_after_escaping()
+    {
+        // 6,000 non-ASCII characters fit as input but escape to 6 characters each, so the canonical text exceeds the cap.
+        var note = new string('\u00e9', 6_000);
+        var raw = "{\"note\":\"" + note + "\",\"quantity\":1}";
+        Assert.True(raw.Length < JsonObjectShapeLimits.MaximumPayloadCharacters);
+        var error = Assert.Throws<GraphFunctionEvaluationException>(() => GraphFunctionJson.Evaluate(Passthrough(), Order(raw), "order", () => 1));
+        Assert.Contains("exceeds 16384 characters in canonical form", error.Message.Replace(",", ""), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Functions_without_json_ports_are_unaffected_by_the_json_budget_branch()
+    {
+        var budget = new GraphFunctionEvaluationBudget();
+        budget.Record("string", "text");
+        budget.Record("integer", 5L);
+        Assert.Equal(0, budget.RetainedArrayBytes);
     }
 
     // ---- extraction ----

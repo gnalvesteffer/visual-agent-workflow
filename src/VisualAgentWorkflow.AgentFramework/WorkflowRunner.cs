@@ -2210,7 +2210,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         {
             var function = configuration.Definition;
             var inputs = function.Inputs.ToDictionary(pair => pair.Key,
-                pair => ResolveFunctionInput(nodeId, pair.Key, pair.Value.DataType, evaluated, cache, active), StringComparer.Ordinal);
+                pair => ResolveFunctionInput(function, nodeId, pair.Key, pair.Value.DataType, evaluated, cache, active), StringComparer.Ordinal);
             var budget = functionValueBudgets.GetOrAdd((activeFrame.Value?.Id, nodeId), static _ => new GraphFunctionEvaluationBudget());
             var result = GraphFunctionJson.Evaluate(function, inputs, outputPort,
                 () => Interlocked.Increment(ref functionNodeVisits), budget);
@@ -2228,10 +2228,13 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
             }
             functionAudits[(activeFrame.Value?.Id, nodeId, outputPort)] = new(function.FunctionId, function.Version, configuration.ContentHash,
                 outputPort, inputs.ToDictionary(pair => pair.Key, pair => pair.Value.Value, StringComparer.Ordinal), result.Values);
+            // Json output values are canonical text inside the evaluator; the graph carries them as parsed json like any other source.
+            if (result.DataType == WorkflowDataTypes.Json && result.Value is string canonicalText)
+                return new(result.DataType, JsonDocument.Parse(canonicalText, new JsonDocumentOptions { MaxDepth = JsonObjectShapeLimits.MaximumDepth }).RootElement.Clone());
             return new(result.DataType, result.Value);
         }
 
-        private GraphFunctionEvaluation ResolveFunctionInput(string nodeId, string portId, string dataType,
+        private GraphFunctionEvaluation ResolveFunctionInput(GraphFunctionDefinition function, string nodeId, string portId, string dataType,
             ImmutableArray<EvaluatedDataValue>.Builder evaluated,
             Dictionary<(string NodeId, string PortId), ExplicitGraphValue> cache,
             HashSet<(string NodeId, string PortId)> active)
@@ -2240,6 +2243,13 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
             var value = ResolveOutput(edge.Value.Source.NodeId, edge.Value.Source.PortId, edge.Key, evaluated, cache, active);
             if (value.DataType != dataType)
                 throw new InvalidOperationException($"Graph function input '{portId}' requires a {dataType} value.");
+            // A shaped json port crosses the function boundary as canonical text; evidence therefore records the bounded canonical form.
+            if (dataType == WorkflowDataTypes.Json)
+            {
+                if (value.Value is not JsonElement json)
+                    throw new InvalidOperationException($"Graph function input '{portId}' requires a JSON value.");
+                return new(value.DataType, GraphFunctionJson.CanonicalizeJsonInput(function, portId, json.GetRawText()), []);
+            }
             return new(value.DataType, value.Value, []);
         }
 

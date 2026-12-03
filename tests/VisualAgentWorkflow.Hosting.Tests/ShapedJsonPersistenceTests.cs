@@ -276,4 +276,43 @@ public sealed class ShapedJsonPersistenceTests
             Directory.Delete(directory, true);
         }
     }
+
+    [Fact]
+    public async Task Shaped_function_call_evidence_round_trips_through_the_file_journal_and_sqlite_unchanged()
+    {
+        var definition = WithShapedFunction();
+        var revision = WorkflowRevision.Create(definition, "shaped-function-run");
+        var events = new List<ExecutionEvent>();
+        var runId = Guid.NewGuid();
+        var result = await new VisualAgentWorkflow.AgentFramework.WorkflowRunner().ExecuteWithOutcomeAsync(runId, revision,
+            "{ \"note\": \"hi\", \"quantity\": 3 }", null, evt => { events.Add(evt); return ValueTask.CompletedTask; });
+        Assert.False(result.Failed);
+        Assert.Equal("3", result.Output);
+        var evidence = events.Single(evt => evt.Kind == ExecutionEventKinds.DataEvaluated && evt.NodeId == "call").Data;
+        Assert.Contains("\"value\":{\"note\":\"hi\",\"quantity\":3}", evidence, StringComparison.Ordinal);
+
+        var directory = Path.Combine(Path.GetTempPath(), "vaw-shaped-fn-" + Guid.NewGuid());
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var file = new FileRunJournal(Path.Combine(directory, "runs"));
+            var fileRun = file.Create(revision, "{}").Header.RunId;
+            var sqlite = new SqliteWorkflowRunStore(Path.Combine(directory, "runs.sqlite3"));
+            var sqliteRun = sqlite.Create(revision, "{}").Header.RunId;
+            foreach (var evt in events)
+            {
+                file.Append(evt with { RunId = fileRun, RevisionId = revision.RevisionId });
+                sqlite.Append(evt with { RunId = sqliteRun, RevisionId = revision.RevisionId });
+            }
+            Assert.Equal(evidence, new FileRunJournal(Path.Combine(directory, "runs")).Get(fileRun)!.Events
+                .Single(evt => evt.Kind == ExecutionEventKinds.DataEvaluated && evt.NodeId == "call").Data);
+            Assert.Equal(evidence, new SqliteWorkflowRunStore(Path.Combine(directory, "runs.sqlite3")).Get(sqliteRun)!.Events
+                .Single(evt => evt.Kind == ExecutionEventKinds.DataEvaluated && evt.NodeId == "call").Data);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(directory, true);
+        }
+    }
 }
