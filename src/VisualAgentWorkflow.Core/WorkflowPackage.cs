@@ -179,7 +179,7 @@ public static class WorkflowPackageJson
         if (Encoding.UTF8.GetByteCount(json) > MaximumBytes) throw new ArgumentException("Package exceeds 3 MiB.");
         using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 64 });
         JsonDocumentSafety.RejectDuplicateProperties(document.RootElement);
-        var package = JsonSerializer.Deserialize<WorkflowPackage>(json, Options) ?? throw new JsonException("Package required.");
+        var package = ReaderFeatureRegistry.Deserialize<WorkflowPackage>(json, Options) ?? throw new JsonException("Package required.");
         if (package.FormatVersion is not ("1.0" or "1.1" or "1.2") ||
             package.FormatVersion == "1.0" && (package.MigrationProvenance is not null || package.DraftPromotionProvenance is not null) ||
             package.FormatVersion == "1.1" && (package.MigrationProvenance is null || package.DraftPromotionProvenance is not null) ||

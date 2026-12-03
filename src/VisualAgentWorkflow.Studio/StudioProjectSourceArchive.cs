@@ -13,6 +13,15 @@ public sealed record StudioProjectManifest(string FormatVersion, string ProjectI
 public sealed record StudioWorkflowSource(string FormatVersion, WorkflowDefinition Definition, WorkflowLayout Layout);
 
 /// <summary>Deterministic, credential-free source snapshot export. Not a consumer runtime installer.</summary>
+/// <summary>An archive or folder entry that could not be read because it needs a newer reader.</summary>
+public sealed record StudioSkippedEntry(string Path, string Kind, string Id, string Version, string Code, string Feature, string Message)
+{
+    internal static StudioSkippedEntry From(StudioProjectFile file, NewerReaderFeatureException exception) =>
+        new(file.Path, file.Kind, file.Id, file.Version, NewerReaderFeatureException.Code, exception.Feature.Id, exception.Message);
+}
+
+public sealed record StudioProjectImportResult(StudioProject Project, ImmutableArray<StudioSkippedEntry> Skipped);
+
 public static class StudioProjectSourceArchive
 {
     public const string ManifestFileName = "vaw.project.json";
@@ -86,7 +95,10 @@ public static class StudioProjectSourceArchive
         return CreateArchive(manifest, sourceFiles);
     }
 
-    public static byte[] CreateArchive(StudioProjectManifest manifest, IReadOnlyDictionary<string, byte[]> files)
+    public static byte[] CreateArchive(StudioProjectManifest manifest, IReadOnlyDictionary<string, byte[]> files) =>
+        CreateArchive(manifest, files, skipUnsupported: false);
+
+    internal static byte[] CreateArchive(StudioProjectManifest manifest, IReadOnlyDictionary<string, byte[]> files, bool skipUnsupported)
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(manifest);
@@ -94,7 +106,7 @@ public static class StudioProjectSourceArchive
         // Normalize their optional field before validation and JSON serialization.
         var normalizedManifest = manifest.Directories.IsDefault ? manifest with { Directories = [] } : manifest;
         ValidateManifest(normalizedManifest);
-        ValidateFiles(normalizedManifest, files);
+        ValidateFiles(normalizedManifest, files, skipUnsupported);
         if (files.Count > MaximumFiles || files.Values.Any(content => content.Length > MaximumFileBytes))
             throw new InvalidDataException("Project source exceeds the supported file limits.");
         var manifestBytes = JsonSerializer.SerializeToUtf8Bytes(normalizedManifest, JsonOptions);
@@ -107,6 +119,24 @@ public static class StudioProjectSourceArchive
 
     /// <summary>Validates archive paths, bounds, manifest membership, and content hashes without extracting files.</summary>
     public static (StudioProjectManifest Manifest, IReadOnlyDictionary<string, byte[]> Files) Read(ReadOnlyMemory<byte> archive)
+    {
+        var (manifest, files, _) = ReadCore(archive, skipUnsupported: false);
+        return (manifest, files);
+    }
+
+    /// <summary>
+    /// Like <see cref="Read"/>, but an entry that fails to load only because it needs a newer reader
+    /// (<see cref="NewerReaderFeatureException"/>) is reported and left out instead of failing the archive. Any other
+    /// failure, and any skipped entry that an accepted entry still references, fails closed.
+    /// </summary>
+    public static (StudioProjectManifest Manifest, IReadOnlyDictionary<string, byte[]> Files, ImmutableArray<StudioSkippedEntry> Skipped)
+        ReadSkippingUnsupported(ReadOnlyMemory<byte> archive) => ReadCore(archive, skipUnsupported: true);
+
+    internal static (StudioProjectManifest Manifest, IReadOnlyDictionary<string, byte[]> Files, ImmutableArray<StudioSkippedEntry> Skipped)
+        ReadCoreForDirectory(ReadOnlyMemory<byte> archive, bool skipUnsupported) => ReadCore(archive, skipUnsupported);
+
+    private static (StudioProjectManifest Manifest, IReadOnlyDictionary<string, byte[]> Files, ImmutableArray<StudioSkippedEntry> Skipped)
+        ReadCore(ReadOnlyMemory<byte> archive, bool skipUnsupported)
     {
         if (archive.Length is <= 0 or > MaximumArchiveBytes) throw new InvalidDataException("Project archive size is outside the supported limit.");
         using var stream = new MemoryStream(archive.ToArray(), writable: false);
@@ -133,26 +163,39 @@ public static class StudioProjectSourceArchive
 
         if (!files.Remove(ManifestFileName, out var manifestBytes)) throw new InvalidDataException("Project manifest is missing.");
         var manifest = DeserializeManifest(manifestBytes);
-        ValidateFiles(manifest, files);
-        return (manifest, files);
+        var skipped = ValidateFiles(manifest, files, skipUnsupported);
+        return (manifest, files, skipped);
     }
 
     /// <summary>Imports a validated source snapshot as a new local project. Run history and host settings are not imported.</summary>
     public static async Task<StudioProject> ImportAsNewProjectAsync(ReadOnlyMemory<byte> archive,
-        StudioProjectStore store, StudioProjectWorkspace workspace, CancellationToken cancellationToken = default)
+        StudioProjectStore store, StudioProjectWorkspace workspace, CancellationToken cancellationToken = default) =>
+        (await ImportCoreAsync(archive, store, workspace, skipUnsupported: false, cancellationToken)).Project;
+
+    /// <summary>
+    /// Imports like <see cref="ImportAsNewProjectAsync"/> but skips, by name, entries that need a newer reader. The
+    /// result lists every skipped entry; callers must show it. Unreferenced skipped entries are the only ones dropped.
+    /// </summary>
+    public static Task<StudioProjectImportResult> ImportAsNewProjectSkippingUnsupportedAsync(ReadOnlyMemory<byte> archive,
+        StudioProjectStore store, StudioProjectWorkspace workspace, CancellationToken cancellationToken = default) =>
+        ImportCoreAsync(archive, store, workspace, skipUnsupported: true, cancellationToken);
+
+    private static async Task<StudioProjectImportResult> ImportCoreAsync(ReadOnlyMemory<byte> archive,
+        StudioProjectStore store, StudioProjectWorkspace workspace, bool skipUnsupported, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(workspace);
 
         // Parse and validate the complete archive before creating any project state.
-        var (manifest, files) = Read(archive);
+        var (manifest, files, skipped) = ReadCore(archive, skipUnsupported);
+        var skippedPaths = skipped.Select(entry => entry.Path).ToHashSet(StringComparer.Ordinal);
         var workflows = new List<StudioWorkflowSource>();
         var skills = new List<SkillLibraryItem>();
         var profiles = new List<AgentProfileLibraryItem>();
         var functions = new List<StudioGraphFunctionAsset>();
         var interfaces = new List<WorkflowInterfaceRevision>();
         var implementations = new List<WorkflowInterfaceImplementationRevision>();
-        foreach (var file in manifest.Files)
+        foreach (var file in manifest.Files.Where(file => !skippedPaths.Contains(file.Path)))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var content = files[file.Path];
@@ -203,7 +246,7 @@ public static class StudioProjectSourceArchive
                 cancellationToken.ThrowIfCancellationRequested();
                 workspace.Interfaces.Add(revision);
             }
-            return project;
+            return new(project, skipped);
         }
         catch
         {
@@ -412,7 +455,7 @@ public static class StudioProjectSourceArchive
         if (bytes.Length is <= 0 or > MaximumFileBytes) throw new InvalidDataException("Workflow source size is outside the supported limit.");
         using var document = JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = 64 });
         RejectDuplicateProperties(document.RootElement);
-        var source = JsonSerializer.Deserialize<StudioWorkflowSource>(bytes, JsonOptions)
+        var source = ReaderFeatureRegistry.Deserialize<StudioWorkflowSource>(bytes, JsonOptions)
             ?? throw new InvalidDataException("Workflow source is empty.");
         if (source.FormatVersion != WorkflowSourceFormatVersion || source.Definition is null || source.Layout is null)
             throw new InvalidDataException("Workflow source is incomplete or uses an unsupported format version.");
@@ -503,8 +546,13 @@ public static class StudioProjectSourceArchive
             if (paths.Contains(directory)) throw new InvalidDataException("Project manifest path cannot be both a file and a directory.");
     }
 
-    private static void ValidateFiles(StudioProjectManifest manifest, IReadOnlyDictionary<string, byte[]> files)
+    private static void ValidateFiles(StudioProjectManifest manifest, IReadOnlyDictionary<string, byte[]> files) =>
+        ValidateFiles(manifest, files, skipUnsupported: false);
+
+    private static ImmutableArray<StudioSkippedEntry> ValidateFiles(StudioProjectManifest manifest,
+        IReadOnlyDictionary<string, byte[]> files, bool skipUnsupported)
     {
+        var skipped = new List<StudioSkippedEntry>();
         if (files.Count != manifest.Files.Length) throw new InvalidDataException("Project archive contains files missing from or extra to its manifest.");
         foreach (var file in manifest.Files)
         {
@@ -512,11 +560,21 @@ public static class StudioProjectSourceArchive
                 throw new InvalidDataException($"Project asset '{file.Path}' is missing or has a content hash mismatch.");
             if (file.Kind == "workflow")
             {
-                var source = DeserializeWorkflowSource(content);
-                if (!string.Equals(source.Definition.WorkflowId, file.Id, StringComparison.Ordinal))
-                    throw new InvalidDataException($"Project asset '{file.Path}' does not match its workflow ID.");
+                try
+                {
+                    var source = DeserializeWorkflowSource(content);
+                    if (!string.Equals(source.Definition.WorkflowId, file.Id, StringComparison.Ordinal))
+                        throw new InvalidDataException($"Project asset '{file.Path}' does not match its workflow ID.");
+                }
+                catch (NewerReaderFeatureException exception) when (skipUnsupported)
+                { skipped.Add(StudioSkippedEntry.From(file, exception)); }
             }
-            else if (file.Kind != "documentation") ValidateLibraryAsset(file, content);
+            else if (file.Kind != "documentation")
+            {
+                try { ValidateLibraryAsset(file, content); }
+                catch (NewerReaderFeatureException exception) when (skipUnsupported)
+                { skipped.Add(StudioSkippedEntry.From(file, exception)); }
+            }
             else
             {
                 try { _ = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(content); }
@@ -524,10 +582,11 @@ public static class StudioProjectSourceArchive
                 { throw new InvalidDataException($"Project documentation '{file.Path}' must be UTF-8 text.", exception); }
             }
         }
-        var interfaceRevisions = manifest.Files.Where(file => file.Kind == "workflow-interface")
+        var skippedPaths = skipped.Select(entry => entry.Path).ToHashSet(StringComparer.Ordinal);
+        var interfaceRevisions = manifest.Files.Where(file => file.Kind == "workflow-interface" && !skippedPaths.Contains(file.Path))
             .Select(file => WorkflowInterfaceJson.DeserializeRevision(System.Text.Encoding.UTF8.GetString(files[file.Path])))
             .ToDictionary(revision => (revision.Definition.InterfaceId, revision.RevisionId));
-        foreach (var file in manifest.Files.Where(file => file.Kind == "workflow-interface-implementation"))
+        foreach (var file in manifest.Files.Where(file => file.Kind == "workflow-interface-implementation" && !skippedPaths.Contains(file.Path)))
         {
             var implementation = WorkflowInterfaceJson.DeserializeImplementationRevision(System.Text.Encoding.UTF8.GetString(files[file.Path]));
             var contract = implementation.Definition.Interface;
@@ -535,7 +594,39 @@ public static class StudioProjectSourceArchive
                 indexed.ContentHash != contract.ContentHash)
                 throw new InvalidDataException($"Project workflow interface implementation '{file.Path}' references an interface revision that is not indexed.");
         }
+        RejectReferencesToSkippedEntries(manifest, files, skipped, skippedPaths);
+        return [.. skipped];
     }
+
+    /// <summary>
+    /// Referential-integrity rule for skipped entries: if any accepted JSON entry (workflow, function, interface,
+    /// implementation, skill, agent profile) contains a string value equal to a skipped entry's manifest ID, the
+    /// whole read fails. Entries that share the skipped entry's ID (other versions of it) are not referrers.
+    /// The match is deliberately conservative: it may reject a harmless coincidence, never accept a dangling reference.
+    /// </summary>
+    private static void RejectReferencesToSkippedEntries(StudioProjectManifest manifest,
+        IReadOnlyDictionary<string, byte[]> files, List<StudioSkippedEntry> skipped, HashSet<string> skippedPaths)
+    {
+        if (skipped.Count == 0) return;
+        foreach (var entry in skipped)
+            foreach (var file in manifest.Files)
+            {
+                if (file.Kind == "documentation" || skippedPaths.Contains(file.Path) || file.Id == entry.Id) continue;
+                using var document = JsonDocument.Parse(files[file.Path], new JsonDocumentOptions { MaxDepth = 64 });
+                if (ContainsString(document.RootElement, entry.Id))
+                    throw new InvalidDataException(
+                        $"Project asset '{file.Path}' references '{entry.Id}' ({entry.Path}), which {entry.Message}. " +
+                        "The import was refused instead of leaving a dangling reference.");
+            }
+    }
+
+    private static bool ContainsString(JsonElement element, string value) => element.ValueKind switch
+    {
+        JsonValueKind.String => element.GetString() == value,
+        JsonValueKind.Array => element.EnumerateArray().Any(item => ContainsString(item, value)),
+        JsonValueKind.Object => element.EnumerateObject().Any(property => ContainsString(property.Value, value)),
+        _ => false
+    };
 
     private static void ValidateLibraryAsset(StudioProjectFile file, byte[] content)
     {

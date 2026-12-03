@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 namespace VisualAgentWorkflow.Studio;
 
 /// <summary>Reads and writes validated project source files without extracting untrusted archives.</summary>
@@ -6,6 +8,20 @@ public static class StudioProjectSourceDirectory
     private const string GitIgnoreContents = ".vaw/\n";
 
     public static (StudioProjectManifest Manifest, IReadOnlyDictionary<string, byte[]> Files) Read(string directory)
+    {
+        var (manifest, files, _) = ReadCore(directory, skipUnsupported: false);
+        return (manifest, files);
+    }
+
+    /// <summary>
+    /// Read-only listing variant: entries that need a newer reader are reported and skipped. Writers must use
+    /// <see cref="Read"/>, which stays fail-closed. See <see cref="StudioProjectSourceArchive.ReadSkippingUnsupported"/>.
+    /// </summary>
+    public static (StudioProjectManifest Manifest, IReadOnlyDictionary<string, byte[]> Files, ImmutableArray<StudioSkippedEntry> Skipped)
+        ReadSkippingUnsupported(string directory) => ReadCore(directory, skipUnsupported: true);
+
+    private static (StudioProjectManifest Manifest, IReadOnlyDictionary<string, byte[]> Files, ImmutableArray<StudioSkippedEntry> Skipped)
+        ReadCore(string directory, bool skipUnsupported)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         var root = Path.GetFullPath(directory);
@@ -41,8 +57,8 @@ public static class StudioProjectSourceDirectory
         var refreshedManifest = StudioProjectSourceArchive.RefreshMutableWorkflowHashes(manifest, files);
         refreshedManifest = StudioProjectSourceArchive.RefreshMutableReusableAssetHashes(refreshedManifest, files);
         if (!refreshedManifest.Equals(manifest)) ReplaceManifest(root, refreshedManifest);
-        var validationArchive = StudioProjectSourceArchive.CreateArchive(refreshedManifest, files);
-        return StudioProjectSourceArchive.Read(validationArchive);
+        var validationArchive = StudioProjectSourceArchive.CreateArchive(refreshedManifest, files, skipUnsupported);
+        return StudioProjectSourceArchive.ReadCoreForDirectory(validationArchive, skipUnsupported);
     }
 
     /// <summary>Creates a fresh portable source folder. Existing directories are never overwritten.</summary>

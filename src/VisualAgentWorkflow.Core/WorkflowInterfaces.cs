@@ -209,7 +209,7 @@ public static class WorkflowInterfaceJson
             throw new ArgumentException("Workflow interface exceeds the 256 KiB import limit.", nameof(json));
         using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 32 });
         JsonDocumentSafety.RejectDuplicateProperties(document.RootElement);
-        var definition = JsonSerializer.Deserialize<WorkflowInterfaceDefinition>(json, Options)
+        var definition = ReaderFeatureRegistry.Deserialize<WorkflowInterfaceDefinition>(json, Options)
             ?? throw new JsonException("A workflow interface definition is required.");
         ThrowIfInvalid(definition);
         return NormalizeDefinition(definition);
@@ -230,7 +230,7 @@ public static class WorkflowInterfaceJson
             throw new ArgumentException("Workflow interface exceeds the 256 KiB import limit.", nameof(json));
         using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 32 });
         JsonDocumentSafety.RejectDuplicateProperties(document.RootElement);
-        var revision = JsonSerializer.Deserialize<WorkflowInterfaceRevision>(json, Options)
+        var revision = ReaderFeatureRegistry.Deserialize<WorkflowInterfaceRevision>(json, Options)
             ?? throw new JsonException("A workflow interface revision is required.");
         revision.Validate();
         return revision with { Definition = NormalizeDefinition(revision.Definition) };
@@ -259,7 +259,7 @@ public static class WorkflowInterfaceJson
             throw new ArgumentException("Workflow interface implementation exceeds the 2 MiB import limit.", nameof(json));
         using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 64 });
         JsonDocumentSafety.RejectDuplicateProperties(document.RootElement);
-        var implementation = JsonSerializer.Deserialize<WorkflowInterfaceImplementation>(json, Options)
+        var implementation = ReaderFeatureRegistry.Deserialize<WorkflowInterfaceImplementation>(json, Options)
             ?? throw new JsonException("A workflow interface implementation is required.");
         ThrowIfInvalid(implementation);
         return NormalizeImplementation(implementation);
@@ -283,7 +283,7 @@ public static class WorkflowInterfaceJson
             throw new ArgumentException("Workflow interface implementation exceeds the 2 MiB import limit.", nameof(json));
         using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 64 });
         JsonDocumentSafety.RejectDuplicateProperties(document.RootElement);
-        var revision = JsonSerializer.Deserialize<WorkflowInterfaceImplementationRevision>(json, Options)
+        var revision = ReaderFeatureRegistry.Deserialize<WorkflowInterfaceImplementationRevision>(json, Options)
             ?? throw new JsonException("A workflow interface implementation revision is required.");
         revision.Validate();
         return revision with { Definition = NormalizeImplementation(revision.Definition) };

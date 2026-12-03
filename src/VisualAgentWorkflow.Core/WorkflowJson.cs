@@ -37,7 +37,7 @@ public static class WorkflowJson
             throw new ArgumentException("Definition exceeds the 1 MiB import limit.", nameof(json));
         using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 32 });
         JsonDocumentSafety.RejectDuplicateProperties(document.RootElement);
-        var definition = JsonSerializer.Deserialize<WorkflowDefinition>(json, Options)
+        var definition = ReaderFeatureRegistry.Deserialize<WorkflowDefinition>(json, Options)
             ?? throw new JsonException("A definition is required.");
         ValidateDraft(definition);
         return definition;
@@ -128,7 +128,7 @@ public static class WorkflowJson
             throw new ArgumentException("Definition exceeds the 1 MiB import limit.", nameof(json));
         using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 32 });
         JsonDocumentSafety.RejectDuplicateProperties(document.RootElement);
-        var definition = JsonSerializer.Deserialize<WorkflowDefinition>(json, Options)
+        var definition = ReaderFeatureRegistry.Deserialize<WorkflowDefinition>(json, Options)
             ?? throw new JsonException("A definition is required.");
         WorkflowValidator.ThrowIfInvalid(definition);
         return definition;

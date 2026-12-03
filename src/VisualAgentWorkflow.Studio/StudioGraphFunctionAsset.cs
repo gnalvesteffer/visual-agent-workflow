@@ -31,12 +31,12 @@ public sealed record StudioGraphFunctionAsset(string FormatVersion, GraphFunctio
         if (!document.RootElement.EnumerateObject().Any(property =>
             property.Name.Equals("formatVersion", StringComparison.OrdinalIgnoreCase)))
         {
-            var legacyItem = JsonSerializer.Deserialize<GraphFunctionCatalogEntry>(bytes, options)
+            var legacyItem = ReaderFeatureRegistry.Deserialize<GraphFunctionCatalogEntry>(bytes, options)
                 ?? throw new InvalidDataException("Project graph function is empty.");
             return Create(legacyItem);
         }
 
-        var asset = JsonSerializer.Deserialize<StudioGraphFunctionAsset>(bytes, options)
+        var asset = ReaderFeatureRegistry.Deserialize<StudioGraphFunctionAsset>(bytes, options)
             ?? throw new InvalidDataException("Project graph function is empty.");
         if (asset.FormatVersion != CurrentFormatVersion || asset.Item?.Function?.Definition is null || asset.Layout is null)
             throw new InvalidDataException("Project graph function is incomplete or uses an unsupported asset format version.");

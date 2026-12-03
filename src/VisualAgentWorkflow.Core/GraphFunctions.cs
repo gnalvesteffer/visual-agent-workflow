@@ -119,7 +119,7 @@ public static class GraphFunctionJson
         ArgumentNullException.ThrowIfNull(json);
         using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 32 });
         JsonDocumentSafety.RejectDuplicateProperties(document.RootElement);
-        return JsonSerializer.Deserialize<GraphFunctionDefinition>(json, Options)
+        return ReaderFeatureRegistry.Deserialize<GraphFunctionDefinition>(json, Options)
             ?? throw new JsonException("A graph function definition is required.");
     }
 

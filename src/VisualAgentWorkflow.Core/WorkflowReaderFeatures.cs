@@ -1,0 +1,169 @@
+using System.Collections.Immutable;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace VisualAgentWorkflow.Core;
+
+/// <summary>
+/// One persisted-format capability that a reader must understand to load content that uses it. A marker is a
+/// JSON path pattern over the persisted shape: <c>**.outputShape</c> matches a non-null member at any depth,
+/// <c>*</c> matches exactly one segment, and <c>path=value</c> matches a string value (for type identifiers).
+/// </summary>
+public sealed record ReaderFeature(string Id, string DisplayName, ImmutableArray<string> Markers);
+
+/// <summary>Thrown instead of a generic JSON error when strict loading fails on a marker of a known newer feature.</summary>
+public sealed class NewerReaderFeatureException : JsonException
+{
+    /// <summary>Stable diagnostic code for older-reader failures.</summary>
+    public const string Code = "reader.feature.unsupported";
+
+    public NewerReaderFeatureException(ReaderFeature feature, JsonException inner)
+        : base($"requires newer reader: {feature.Id}", inner.Path, inner.LineNumber, inner.BytePositionInLine, inner) =>
+        Feature = feature;
+
+    public ReaderFeature Feature { get; }
+}
+
+/// <summary>
+/// Small data-driven registry of newer-format features. A loader that rejects content with
+/// <c>UnmappedMemberHandling.Disallow</c> classifies the failure here: a known marker yields the named diagnostic,
+/// anything else keeps the generic error. Adding a feature is one row in <see cref="Default"/>.
+/// The registry has value only in builds that contain a row, so a build that predates a feature reports it only if it
+/// shipped the row first; this build knows its own features and loads them.
+/// </summary>
+public sealed class ReaderFeatureRegistry(IEnumerable<ReaderFeature> features)
+{
+    private static readonly AsyncLocal<ReaderFeatureRegistry?> Scoped = new();
+    private static readonly Regex SegmentPattern = new(@"\['([^']*)'\]|\.([^.\[]+)", RegexOptions.CultureInvariant);
+
+    public static ReaderFeatureRegistry Default { get; } = new(
+    [
+        new("shaped-json-output", "JSON object shape on a node Output", ["**.outputShape"]),
+        new("shaped-json-function-ports", "JSON object shape and json type on graph-function ports",
+            ["**.inputs.*.shape", "**.outputs.*.shape", "**.inputs.*.dataType=json", "**.outputs.*.dataType=json"])
+    ]);
+
+    /// <summary>The registry loaders consult: a scoped override (tests, hosts) or <see cref="Default"/>.</summary>
+    public static ReaderFeatureRegistry Current => Scoped.Value ?? Default;
+
+    public ImmutableArray<ReaderFeature> Features { get; } = [.. features];
+
+    /// <summary>Makes <paramref name="registry"/> current for this async flow until disposed. Intended for tests and embedding hosts.</summary>
+    public static IDisposable Use(ReaderFeatureRegistry registry)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        var previous = Scoped.Value;
+        Scoped.Value = registry;
+        return new Restore(previous);
+    }
+
+    /// <summary>Deserializes with <paramref name="options"/>, converting a known-newer-feature failure to the named diagnostic.</summary>
+    public static T? Deserialize<T>(string json, JsonSerializerOptions options)
+    {
+        try { return JsonSerializer.Deserialize<T>(json, options); }
+        catch (JsonException exception) when (Current.Classify(exception) is { } feature)
+        { throw new NewerReaderFeatureException(feature, exception); }
+    }
+
+    public static T? Deserialize<T>(ReadOnlySpan<byte> utf8Json, JsonSerializerOptions options)
+    {
+        try { return JsonSerializer.Deserialize<T>(utf8Json, options); }
+        catch (JsonException exception) when (Current.Classify(exception) is { } feature)
+        { throw new NewerReaderFeatureException(feature, exception); }
+    }
+
+    /// <summary>The feature whose member marker caused an unmapped-member failure, or null for any other failure.</summary>
+    public ReaderFeature? Classify(JsonException exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        if (exception is NewerReaderFeatureException known) return known.Feature;
+        var segments = Segments(exception.Path);
+        if (segments.Length == 0) return null;
+        // System.Text.Json names the unmapped member in quotes; a type or value error on the same path must not match.
+        return Features.FirstOrDefault(feature => feature.Markers.Any(marker => !marker.Contains('=') &&
+            Matches(marker.Split('.'), segments) && exception.Message.Contains($"'{segments[^1]}'", StringComparison.Ordinal)));
+    }
+
+    /// <summary>Ids of registry features the content uses, derived from its serialized shape. Persisted formats are unchanged.</summary>
+    public ImmutableArray<string> RequiredFeatures(JsonElement content)
+    {
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        Walk(content, [], used);
+        return [.. used.Order(StringComparer.Ordinal)];
+    }
+
+    private void Walk(JsonElement element, List<string> path, HashSet<string> used)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    path.Add(property.Name);
+                    Record(property.Value, path, used);
+                    Walk(property.Value, path, used);
+                    path.RemoveAt(path.Count - 1);
+                }
+                break;
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray()) Walk(item, path, used);
+                break;
+        }
+    }
+
+    private void Record(JsonElement value, List<string> path, HashSet<string> used)
+    {
+        if (value.ValueKind == JsonValueKind.Null) return;
+        foreach (var feature in Features)
+            foreach (var marker in feature.Markers)
+            {
+                var separator = marker.IndexOf('=');
+                var expected = separator < 0 ? null : marker[(separator + 1)..];
+                var pattern = (separator < 0 ? marker : marker[..separator]).Split('.');
+                if (Matches(pattern, [.. path]) &&
+                    (expected is null || value.ValueKind == JsonValueKind.String && value.GetString() == expected))
+                    used.Add(feature.Id);
+            }
+    }
+
+    private static bool Matches(string[] pattern, string[] path)
+    {
+        var anyDepth = pattern is ["**", ..];
+        var fixedPattern = anyDepth ? pattern[1..] : pattern;
+        if (path.Length < fixedPattern.Length || !anyDepth && path.Length != fixedPattern.Length) return false;
+        var offset = path.Length - fixedPattern.Length;
+        return fixedPattern.Select((part, index) => part == "*" || part == path[offset + index]).All(match => match);
+    }
+
+    private static string[] Segments(string? path) => string.IsNullOrEmpty(path) ? [] :
+        [.. SegmentPattern.Matches(path).Select(match => match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value)];
+
+    private sealed class Restore(ReaderFeatureRegistry? previous) : IDisposable
+    {
+        public void Dispose() => Scoped.Value = previous;
+    }
+}
+
+/// <summary>Capability markers derived from content; nothing here is persisted or hashed.</summary>
+public static class WorkflowRequiredFeatures
+{
+    private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { MaxDepth = 64 };
+
+    public static ImmutableArray<string> Of(WorkflowDefinition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        return ReaderFeatureRegistry.Current.RequiredFeatures(JsonSerializer.SerializeToElement(definition, Options));
+    }
+
+    public static ImmutableArray<string> Of(GraphFunctionDefinition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        return ReaderFeatureRegistry.Current.RequiredFeatures(JsonSerializer.SerializeToElement(definition, Options));
+    }
+
+    public static ImmutableArray<string> Of(WorkflowPackage package)
+    {
+        ArgumentNullException.ThrowIfNull(package);
+        return Of(package.Definition);
+    }
+}

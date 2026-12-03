@@ -22,6 +22,14 @@
         }
         @if (error is not null) { <p role="alert" class="vaw-error">@error</p> }
         @if (ImportError is not null) { <p role="alert" class="vaw-error">Source import failed: @ImportError</p> }
+        @if (ImportNotice is not null)
+        {
+            <p role="status">@ImportNotice</p>
+            @if (ImportedProject is not null)
+            {
+                <a class="vaw-primary vaw-button-link" href="/projects/@Uri.EscapeDataString(ImportedProject)" data-vaw-route-link>Open imported project</a>
+            }
+        }
     </section>
     <section class="vaw-settings-section" aria-label="Import project source">
         <h2>Import a source snapshot</h2>
@@ -76,6 +84,12 @@
 @code {
     [SupplyParameterFromQuery(Name = "importError")]
     public string? ImportError { get; set; }
+
+    [SupplyParameterFromQuery(Name = "importNotice")]
+    public string? ImportNotice { get; set; }
+
+    [SupplyParameterFromQuery(Name = "importedProject")]
+    public string? ImportedProject { get; set; }
 
     private string name = "";
     private string? message;

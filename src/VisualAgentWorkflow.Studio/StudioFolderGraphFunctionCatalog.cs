@@ -15,10 +15,17 @@ public sealed class StudioFolderGraphFunctionCatalog(string projectDirectory) : 
 {
     private readonly string root = Path.GetFullPath(projectDirectory);
 
-    public IReadOnlyList<StudioFolderGraphFunction> ListAssets()
+    public IReadOnlyList<StudioFolderGraphFunction> ListAssets() => ListAssetsWithSkipped().Assets;
+
+    /// <summary>
+    /// Lists readable functions and, by name, those skipped because they need a newer reader. Other unreadable
+    /// content still fails the listing, and writes (<c>SaveNewVersion</c>) stay fail-closed.
+    /// </summary>
+    public (IReadOnlyList<StudioFolderGraphFunction> Assets, ImmutableArray<StudioSkippedEntry> Skipped) ListAssetsWithSkipped()
     {
-        var (manifest, files) = StudioProjectSourceDirectory.Read(root);
-        return manifest.Files.Where(file => file.Kind == "graph-function")
+        var (manifest, files, skipped) = StudioProjectSourceDirectory.ReadSkippingUnsupported(root);
+        var skippedPaths = skipped.Select(entry => entry.Path).ToHashSet(StringComparer.Ordinal);
+        var assets = manifest.Files.Where(file => file.Kind == "graph-function" && !skippedPaths.Contains(file.Path))
             .Select(file =>
             {
                 var asset = StudioProjectSourceArchive.DeserializeGraphFunctionSourceAsset(files[file.Path]);
@@ -28,6 +35,7 @@ public sealed class StudioFolderGraphFunctionCatalog(string projectDirectory) : 
             .ThenBy(function => function.Item.Function.Definition.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(function => function.Item.Function.Definition.Version)
             .ToArray();
+        return (assets, [.. skipped.Where(entry => entry.Kind == "graph-function")]);
     }
 
     public IReadOnlyList<GraphFunctionCatalogEntry> List() => ListAssets().Select(function => function.Item).ToArray();
