@@ -11,17 +11,17 @@ namespace VisualAgentWorkflow.Core.Tests;
 /// </summary>
 public sealed class ForEachNodeTests
 {
-    private static NodeDefinition ForEach(string? elementType = WorkflowDataTypes.String) =>
+    internal static NodeDefinition ForEach(string? elementType = WorkflowDataTypes.String) =>
         new(NodeTypes.ForEach, "1.0.0") { ArrayElementType = elementType };
 
-    private static ConnectionDefinition Execution(string from, string fromPin, string to, string toPin) =>
+    internal static ConnectionDefinition Execution(string from, string fromPin, string to, string toPin) =>
         new(new(from, fromPin), new(to, toPin), "execution");
 
-    private static ConnectionDefinition Data(string from, string fromPin, string to, string toPin) =>
+    internal static ConnectionDefinition Data(string from, string fromPin, string to, string toPin) =>
         new(new(from, fromPin), new(to, toPin), "data");
 
     /// <summary>A valid workflow: a string array drives a body that reverses each item and returns to the iterator.</summary>
-    private static WorkflowDefinition Workflow(Func<ImmutableSortedDictionary<string, NodeDefinition>.Builder, ImmutableSortedDictionary<string, NodeDefinition>.Builder>? nodes = null,
+    internal static WorkflowDefinition Workflow(Func<ImmutableSortedDictionary<string, NodeDefinition>.Builder, ImmutableSortedDictionary<string, NodeDefinition>.Builder>? nodes = null,
         Func<ImmutableSortedDictionary<string, ConnectionDefinition>, ImmutableSortedDictionary<string, ConnectionDefinition>>? data = null,
         Func<ImmutableSortedDictionary<string, ConnectionDefinition>, ImmutableSortedDictionary<string, ConnectionDefinition>>? execution = null)
     {
@@ -222,7 +222,7 @@ public sealed class ForEachNodeTests
     }
 
     /// <summary>each.body → anchor → condition; true → break, false → step → feedback.</summary>
-    private static WorkflowDefinition BreakWorkflow(Func<ImmutableSortedDictionary<string, NodeDefinition>.Builder, ImmutableSortedDictionary<string, NodeDefinition>.Builder>? nodes = null,
+    internal static WorkflowDefinition BreakWorkflow(Func<ImmutableSortedDictionary<string, NodeDefinition>.Builder, ImmutableSortedDictionary<string, NodeDefinition>.Builder>? nodes = null,
         Func<ImmutableSortedDictionary<string, ConnectionDefinition>, ImmutableSortedDictionary<string, ConnectionDefinition>>? execution = null) =>
         Workflow(nodes: builder =>
         {

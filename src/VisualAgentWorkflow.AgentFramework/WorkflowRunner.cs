@@ -152,14 +152,16 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
 
     internal Task<WorkflowExecutionResult> ExecuteWithLoopBudgetsProofAsync(Guid runId,
         WorkflowRevision revision, string input, int maximumLoopPasses, int maximumLoopEvidenceEvents,
-        Func<ExecutionEvent, ValueTask> record, CancellationToken cancellationToken = default)
+        Func<ExecutionEvent, ValueTask> record, CancellationToken cancellationToken = default,
+        Action<StructuredActivationFrameOwner>? frameOwnerProbe = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumLoopPasses);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumLoopEvidenceEvents);
         ArgumentNullException.ThrowIfNull(record);
         return ExecuteCoreAsync(runId, revision, input, null, record, null, cancellationToken,
             proofMaximumLoopPasses: maximumLoopPasses,
-            proofMaximumLoopEvidenceEvents: maximumLoopEvidenceEvents);
+            proofMaximumLoopEvidenceEvents: maximumLoopEvidenceEvents,
+            frameOwnerProbe: frameOwnerProbe);
     }
 
     /// <summary>

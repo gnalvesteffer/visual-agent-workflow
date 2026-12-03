@@ -40,7 +40,10 @@ public sealed class ReaderFeatureRegistry(IEnumerable<ReaderFeature> features)
     [
         new("shaped-json-output", "JSON object shape on a node Output", ["**.outputShape"]),
         new("shaped-json-function-ports", "JSON object shape and json type on graph-function ports",
-            ["**.inputs.*.shape", "**.outputs.*.shape", "**.inputs.*.dataType=json", "**.outputs.*.dataType=json"])
+            ["**.inputs.*.shape", "**.outputs.*.shape", "**.inputs.*.dataType=json", "**.outputs.*.dataType=json"]),
+        // Type-value markers cannot fail a strict load (a node type is just a string); an older reader rejects them in
+        // validation as node.unsupported, which names this feature through FeatureForNodeType.
+        new("for-each", "Typed For Each and Break nodes", [$"**.type={NodeTypes.ForEach}", $"**.type={NodeTypes.Break}"])
     ]);
 
     /// <summary>The registry loaders consult: a scoped override (tests, hosts) or <see cref="Default"/>.</summary>
@@ -83,6 +86,11 @@ public sealed class ReaderFeatureRegistry(IEnumerable<ReaderFeature> features)
         return Features.FirstOrDefault(feature => feature.Markers.Any(marker => !marker.Contains('=') &&
             Matches(marker.Split('.'), segments) && exception.Message.Contains($"'{segments[^1]}'", StringComparison.Ordinal)));
     }
+
+    /// <summary>The feature whose <c>**.type=</c> marker names <paramref name="nodeType"/>, or null when it is not a registered node type.</summary>
+    public ReaderFeature? FeatureForNodeType(string? nodeType) => nodeType is null ? null : Features.FirstOrDefault(feature =>
+        feature.Markers.Any(marker => marker.StartsWith("**.type=", StringComparison.Ordinal) &&
+            string.Equals(marker["**.type=".Length..], nodeType, StringComparison.Ordinal)));
 
     /// <summary>Ids of registry features the content uses, derived from its serialized shape. Persisted formats are unchanged.</summary>
     public ImmutableArray<string> RequiredFeatures(JsonElement content)

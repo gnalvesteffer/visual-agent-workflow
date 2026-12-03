@@ -313,7 +313,9 @@ public static class WorkflowValidator
             if (string.IsNullOrWhiteSpace(id)) Error("node.id", "nodes", "Node IDs must be nonempty.");
             if (node is null || !WorkflowNodeContractCatalog.TryGet(node.Type, out var nodeContract) ||
                 node.TypeVersion != nodeContract.TypeVersion)
-                Error("node.unsupported", $"nodes.{id}", "Unknown node type or implementation version.");
+                Error("node.unsupported", $"nodes.{id}", ReaderFeatureRegistry.Current.FeatureForNodeType(node?.Type) is { } newer
+                    ? $"Unknown node type or implementation version; requires newer reader: {newer.Id}."
+                    : "Unknown node type or implementation version.");
             if (node is null) continue;
             if (WorkflowNodeDescriptorRegistry.TryGetForNode(node, out var staticDescriptor))
             {
