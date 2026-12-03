@@ -12,11 +12,20 @@ public sealed record JsonObjectFieldShape(
     [property: JsonPropertyName("id"), JsonRequired] string Id,
     [property: JsonPropertyName("name"), JsonRequired] string Name,
     [property: JsonPropertyName("type"), JsonRequired] string Type,
-    [property: JsonPropertyName("required"), JsonRequired] bool Required);
+    [property: JsonPropertyName("required"), JsonRequired] bool Required)
+{
+    /// <summary>
+    /// The scalar element type of an <see cref="JsonObjectShapes.ArrayFieldType"/> field (string, integer, number or boolean); null on a
+    /// scalar field. An init-only member rather than a positional parameter so a null value is omitted and every existing shape keeps its
+    /// bytes and hash; an older strict reader rejects the unknown member instead of misreading the field (Decision 0082).
+    /// </summary>
+    [JsonPropertyName("element"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Element { get; init; }
+}
 
 /// <summary>
-/// Closed-object annotation for a <c>json</c> boundary: 1 to <see cref="JsonObjectShapeLimits.MaximumFields"/> flat scalar
-/// fields. The wire type stays <c>json</c>; the shape is an additional constraint checked where a value enters the graph.
+/// Closed-object annotation for a <c>json</c> boundary: 1 to <see cref="JsonObjectShapeLimits.MaximumFields"/> flat fields, each a
+/// scalar or an array of one scalar type. The wire type stays <c>json</c>; the shape is an additional constraint checked where a value enters the graph.
 /// </summary>
 public sealed record JsonObjectShape(
     [property: JsonPropertyName("fields"), JsonRequired] ImmutableArray<JsonObjectFieldShape> Fields);
@@ -28,13 +37,46 @@ public static class JsonObjectShapeLimits
     public const int MaximumNameCharacters = JsonProjectionLimits.MaximumNameCharacters;
     public const int MaximumPayloadCharacters = JsonProjectionLimits.MaximumPayloadCharacters;
     public const int MaximumDepth = 32;
+    /// <summary>Most items an array field may hold.</summary>
+    public const int MaximumArrayItems = WorkflowJsonArrayLimits.MaximumItems;
 }
 
 /// <summary>Pure validation of shapes and of values against a shape. No I/O and no host state.</summary>
 public static class JsonObjectShapes
 {
+    /// <summary>The one non-scalar field type string; the element type travels in <see cref="JsonObjectFieldShape.Element"/>, never in this string.</summary>
+    public const string ArrayFieldType = "array";
+
+    /// <summary>A scalar field type or scalar array element type: string, integer, number or boolean.</summary>
     public static bool IsFieldType(string? type) =>
         type is WorkflowDataTypes.String or WorkflowDataTypes.Integer or WorkflowDataTypes.Number or WorkflowDataTypes.Boolean;
+
+    /// <summary>True when <paramref name="field"/> is an array field with a valid scalar element.</summary>
+    public static bool IsArrayField(JsonObjectFieldShape? field) => field is { Type: ArrayFieldType } && IsFieldType(field.Element);
+
+    /// <summary>
+    /// The wire type a <c>core.object.get</c> of this field produces: the scalar type, or the existing <c>array&lt;T&gt;</c> type for an array
+    /// field. Null for a malformed array field (no valid element).
+    /// </summary>
+    public static string? WireType(JsonObjectFieldShape field) =>
+        field.Type == ArrayFieldType ? (IsFieldType(field.Element) ? WorkflowDataTypes.ArrayOf(field.Element!) : null) : field.Type;
+
+    /// <summary>A type a get node may declare: a scalar or an array of one scalar (never array&lt;json&gt;).</summary>
+    public static bool IsGetDataType(string? type) =>
+        IsFieldType(type) || WorkflowDataTypes.TryGetArrayElementType(type, out var element) && IsFieldType(element);
+
+    /// <summary>Why a type and element pair cannot declare a field, or null when it can (used by readers, validation and editing).</summary>
+    public static string? FieldTypeProblem(string fieldId, string? type, string? element)
+    {
+        if (type == ArrayFieldType)
+        {
+            if (element is null) return $"Field '{fieldId}' is an array and requires an element type; use string, integer, number or boolean.";
+            if (!IsFieldType(element)) return $"Field '{fieldId}' has unsupported element type '{element}'; use string, integer, number or boolean.";
+            return null;
+        }
+        if (!IsFieldType(type)) return $"Field '{fieldId}' has unsupported type '{type}'; use string, integer, number or boolean.";
+        return element is null ? null : $"Field '{fieldId}' declares an element type but is not an array.";
+    }
 
     /// <summary>A stable field ID starts with an ASCII letter and continues with ASCII letters, digits, '-' or '_'.</summary>
     public static bool IsValidFieldId(string? id)
@@ -59,8 +101,7 @@ public static class JsonObjectShapes
             if (!ids.Add(field.Id)) return $"Field ID '{field.Id}' is declared more than once.";
             if (string.IsNullOrWhiteSpace(field.Name) || field.Name.Length > JsonObjectShapeLimits.MaximumNameCharacters)
                 return $"Field '{field.Id}' needs a display name of 1 to {JsonObjectShapeLimits.MaximumNameCharacters} characters.";
-            if (!IsFieldType(field.Type))
-                return $"Field '{field.Id}' has unsupported type '{field.Type}'; use string, integer, number or boolean.";
+            if (FieldTypeProblem(field.Id, field.Type, field.Element) is { } typeProblem) return typeProblem;
         }
         return null;
     }
@@ -77,13 +118,17 @@ public static class JsonObjectShapes
         {
             var counterpart = Find(target, field.Id);
             if (counterpart is null) return $"Field '{field.Id}' is declared by the source shape but not by the target shape, so the closed target would reject it.";
-            if (counterpart.Type != field.Type) return $"Field '{field.Id}' is {field.Type} in the source shape but {counterpart.Type} in the target shape.";
+            if (counterpart.Type != field.Type) return $"Field '{field.Id}' is {Describe(field)} in the source shape but {Describe(counterpart)} in the target shape.";
+            if (!string.Equals(counterpart.Element, field.Element, StringComparison.Ordinal))
+                return $"Field '{field.Id}' is {Describe(field)} in the source shape but {Describe(counterpart)} in the target shape.";
             if (!field.Required && counterpart.Required) return $"Field '{field.Id}' is optional in the source shape but required by the target shape.";
         }
         foreach (var field in target.Fields)
             if (Find(source, field.Id) is null) return $"Field '{field.Id}' is declared by the target shape but not by the source shape.";
         return null;
     }
+
+    private static string Describe(JsonObjectFieldShape field) => field.Type == ArrayFieldType ? $"an array of {field.Element}" : field.Type;
 
     /// <summary>
     /// Validates a value against a shape and writes it in canonical form: keys ordered by ordinal field ID, scalars spelled by
@@ -104,13 +149,14 @@ public static class JsonObjectShapes
                 foreach (var property in document.RootElement.EnumerateObject().OrderBy(property => property.Name, StringComparer.Ordinal))
                 {
                     writer.WritePropertyName(property.Name);
-                    switch (Find(shape, property.Name)!.Type)
+                    var field = Find(shape, property.Name)!;
+                    if (field.Type == ArrayFieldType)
                     {
-                        case WorkflowDataTypes.String: WorkflowCanonicalValueEncoding.WriteString(writer, property.Value.GetString()); break;
-                        case WorkflowDataTypes.Integer: WorkflowCanonicalValueEncoding.WriteInteger(writer, property.Value.GetInt64()); break;
-                        case WorkflowDataTypes.Number: WorkflowCanonicalValueEncoding.WriteNumber(writer, property.Value.GetDouble()); break;
-                        default: WorkflowCanonicalValueEncoding.WriteBoolean(writer, property.Value.GetBoolean()); break;
+                        writer.WriteStartArray();
+                        foreach (var item in property.Value.EnumerateArray()) WriteScalar(writer, field.Element!, item);
+                        writer.WriteEndArray();
                     }
+                    else WriteScalar(writer, field.Type, property.Value);
                 }
                 writer.WriteEndObject();
             }
@@ -215,7 +261,19 @@ public static class JsonObjectShapes
                 if (!seen.Add(property.Name)) return $"Field '{Safe(property.Name)}' appears more than once.";
                 var field = Find(shape, property.Name);
                 if (field is null) return $"Field '{Safe(property.Name)}' is not declared by the shape.";
-                if (!MatchesType(property.Value, field.Type))
+                if (field.Type == ArrayFieldType)
+                {
+                    if (property.Value.ValueKind != JsonValueKind.Array) return $"Field '{field.Id}' must be an array of {field.Element} values.";
+                    if (property.Value.GetArrayLength() > JsonObjectShapeLimits.MaximumArrayItems)
+                        return $"Field '{field.Id}' may hold at most {JsonObjectShapeLimits.MaximumArrayItems} items.";
+                    var index = 0;
+                    foreach (var item in property.Value.EnumerateArray())
+                    {
+                        if (!MatchesType(item, field.Element!)) return $"Field '{field.Id}' item {index} must be {Article(field.Element!)} {field.Element} value.";
+                        index++;
+                    }
+                }
+                else if (!MatchesType(property.Value, field.Type))
                     return $"Field '{field.Id}' must be {Article(field.Type)} {field.Type} value.";
             }
             foreach (var field in shape.Fields)
@@ -224,7 +282,7 @@ public static class JsonObjectShapes
         return null;
     }
 
-    /// <summary>Reads one declared field as its typed CLR value (string, long, double or bool); null when absent.</summary>
+    /// <summary>Reads one declared field as its typed value (string, long, double, bool, or a <see cref="JsonElement"/> array for an array field); false when absent.</summary>
     public static bool TryReadField(JsonObjectShape shape, string json, string fieldId, out object? value, out string? error)
     {
         value = null;
@@ -238,6 +296,22 @@ public static class JsonObjectShapes
             error = $"Field '{fieldId}' is absent from the object.";
             return false;
         }
+        if (field.Type == ArrayFieldType)
+        {
+            // The same normalization every typed array in the graph uses; the canonical text is already bounded by the shape checks.
+            try
+            {
+                if (!WorkflowArrayLiteral.TryNormalizeValue(field.Element!, element.GetRawText(), out var normalized, out error)) return false;
+                using var items = JsonDocument.Parse(normalized);
+                value = items.RootElement.Clone();
+                return true;
+            }
+            catch (InvalidOperationException)
+            {
+                error = "The value contains text that is not valid Unicode (an unpaired surrogate escape).";
+                return false;
+            }
+        }
         value = field.Type switch
         {
             WorkflowDataTypes.String => element.GetString(),
@@ -246,6 +320,17 @@ public static class JsonObjectShapes
             _ => element.GetBoolean()
         };
         return true;
+    }
+
+    private static void WriteScalar(Utf8JsonWriter writer, string type, JsonElement value)
+    {
+        switch (type)
+        {
+            case WorkflowDataTypes.String: WorkflowCanonicalValueEncoding.WriteString(writer, value.GetString()); break;
+            case WorkflowDataTypes.Integer: WorkflowCanonicalValueEncoding.WriteInteger(writer, value.GetInt64()); break;
+            case WorkflowDataTypes.Number: WorkflowCanonicalValueEncoding.WriteNumber(writer, value.GetDouble()); break;
+            default: WorkflowCanonicalValueEncoding.WriteBoolean(writer, value.GetBoolean()); break;
+        }
     }
 
     private static bool MatchesType(JsonElement element, string type) => type switch

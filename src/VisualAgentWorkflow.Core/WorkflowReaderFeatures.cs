@@ -41,6 +41,9 @@ public sealed class ReaderFeatureRegistry(IEnumerable<ReaderFeature> features)
         new("shaped-json-output", "JSON object shape on a node Output", ["**.outputShape"]),
         new("shaped-json-function-ports", "JSON object shape and json type on graph-function ports",
             ["**.inputs.*.shape", "**.outputs.*.shape", "**.inputs.*.dataType=json", "**.outputs.*.dataType=json"]),
+        // `element` is the last path segment of a new member inside any shape (inputShape, outputShape or a port shape), so one marker
+        // covers every carrier; array indices never appear in a path. A reader without this row sees only a generic JSON error.
+        new("shaped-json-array-fields", "Array fields in JSON object shapes", ["**.fields.element"]),
         // Type-value markers cannot fail a strict load (a node type is just a string); an older reader rejects them in
         // validation as node.unsupported, which names this feature through FeatureForNodeType.
         new("for-each", "Typed For Each and Break nodes", [$"**.type={NodeTypes.ForEach}", $"**.type={NodeTypes.Break}"])

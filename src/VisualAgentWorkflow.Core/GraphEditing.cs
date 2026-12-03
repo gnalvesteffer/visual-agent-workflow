@@ -1373,14 +1373,18 @@ public static class GraphEditing
         return WithShape(definition, inputId, input, JsonObjectShapeFieldEditing.Rename(fields, fieldId, name));
     }
 
-    /// <summary>Changes the scalar type of a field. Rejected while an object get node reads it, since its pin type would diverge.</summary>
-    public static WorkflowDefinition SetInputShapeFieldType(WorkflowDefinition definition, string inputId, string fieldId, string type)
+    /// <summary>
+    /// Changes the type of a field: a scalar, or <c>array</c> with its scalar <paramref name="element"/>. Rejected while an object get node
+    /// reads the field and its type or element would change, since the reader's pin type would diverge.
+    /// </summary>
+    public static WorkflowDefinition SetInputShapeFieldType(WorkflowDefinition definition, string inputId, string fieldId, string type, string? element = null)
     {
         var (input, fields) = ShapeFields(definition, inputId);
         var index = JsonObjectShapeFieldEditing.IndexOf(fields, fieldId);
-        if (!JsonObjectShapes.IsFieldType(type)) throw new ArgumentException("Choose string, integer, number or boolean.", nameof(type));
-        if (fields[index].Type != type) RequireNoFieldReaders(definition, inputId, fieldId, "retyped");
-        return WithShape(definition, inputId, input, JsonObjectShapeFieldEditing.SetType(fields, fieldId, type));
+        JsonObjectShapeFieldEditing.RequireFieldType(type, element);
+        if (fields[index].Type != type || !string.Equals(fields[index].Element, element, StringComparison.Ordinal))
+            RequireNoFieldReaders(definition, inputId, fieldId, "retyped");
+        return WithShape(definition, inputId, input, JsonObjectShapeFieldEditing.SetType(fields, fieldId, type, element));
     }
 
     public static WorkflowDefinition SetInputShapeFieldRequired(WorkflowDefinition definition, string inputId, string fieldId, bool required)
@@ -1405,7 +1409,7 @@ public static class GraphEditing
             throw new ArgumentException("Choose an object get node.", nameof(nodeId));
         var field = ObjectGetFieldChoices(definition, nodeId).FirstOrDefault(choice => choice.Id == fieldId)
             ?? throw new ArgumentException("Connect the node to an Input that declares this field first.", nameof(fieldId));
-        return ReplaceNode(definition, nodeId, node with { ObjectGet = new(field.Id, field.Type) });
+        return ReplaceNode(definition, nodeId, node with { ObjectGet = new(field.Id, JsonObjectShapes.WireType(field) ?? field.Type) });
     }
 
     private static (NodeDefinition Input, ImmutableArray<JsonObjectFieldShape> Fields) ShapeFields(WorkflowDefinition definition, string inputId)

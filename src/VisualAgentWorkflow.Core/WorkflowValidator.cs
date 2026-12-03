@@ -530,8 +530,8 @@ public static class WorkflowValidator
             {
                 if (definition.SchemaVersion != WorkflowSchemaVersions.UnifiedWorkflowGraph)
                     Error("node.schema", $"nodes.{id}", "Object get nodes require schema 2.0.");
-                if (node.ObjectGet is not { } objectGet || !JsonObjectShapes.IsValidFieldId(objectGet.FieldId) || !JsonObjectShapes.IsFieldType(objectGet.DataType))
-                    Error("object.get.configuration", $"nodes.{id}.objectGet", "Select a field ID and one scalar type: string, integer, number or boolean.");
+                if (node.ObjectGet is not { } objectGet || !JsonObjectShapes.IsValidFieldId(objectGet.FieldId) || !JsonObjectShapes.IsGetDataType(objectGet.DataType))
+                    Error("object.get.configuration", $"nodes.{id}.objectGet", "Select a field ID and one scalar type (string, integer, number or boolean) or an array of one.");
                 else
                 {
                     var source = definition.Connections.Values.FirstOrDefault(edge => edge?.Target?.NodeId == id && edge.Target.PortId == "in");
@@ -543,8 +543,8 @@ public static class WorkflowValidator
                             Error("object.get.source", $"nodes.{id}", "Object get reads a shaped JSON object directly; connect it to an Input that declares a JSON object shape, or to a workflow call whose child Output declares one.");
                         else if (field is null)
                             Error("object.get.source", $"nodes.{id}.objectGet.fieldId", $"The connected shape declares no field '{objectGet.FieldId}'.");
-                        else if (field.Type != objectGet.DataType)
-                            Error("object.get.source", $"nodes.{id}.objectGet.dataType", $"Field '{field.Id}' is {field.Type} in the connected shape, not {objectGet.DataType}.");
+                        else if (JsonObjectShapes.WireType(field) != objectGet.DataType)
+                            Error("object.get.source", $"nodes.{id}.objectGet.dataType", $"Field '{field.Id}' is {JsonObjectShapes.WireType(field) ?? field.Type} in the connected shape, not {objectGet.DataType}.");
                     }
                 }
             }

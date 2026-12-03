@@ -36,11 +36,22 @@ internal static class JsonObjectShapeFieldEditing
         return fields.SetItem(index, fields[index] with { Name = name?.Trim() ?? string.Empty });
     }
 
-    public static ImmutableArray<JsonObjectFieldShape> SetType(ImmutableArray<JsonObjectFieldShape> fields, string fieldId, string type)
+    /// <summary>Sets a scalar type (no element) or <c>array</c> with its scalar element; the element is cleared on a scalar.</summary>
+    public static ImmutableArray<JsonObjectFieldShape> SetType(ImmutableArray<JsonObjectFieldShape> fields, string fieldId, string type, string? element = null)
     {
         var index = IndexOf(fields, fieldId);
-        if (!JsonObjectShapes.IsFieldType(type)) throw new ArgumentException("Choose string, integer, number or boolean.", nameof(type));
-        return fields.SetItem(index, fields[index] with { Type = type });
+        RequireFieldType(type, element);
+        return fields.SetItem(index, fields[index] with { Type = type, Element = element });
+    }
+
+    public static void RequireFieldType(string type, string? element)
+    {
+        if (type == JsonObjectShapes.ArrayFieldType)
+        {
+            if (!JsonObjectShapes.IsFieldType(element)) throw new ArgumentException("An array field needs an element type: string, integer, number or boolean.", nameof(element));
+        }
+        else if (!JsonObjectShapes.IsFieldType(type)) throw new ArgumentException("Choose string, integer, number, boolean or array.", nameof(type));
+        else if (element is not null) throw new ArgumentException("Only an array field has an element type.", nameof(element));
     }
 
     public static ImmutableArray<JsonObjectFieldShape> SetRequired(ImmutableArray<JsonObjectFieldShape> fields, string fieldId, bool required)
@@ -98,11 +109,13 @@ public static class GraphFunctionShapeEditing
     public static GraphFunctionDefinition RenameField(GraphFunctionDefinition function, string inputPortId, string fieldId, string name) =>
         Edit(function, inputPortId, fields => JsonObjectShapeFieldEditing.Rename(fields, fieldId, name));
 
-    public static GraphFunctionDefinition SetFieldType(GraphFunctionDefinition function, string inputPortId, string fieldId, string type)
+    public static GraphFunctionDefinition SetFieldType(GraphFunctionDefinition function, string inputPortId, string fieldId, string type, string? element = null)
     {
         var fields = Fields(Port(function, true, inputPortId));
-        if (fields[JsonObjectShapeFieldEditing.IndexOf(fields, fieldId)].Type != type) RequireNoReaders(function, inputPortId, fieldId, "retyped");
-        return Edit(function, inputPortId, current => JsonObjectShapeFieldEditing.SetType(current, fieldId, type));
+        var existing = fields[JsonObjectShapeFieldEditing.IndexOf(fields, fieldId)];
+        JsonObjectShapeFieldEditing.RequireFieldType(type, element);
+        if (existing.Type != type || !string.Equals(existing.Element, element, StringComparison.Ordinal)) RequireNoReaders(function, inputPortId, fieldId, "retyped");
+        return Edit(function, inputPortId, current => JsonObjectShapeFieldEditing.SetType(current, fieldId, type, element));
     }
 
     public static GraphFunctionDefinition SetFieldRequired(GraphFunctionDefinition function, string inputPortId, string fieldId, bool required) =>
