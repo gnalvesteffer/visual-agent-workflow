@@ -17,7 +17,16 @@ public sealed record GraphFunctionDefinition(
     ImmutableSortedDictionary<string, NodeDefinition> Nodes,
     ImmutableSortedDictionary<string, ConnectionDefinition> Connections);
 
-public sealed record GraphFunctionPort(string DisplayName, string DataType);
+/// <summary>
+/// A typed function boundary port. <see cref="Shape"/> is an init property with omit-when-null serialization (not a positional
+/// parameter) so ports without a shape keep byte-identical canonical JSON and therefore unchanged function hashes (Decision 0082).
+/// Validation rejects a shape until the function-port shape contract ships.
+/// </summary>
+public sealed record GraphFunctionPort(string DisplayName, string DataType)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonObjectShape? Shape { get; init; }
+}
 public sealed record GraphFunctionConfiguration(GraphFunctionDefinition Definition, string ContentHash);
 public sealed record GraphFunctionCatalogEntry(GraphFunctionConfiguration Function, string Folder);
 
@@ -525,6 +534,8 @@ public static class GraphFunctionJson
                 error("function.port.id", $"graphFunction.definition.{kind}.{id}", "Function port IDs must use letters, digits, '_' or '-' and fit within 128 characters.");
             if (port is null || string.IsNullOrWhiteSpace(port.DisplayName) || port.DisplayName.Length > GraphFunctionLimits.MaximumDisplayNameLength)
                 error("function.port.name", $"graphFunction.definition.{kind}.{id}.displayName", "Function port names must contain 1–160 characters.");
+            if (port?.Shape is not null)
+                error("graphFunction.port.shape.unsupported", $"graphFunction.definition.{kind}.{id}.shape", "Function ports cannot declare an object shape yet.");
             var primitiveArray = port is not null && WorkflowDataTypes.IsPrimitiveArrayType(port.DataType);
             var jsonArray = port?.DataType == WorkflowDataTypes.JsonArray;
             if (port is not null && (port.DataType is not ("string" or "boolean" or "integer") && !(allowNumber && port.DataType == "number") && !(allowPrimitiveArrays && primitiveArray) && !(allowJsonArrays && jsonArray)))

@@ -126,4 +126,80 @@ public sealed class ShapedJsonPersistenceTests
             Directory.Delete(directory, true);
         }
     }
+
+    private const string AppendSuffixHash = "8c554036d8b0ce9db0eb1128832d23ff9974da4fa57d72da26b23e507ac2e2b3";
+
+    private static WorkflowDefinition WithUnshapedFunction()
+    {
+        static ImmutableSortedDictionary<string, T> Sorted<T>(params (string Key, T Value)[] items) =>
+            items.ToImmutableSortedDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal);
+        var function = new GraphFunctionDefinition("text.append-suffix", 1, "Append suffix", "Appends a fixed suffix to text.",
+            Sorted(("text", new GraphFunctionPort("Text", "string"))),
+            Sorted(("result", new GraphFunctionPort("Result", "string"))),
+            Sorted(
+                ("input", new NodeDefinition(NodeTypes.FunctionInput, "1.0.0") { FunctionPortId = "text" }),
+                ("suffix", new NodeDefinition(NodeTypes.StringConstant, "1.0.0") { StringConstant = new("!") }),
+                ("concat", new NodeDefinition(NodeTypes.TextConcat, "1.0.0")),
+                ("output", new NodeDefinition(NodeTypes.FunctionOutput, "1.0.0") { FunctionPortId = "result" })),
+            Sorted(
+                ("argument", new ConnectionDefinition(new("input", "out"), new("concat", "left"), "data")),
+                ("suffix", new ConnectionDefinition(new("suffix", "out"), new("concat", "right"), "data")),
+                ("result", new ConnectionDefinition(new("concat", "out"), new("output", "in"), "data"))));
+        return new("1.27", "function-persist", "input",
+            Sorted(
+                ("input", new NodeDefinition(NodeTypes.Input, "1.0.0")),
+                ("condition", new NodeDefinition(NodeTypes.BooleanConstant, "1.0.0") { BooleanConstant = new(true) }),
+                ("branch", new NodeDefinition(NodeTypes.BooleanBranch, "1.0.0")),
+                ("failure", new NodeDefinition(NodeTypes.Terminate, "1.0.0") { Termination = new(WorkflowTerminationOutcomes.Failure) }),
+                ("call", new NodeDefinition(NodeTypes.FunctionCall, "1.0.0") { GraphFunction = new(function, GraphFunctionJson.ComputeHash(function)) }),
+                ("output", new NodeDefinition(NodeTypes.Output, "1.0.0"))),
+            Sorted(
+                ("condition", new ConnectionDefinition(new("condition", "out"), new("branch", "condition"), "data")),
+                ("argument", new ConnectionDefinition(new("input", "out"), new("call", "text"), "data")),
+                ("result", new ConnectionDefinition(new("call", "result"), new("output", "in"), "data"))))
+        {
+            ExecutionConnections = Sorted(
+                ("activate", new ConnectionDefinition(new("input", "then"), new("branch", "execute"), "execution")),
+                ("success", new ConnectionDefinition(new("branch", "true"), new("output", "execute"), "execution")),
+                ("failure", new ConnectionDefinition(new("branch", "false"), new("failure", "execute"), "execution")))
+        };
+    }
+
+    private static void AssertFunctionHashUnchanged(WorkflowDefinition definition)
+    {
+        var call = definition.Nodes["call"].GraphFunction!;
+        Assert.Equal(AppendSuffixHash, call.ContentHash);
+        Assert.Equal(AppendSuffixHash, GraphFunctionJson.ComputeHash(call.Definition));
+        Assert.Null(call.Definition.Inputs["text"].Shape);
+    }
+
+    [Fact]
+    public void Unshaped_function_keeps_its_pinned_content_hash_through_package_file_and_sqlite()
+    {
+        var original = WithUnshapedFunction();
+        WorkflowValidator.ThrowIfInvalid(original);
+        AssertFunctionHashUnchanged(original);
+        AssertFunctionHashUnchanged(WorkflowJson.Deserialize(WorkflowJson.Serialize(original)));
+        Assert.DoesNotContain("\"shape\"", WorkflowJson.Serialize(original), StringComparison.Ordinal);
+        var package = WorkflowPackageJson.Deserialize(WorkflowPackageJson.Serialize(original, WorkflowLayout.Create(original)));
+        AssertFunctionHashUnchanged(package.Definition);
+        Assert.Contains(package.Requirements, requirement => requirement.Kind == "graph-function" && requirement.ContractHash == AppendSuffixHash);
+
+        var directory = Path.Combine(Path.GetTempPath(), "vaw-fnhash-" + Guid.NewGuid());
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var revision = WorkflowRevision.Create(original, "function");
+            var fileId = new FileRunJournal(Path.Combine(directory, "runs")).Create(revision, "{}").Header.RunId;
+            AssertFunctionHashUnchanged(new FileRunJournal(Path.Combine(directory, "runs")).Get(fileId)!.Header.Definition);
+            var sqlitePath = Path.Combine(directory, "runs.sqlite3");
+            var sqliteId = new SqliteWorkflowRunStore(sqlitePath).Create(revision, "{}").Header.RunId;
+            AssertFunctionHashUnchanged(new SqliteWorkflowRunStore(sqlitePath).Get(sqliteId)!.Header.Definition);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(directory, true);
+        }
+    }
 }
