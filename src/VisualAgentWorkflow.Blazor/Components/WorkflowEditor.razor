@@ -2075,7 +2075,7 @@
     });
 
     // ArgumentException appends " (Parameter 'definition')" to its message; that is a C# argument name, not author guidance.
-    private static string WithoutParameterSuffix(string message) => System.Text.RegularExpressions.Regex.Replace(message, @" \(Parameter '[^']*'\)$", "");
+    private static string WithoutParameterSuffix(string message) => ArgumentGuidance.WithoutParameterSuffix(message);
 
     private async Task Edit(Func<WorkflowDefinition> edit, GraphContextRequest? placement = null, PortReference? insertion = null,
         string? preserveSelection = null, string? copyPresentationFrom = null)

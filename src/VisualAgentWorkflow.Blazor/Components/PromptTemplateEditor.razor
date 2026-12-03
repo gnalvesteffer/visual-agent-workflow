@@ -97,7 +97,7 @@
             await ValueChanged.InvokeAsync(parsed);
         }
         catch (FormatException exception) { error = exception.Message; }
-        catch (ArgumentException exception) { error = exception.Message; }
+        catch (ArgumentException exception) { error = ArgumentGuidance.Of(exception); }
     }
 
     private async Task Insert(string token)

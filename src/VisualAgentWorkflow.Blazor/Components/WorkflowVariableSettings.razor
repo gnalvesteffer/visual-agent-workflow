@@ -92,7 +92,7 @@
     {
         if (Disabled) return;
         try { error = null; await DefinitionChanged.InvokeAsync(change()); }
-        catch (ArgumentException exception) { error = exception.Message; }
+        catch (ArgumentException exception) { error = ArgumentGuidance.Of(exception); }
     }
 
     private static string? EmptyToNull(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
