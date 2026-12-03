@@ -229,6 +229,7 @@
 .vaw-sequence-path.is-skipped { border-inline-start-color: var(--vaw-muted); }
 .vaw-sequence-path.is-dispatched { border-inline-start-color: var(--vaw-accent); }
 .vaw-sequence-playback.is-detailed { margin-block: .75rem; }
+.vaw-sequence-playback.is-pass-scoped p { margin: 0; color: var(--vaw-muted); overflow-wrap: anywhere; }
 .vaw-variable-playback { display: grid; gap: .3rem; margin-block-start: .5rem; padding: .45rem .5rem; border: 1px solid var(--vaw-border); border-radius: var(--vaw-control-radius); background: color-mix(in srgb, var(--vaw-control) 42%, var(--vaw-canvas)); font-size: .68rem; }
 .vaw-variable-playback-heading { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; color: var(--vaw-text); overflow-wrap: anywhere; }
 .vaw-variable-playback-heading strong { font-size: .7rem; }

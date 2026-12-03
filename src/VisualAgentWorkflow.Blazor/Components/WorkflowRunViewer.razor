@@ -172,7 +172,11 @@
                         </div>
                     </details>
                 }
-                @if (node.Type == NodeTypes.Sequence && SequencePlayback(nodeId) is { } playback)
+                @if (node.Type == NodeTypes.Sequence && SequencePassEvidence(nodeId) is { } passEvidence)
+                {
+                    @SequencePassEvidenceMarkup(passEvidence, false)
+                }
+                else if (node.Type == NodeTypes.Sequence && SequencePlayback(nodeId) is { } playback)
                 {
                     @SequencePlaybackMarkup(node, playback, false)
                 }
@@ -189,7 +193,7 @@
             var failure = RootEvents.LastOrDefault(e => e.NodeId == selectedNode && e.Kind is ExecutionEventKinds.NodeFailed or ExecutionEventKinds.NodeCancelled);
             var node = Snapshot.Header.Definition.Nodes[selectedNode];
             var dataEvaluation = DataEvaluation(selectedNode);
-            var childEvents = VisibleEvents.Where(e => e.ScopeId == selectedNode || e.ScopeId?.StartsWith(selectedNode + "/", StringComparison.Ordinal) == true).ToArray(); }
+            var childEvents = VisibleEvents.Where(e => RunEventAttribution.IsWithinCall(e.ScopeId, selectedNode)).ToArray(); }
             <section class="vaw-inspector" aria-label="Selected node payloads">
                 <h3>@(string.IsNullOrWhiteSpace(Presentation.Nodes[inspected].Label) ? WorkflowGraphCanvas.FriendlyName(Snapshot.Header.Definition.Nodes[inspected]) : Presentation.Nodes[inspected].Label)</h3>
                 <p>Invocation: @(started?.InvocationId?.ToString() ?? "Not recorded at this position")</p>
@@ -204,7 +208,11 @@
                     <h4>Output</h4><pre>@(completed?.Data ?? "Not recorded at this position")</pre>
                 }
                 @if (failure is not null) { <h4>@StateLabel(failure)</h4><pre>@failure.Data</pre> }
-                @if (node.Type == NodeTypes.Sequence && SequencePlayback(selectedNode) is { } playback)
+                @if (node.Type == NodeTypes.Sequence && SequencePassEvidence(selectedNode) is { } passEvidence)
+                {
+                    @SequencePassEvidenceMarkup(passEvidence, true)
+                }
+                else if (node.Type == NodeTypes.Sequence && SequencePlayback(selectedNode) is { } playback)
                 {
                     @SequencePlaybackMarkup(node, playback, true)
                 }
@@ -382,7 +390,7 @@
         if (WaitPlayback(id) is { } wait) return wait.Text;
         if (Snapshot?.Header.Definition.Nodes.GetValueOrDefault(id)?.Type is NodeTypes.WorkflowCall or NodeTypes.WorkflowInterfaceCall)
         {
-            var child = VisibleEvents.LastOrDefault(evt => evt.ScopeId == id || evt.ScopeId?.StartsWith(id + "/", StringComparison.Ordinal) == true);
+            var child = VisibleEvents.LastOrDefault(evt => RunEventAttribution.IsWithinCall(evt.ScopeId, id));
             if (child is not null && child.Kind is ExecutionEventKinds.WaitRequested or ExecutionEventKinds.WaitElapsed or
                 ExecutionEventKinds.WaitCancelled or ExecutionEventKinds.WaitInterrupted)
             {
@@ -880,8 +888,8 @@
     private int Position => Snapshot is null ? 0 : follow ? Snapshot.Events.Length : Math.Clamp(cursor, 0, Snapshot.Events.Length);
     private IEnumerable<ExecutionEvent> VisibleEvents => Snapshot?.Events.Take(Position) ?? [];
 
-    private IEnumerable<ExecutionEvent> EventsForNode(string nodeId) => VisibleEvents.Where(evt =>
-        evt.NodeId == nodeId || evt.ScopeId == nodeId || evt.ScopeId?.StartsWith(nodeId + "/", StringComparison.Ordinal) == true);
+    private IEnumerable<ExecutionEvent> EventsForNode(string nodeId) =>
+        RunEventAttribution.EventsForNode(Snapshot!.Header.Definition, VisibleEvents, nodeId);
 
     private static string EventIdentity(Guid? identity) => identity?.ToString() ?? "—";
 
@@ -890,6 +898,61 @@
         var sequenceEvents = VisibleEvents.Where(evt => evt.NodeId == nodeId && evt.ScopeId is null);
         return SequenceEvidence.TryReconstructPlayback(sequenceEvents, out var playback) ? playback : null;
     }
+
+    /// <summary>
+    /// ADR 0070 slice (b): Sequence evidence recorded inside an iterator pass of the root definition. Per-pass playback is not
+    /// rendered yet, so the viewer reports that it exists instead of dropping it or showing root playback as the whole story.
+    /// </summary>
+    private sealed record SequencePassEvidenceSummary(bool PerItem, int? RunCount);
+
+    private SequencePassEvidenceSummary? SequencePassEvidence(string nodeId)
+    {
+        var scoped = VisibleEvents.Where(evt => evt.NodeId == nodeId && SequenceEvidence.IsLifecycleEvent(evt.Kind) &&
+            RunEventAttribution.IsRootPassScope(evt.ScopeId)).ToArray();
+        if (scoped.Length == 0) return null;
+        var perItem = scoped.All(evt => InnermostIteratorType(evt.ScopeId!) == NodeTypes.ForEach);
+        int? runs = SequenceEvidence.TryReconstructScopedPlayback(scoped, out var snapshots) ? snapshots.Count : null;
+        return new(perItem, runs);
+    }
+
+    private string? InnermostIteratorType(string passScopeId)
+    {
+        var segments = passScopeId.Split('/');
+        return segments.Length >= 2 ? Snapshot?.Header.Definition.Nodes.GetValueOrDefault(segments[^2])?.Type : null;
+    }
+
+    private static RenderFragment SequencePassEvidenceMarkup(SequencePassEvidenceSummary evidence, bool detailed) => builder =>
+    {
+        var (unit, perUnit) = evidence.PerItem ? ("item", "per-item") : ("loop pass", "per-pass");
+        builder.OpenElement(0, "section");
+        builder.AddAttribute(1, "class", $"vaw-sequence-playback is-pass-scoped {(detailed ? "is-detailed" : "")}");
+        builder.AddAttribute(2, "aria-label", $"Sequence {perUnit} evidence not shown");
+        builder.OpenElement(3, "div");
+        builder.AddAttribute(4, "class", "vaw-sequence-playback-heading");
+        builder.OpenElement(5, "strong");
+        builder.AddContent(6, "Sequence paths");
+        builder.CloseElement();
+        builder.OpenElement(7, "span");
+        builder.AddAttribute(8, "class", "vaw-sequence-playback-status");
+        builder.AddContent(9, evidence.PerItem ? "Per item" : "Per pass");
+        builder.CloseElement();
+        builder.CloseElement();
+        builder.OpenElement(10, "p");
+        builder.AddContent(11, $"Runs once per {unit}. {char.ToUpperInvariant(perUnit[0])}{perUnit[1..]} paths are recorded but not shown here.");
+        builder.CloseElement();
+        builder.OpenElement(12, "p");
+        builder.AddContent(13, evidence.RunCount is { } runs
+            ? $"{runs} {perUnit} run{(runs == 1 ? "" : "s")} recorded at this position."
+            : $"The recorded {perUnit} evidence could not be read as complete runs.");
+        builder.CloseElement();
+        if (detailed)
+        {
+            builder.OpenElement(14, "p");
+            builder.AddContent(15, "Open this node's event history to read the recorded events.");
+            builder.CloseElement();
+        }
+        builder.CloseElement();
+    };
 
     private VariablePlaybackSnapshot? VariablePlayback() =>
         VariableEvidence.TryReconstructPlayback(VisibleEvents, out var playback) ? playback : null;
