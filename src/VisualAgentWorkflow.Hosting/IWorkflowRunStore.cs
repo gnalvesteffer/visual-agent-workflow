@@ -37,16 +37,20 @@ public static class WorkflowRunStoreExtensions
     public static void Append(this IWorkflowRunStore store, ExecutionEvent evt) =>
         store.Append(evt.RunId, evt.Sequence - 1, [evt]);
 
-    /// <summary>Only an exclusive local runtime owner may interrupt abandoned runs. This is not recovery or a lease.</summary>
-    public static void MarkUnfinishedAsInterrupted(this IWorkflowRunStore store) =>
+    /// <summary>Only an exclusive local runtime owner may interrupt abandoned runs. This is not recovery or a lease.
+    /// Runs this build cannot read (for example written by a newer version) are left untouched; the count is returned.</summary>
+    public static int MarkUnfinishedAsInterrupted(this IWorkflowRunStore store) =>
         MarkUnfinishedAsInterrupted(store, TimeProvider.System);
 
-    /// <summary>As the parameterless overload, stamping the interruption from the supplied clock.</summary>
-    public static void MarkUnfinishedAsInterrupted(this IWorkflowRunStore store, TimeProvider clock)
+    /// <summary>As the parameterless overload, stamping the interruption from the supplied clock. Returns the number of
+    /// unreadable runs skipped. Only per-run read failures are skipped; other errors, including append failures, propagate.</summary>
+    public static int MarkUnfinishedAsInterrupted(this IWorkflowRunStore store, TimeProvider clock)
     {
-        foreach (var snapshot in store.List().Where(r => !r.IsTerminal))
+        var listing = store.ListReadable();
+        foreach (var snapshot in listing.Runs.Where(r => !r.IsTerminal))
             store.Append(new(snapshot.Header.RunId, snapshot.Header.RevisionId, snapshot.Events.Length + 1,
                 clock.GetUtcNow(), ExecutionEventKinds.Interrupted,
                 Data: "The runtime stopped before recording a terminal outcome. This run was not resumed."));
+        return listing.Skipped.Count;
     }
 }

@@ -3,6 +3,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -12,6 +14,7 @@ using VisualAgentWorkflow.Blazor;
 using VisualAgentWorkflow.Blazor.Components;
 using VisualAgentWorkflow.Core;
 using VisualAgentWorkflow.Observation.Http;
+using VisualAgentWorkflow.Studio;
 using Xunit;
 
 namespace VisualAgentWorkflow.Hosting.Tests;
@@ -189,6 +192,147 @@ public sealed class ResilientRunListingTests : IDisposable
             return root.ToHtmlString();
         });
         Assert.Contains("2 runs could not be read by this build (they may have been written by a newer version).", html);
+    }
+
+    private sealed class CapturingLogger<T> : ILogger<T>
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Entries.Add((logLevel, formatter(state, exception)));
+    }
+
+    [Fact]
+    public void StartupInterruptionOfFileJournalInterruptsReadableRunsAndLeavesTheUnreadableRunUntouched()
+    {
+        var (journal, plain, bad) = FileFixture();
+        var badPath = Path.Combine(directory, $"{bad:D}.snapshot.json");
+        var before = File.ReadAllText(badPath);
+        var files = Directory.GetFiles(directory).Order().ToArray();
+        journal.MarkUnfinishedAsInterrupted();
+        Assert.Equal(ExecutionEventKinds.Interrupted, journal.Get(plain)!.Events.Single().Kind);
+        Assert.Equal(before, File.ReadAllText(badPath));
+        Assert.Equal(files.Where(f => !f.Contains(plain.ToString("D"))), Directory.GetFiles(directory).Order().Where(f => !f.Contains(plain.ToString("D"))));
+        Assert.Throws<InvalidDataException>(() => journal.Get(bad));
+    }
+
+    [Fact]
+    public void StartupInterruptionOfSqliteStoreInterruptsReadableRunsAndLeavesTheUnreadableRunUntouched()
+    {
+        var (store, plain, bad) = SqliteFixture();
+        store.MarkUnfinishedAsInterrupted();
+        Assert.Equal(ExecutionEventKinds.Interrupted, store.Get(plain)!.Events.Single().Kind);
+        using var connection = new SqliteConnection($"Data Source={Path.Combine(directory, "runs.sqlite3")};Pooling=False");
+        connection.Open();
+        using var count = connection.CreateCommand();
+        count.CommandText = "SELECT COUNT(*) FROM run_events WHERE run_id=$id;";
+        count.Parameters.AddWithValue("$id", bad.ToString());
+        Assert.Equal(0L, (long)count.ExecuteScalar()!);
+        Assert.Throws<InvalidDataException>(() => store.Get(bad));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RuntimeStartsAndStopsWithAnUnreadableRunAndWarnsWithoutIdentifiers(bool sqlite)
+    {
+        var (store, plain, bad) = sqlite ? SqliteFixtureAsStore() : FileFixtureAsStore();
+        var logger = new CapturingLogger<LocalWorkflowRuntime>();
+        using var runtime = new LocalWorkflowRuntime(store, logger);
+        await runtime.StartAsync(CancellationToken.None);
+        await runtime.StopAsync(CancellationToken.None);
+        Assert.Equal(ExecutionEventKinds.Interrupted, store.Get(plain)!.Events.Single().Kind);
+        var warnings = logger.Entries.Where(e => e.Level == LogLevel.Warning && e.Message.Contains("could not be read")).ToArray();
+        Assert.Equal(2, warnings.Length);
+        var warning = warnings[0];
+        Assert.DoesNotContain(bad.ToString("D"), warning.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Throws<InvalidDataException>(() => store.Get(bad));
+    }
+
+    private (IWorkflowRunStore, Guid, Guid) FileFixtureAsStore() { var f = FileFixture(); return (f.Journal, f.Plain, f.Bad); }
+    private (IWorkflowRunStore, Guid, Guid) SqliteFixtureAsStore() { var f = SqliteFixture(); return (f.Store, f.Plain, f.Bad); }
+
+    [Fact]
+    public async Task StudioRunListRoutesReturnReadableRunsWithTheSkippedCountInAHeader()
+    {
+        var (_, plain, _) = FileFixture();
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddLocalWorkflowRuntime(directory);
+        var catalog = new SqliteWorkflowCatalog(Path.Combine(directory, "workflows.db"), "test");
+        builder.Services.AddSingleton<IWorkflowCatalog>(catalog);
+        builder.Services.AddScoped<IPublishedWorkflowClient>(sp => new PublishedWorkflowClient(catalog, sp.GetRequiredService<LocalWorkflowRuntime>()));
+        await using var app = builder.Build();
+        app.MapWorkflowEndpoints("/api/projects/{projectId}");
+        await app.StartAsync();
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single() + "/api/") };
+        using var response = await http.GetAsync("projects/p/runs");
+        Assert.True(response.StatusCode == HttpStatusCode.OK, $"{response.StatusCode} {response.RequestMessage!.RequestUri} {await response.Content.ReadAsStringAsync()}");
+        Assert.Equal("1", Assert.Single(response.Headers.GetValues("X-Skipped-Runs")));
+        var runs = JsonNode.Parse(await response.Content.ReadAsStringAsync())!.AsArray();
+        Assert.Equal(plain, Guid.Parse(Assert.Single(runs)!["runId"]!.GetValue<string>()));
+        await app.StopAsync();
+    }
+
+    [Fact]
+    public async Task LegacyObservationRunsRouteKeepsItsArrayShapeAndReportsSkippedInAHeader()
+    {
+        var (journal, plain, _) = FileFixture();
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton<IWorkflowRunObserver>(JournalRunObserver.FromStore(journal));
+        builder.Services.AddAuthentication().AddCookie();
+        builder.Services.AddAuthorization(o => o.AddPolicy("open", p => p.RequireAssertion(_ => true)));
+        await using var app = builder.Build();
+        app.UseAuthentication(); app.UseAuthorization();
+        app.MapWorkflowObservation("/observation", "open");
+        await app.StartAsync();
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single() + "/observation/") };
+        using var response = await http.GetAsync("runs");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("1", Assert.Single(response.Headers.GetValues("X-Skipped-Runs")));
+        var runs = JsonNode.Parse(await response.Content.ReadAsStringAsync())!.AsArray();
+        Assert.Equal(plain, Guid.Parse(Assert.Single(runs)!["runId"]!.GetValue<string>()));
+        var strict = await new HttpWorkflowRunObserver(http).ListRunsAsync();
+        Assert.Equal(plain, Assert.Single(strict).RunId);
+        await app.StopAsync();
+    }
+
+    [Fact]
+    public async Task StudioApiRunsHelperReturnsFullSnapshotsReadableOnlyAndStrictClientsKeepTheirContract()
+    {
+        var (journal, plain, _) = FileFixture();
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var app = builder.Build();
+        IWorkflowClient listing = new ListingClient(new ReadableRunList(journal.ListReadable().Runs, [new("x", RunListingText.UnreadableReason)]));
+        IWorkflowClient strict = new StrictClient(journal.ListReadable().Runs);
+        Func<HttpContext, Task<IResult>> listed = c => WorkflowRunListingHttp.OkAsync(listing, c.Response, r => r);
+        Func<HttpContext, Task<IResult>> strictly = c => WorkflowRunListingHttp.OkAsync(strict, c.Response, r => r);
+        app.MapGet("/api/runs", listed);
+        app.MapGet("/strict", strictly);
+        await app.StartAsync();
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var response = await http.GetAsync("/api/runs");
+        Assert.Equal("1", Assert.Single(response.Headers.GetValues("X-Skipped-Runs")));
+        var runs = JsonNode.Parse(await response.Content.ReadAsStringAsync())!.AsArray();
+        Assert.Equal(plain, Guid.Parse(Assert.Single(runs)!["header"]!["runId"]!.GetValue<string>()));
+        using var fallback = await http.GetAsync("/strict");
+        Assert.False(fallback.Headers.Contains("X-Skipped-Runs"));
+        Assert.Single(JsonNode.Parse(await fallback.Content.ReadAsStringAsync())!.AsArray());
+        await app.StopAsync();
+    }
+
+    private sealed class StrictClient(IReadOnlyList<RunSnapshot> runs) : IWorkflowClient
+    {
+        public Task<RunSnapshot> StartRunAsync(WorkflowDefinition definition, string input) => throw new NotSupportedException();
+        public Task<RunSnapshot?> GetRunAsync(Guid runId) => Task.FromResult<RunSnapshot?>(null);
+        public Task<IReadOnlyList<RunSnapshot>> ListRunsAsync() => Task.FromResult(runs);
+        public Task CancelRunAsync(Guid runId) => Task.CompletedTask;
     }
 
     public void Dispose()

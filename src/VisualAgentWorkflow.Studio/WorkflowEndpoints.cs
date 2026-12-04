@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text.Json;
 using VisualAgentWorkflow.Blazor;
 using VisualAgentWorkflow.Core;
+using VisualAgentWorkflow.Hosting;
 
 namespace VisualAgentWorkflow.Studio;
 
@@ -353,12 +354,8 @@ public static class WorkflowEndpoints
                 }
             });
 
-            group.MapGet("/runs", async (IWorkflowClient client) =>
-            {
-                var runs = await client.ListRunsAsync();
-                var summaries = runs.Select(r => new { runId = r.Header.RunId, status = r.Status, createdAt = r.Header.CreatedAt }).ToList();
-                return Results.Ok(summaries);
-            });
+            group.MapGet("/runs", (IWorkflowClient client, HttpContext http) =>
+                WorkflowRunListingHttp.OkAsync(client, http.Response, r => new { runId = r.Header.RunId, status = r.Status, createdAt = r.Header.CreatedAt }));
 
             group.MapGet("/runs/{runId:guid}", async (Guid runId, IWorkflowClient client) =>
             {

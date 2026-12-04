@@ -354,7 +354,7 @@ app.MapPost("/api/runs", async (StartRunRequest request, IWorkflowClient client)
         return Results.BadRequest(new { error = "Invalid workflow definition or input. Only validated string workflows are supported." });
     }
 });
-app.MapGet("/api/runs", async (IWorkflowClient client) => Results.Ok(await client.ListRunsAsync()));
+app.MapGet("/api/runs", (IWorkflowClient client, HttpContext http) => WorkflowRunListingHttp.OkAsync(client, http.Response, r => r));
 app.MapGet("/api/runs/{id:guid}", async (Guid id, IWorkflowClient client) =>
     await client.GetRunAsync(id) is { } snapshot ? Results.Ok(snapshot) : Results.NotFound());
 app.MapGet("/api/runs/{id:guid}/events", async (Guid id, long? after, IWorkflowClient client) =>

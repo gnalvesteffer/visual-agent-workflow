@@ -12,7 +12,7 @@ public sealed class LocalWorkflowRuntime(IWorkflowRunStore journal, ILogger<Loca
     INodeToolBroker? tools = null, IAgentNodeExecutor? agents = null,
     ParallelCollaborationRuntimeOptions? collaborationOptions = null,
     IWorkflowAdmissionSnapshotProvider? admissionProvider = null)
-    : BackgroundService, IWorkflowClient, IParameterizedWorkflowClient, IWorkflowRunControl, IWorkflowDebugControl, IWorkflowApprovalClient
+    : BackgroundService, IWorkflowClient, IParameterizedWorkflowClient, IWorkflowRunControl, IWorkflowDebugControl, IWorkflowApprovalClient, IWorkflowRunListingClient
 {
     // Preserve the original constructor for existing source and binary consumers.
     public LocalWorkflowRuntime(FileRunJournal journal, ILogger<LocalWorkflowRuntime> logger, INodeToolBroker? tools = null,
@@ -69,6 +69,12 @@ public sealed class LocalWorkflowRuntime(IWorkflowRunStore journal, ILogger<Loca
     private IDisposable? ownership;
     private bool cleanupRequired;
 
+    private void WarnIfRunsSkipped(int skipped)
+    {
+        if (skipped > 0)
+            logger.LogWarning("{SkippedRuns} stored run(s) could not be read by this build (they may have been written by a newer version) and were left untouched; they were not marked interrupted.", skipped);
+    }
+
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
         lock (admission)
@@ -79,7 +85,7 @@ public sealed class LocalWorkflowRuntime(IWorkflowRunStore journal, ILogger<Loca
         }
         try
         {
-            lock (admission) journal.MarkUnfinishedAsInterrupted(clock);
+            lock (admission) WarnIfRunsSkipped(journal.MarkUnfinishedAsInterrupted(clock));
             await base.StartAsync(cancellationToken);
             lock (admission) accepting = true;
         }
@@ -283,7 +289,7 @@ public sealed class LocalWorkflowRuntime(IWorkflowRunStore journal, ILogger<Loca
                 ownedRuns.TryRemove(pending.RunId, out _);
                 pending.Control.Dispose();
             }
-            try { journal.MarkUnfinishedAsInterrupted(clock); }
+            try { WarnIfRunsSkipped(journal.MarkUnfinishedAsInterrupted(clock)); }
             finally { ownership?.Dispose(); ownership = null; }
         }
     }

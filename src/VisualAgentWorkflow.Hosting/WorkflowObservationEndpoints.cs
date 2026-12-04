@@ -21,7 +21,14 @@ public static class WorkflowObservationEndpoints
             context.HttpContext.Response.Headers.Pragma = "no-cache";
             return await next(context);
         });
-        group.MapGet("/runs", (IWorkflowRunObserver observer, CancellationToken ct) => observer.ListRunsAsync(ct));
+        // Contract: a plain JSON array of summaries, as before. Runs this build cannot read are omitted and counted in X-Skipped-Runs.
+        group.MapGet("/runs", async (IWorkflowRunObserver observer, HttpContext http, CancellationToken ct) =>
+        {
+            if (observer is not IWorkflowRunListingObserver listing) return Results.Ok(await observer.ListRunsAsync(ct));
+            var readable = await listing.ListReadableRunsAsync(ct);
+            http.Response.Headers[WorkflowRunListingHttp.SkippedHeader] = readable.Skipped.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return Results.Ok(readable.Runs);
+        });
         group.MapGet("/runs/readable", async (IWorkflowRunObserver observer, CancellationToken ct) =>
             observer is IWorkflowRunListingObserver listing ? Results.Ok(await listing.ListReadableRunsAsync(ct))
                 : Results.Ok(new ObservedRunList(await observer.ListRunsAsync(ct), [])));
