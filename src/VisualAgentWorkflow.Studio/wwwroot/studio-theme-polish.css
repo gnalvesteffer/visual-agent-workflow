@@ -865,3 +865,22 @@
     .vaw-canvas-minimap rect.vaw-minimap-node.is-selected { fill: Highlight; }
     .vaw-canvas-minimap rect.vaw-minimap-viewport { fill: none; stroke: Highlight; }
 }
+
+/* Short or narrow viewports: the workbench stacks and scrolls instead of dividing one fixed height, so the canvas keeps a
+   usable minimum (15rem) with the library, inspector and bottom tray all open. DOM and Tab order are unchanged. */
+@media (max-height: 30rem), (max-width: 42rem) {
+    .vaw-studio-in-ide .vaw-designer-fields, .vaw-studio-in-ide .vaw-viewer { overflow-y: auto; }
+    .vaw-studio-in-ide .vaw-designer-fields > .vaw-workflow-editor,
+    .vaw-studio-in-ide .vaw-workflow-editor > .vaw-graph-editor,
+    .vaw-studio-in-ide .vaw-viewer > .vaw-graph-editor { flex: 0 0 auto; min-block-size: 0; overflow: visible; }
+    .vaw-studio-in-ide .vaw-graph-editor .vaw-canvas-workspace { flex: 0 0 auto; overflow: visible; grid-template-rows: 15rem; }
+    .vaw-studio-in-ide .vaw-graph-editor .vaw-canvas-viewport { flex: none; block-size: 100%; min-block-size: 15rem; }
+}
+/* Phone width additionally stacks the panels around the canvas. */
+@media (max-width: 42rem) {
+    .vaw-studio-in-ide .vaw-graph-editor .vaw-canvas-workspace:is(.vaw-with-library, .vaw-with-properties) { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-rows: auto; }
+    .vaw-studio-in-ide .vaw-graph-editor .vaw-pane-resizer-horizontal { display: none; }
+    .vaw-studio-in-ide .vaw-graph-editor .vaw-canvas-viewport { block-size: max(15rem, 45dvh); }
+    .vaw-studio-in-ide .vaw-graph-editor .vaw-library-panel { max-block-size: 12rem; }
+    .vaw-studio-in-ide .vaw-graph-editor .vaw-properties { block-size: auto; max-block-size: 20rem; }
+}
