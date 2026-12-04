@@ -8,6 +8,8 @@
         <li @key="field.Id"><code>@field.Id</code> @field.Name · @JsonObjectFieldKinds.Describe(field)@(field.Required ? "" : " · optional")
             @if (field is { Type: JsonObjectFieldKinds.Object, Shape.Fields.IsDefault: false })
             { <JsonObjectShapeSummary Fields="field.Shape.Fields" Label="@($"Fields of {field.Name}")" /> }
+            else if (JsonObjectShapes.IsObjectListField(field) && field.ElementShape is { Fields.IsDefault: false })
+            { <JsonObjectShapeSummary Fields="field.ElementShape.Fields" Label="@($"Fields of each item in {field.Name}")" /> }
         </li>
     }
 </ul>

@@ -149,7 +149,7 @@
                         }
                         @if (IsUnifiedGraph && node.InputDataType == WorkflowDataTypes.Json)
                         {
-                            <JsonObjectShapeEditor Fields="@(node.InputShape is { Fields.IsDefault: false } declaredShape ? declaredShape.Fields : [])" ReadOnly="ReadOnly" Disabled="Disabled"
+                            <JsonObjectShapeEditor Fields="@(node.InputShape is { Fields.IsDefault: false } declaredShape ? declaredShape.Fields : [])" ReadOnly="ReadOnly" Disabled="Disabled" AllowObjectList="true"
                                                    CanAdopt="@(GraphEditing.RequiredShapeFromSink(Definition, id) is { } requiredShape && (node.InputShape is null || JsonObjectShapes.CheckCompatible(node.InputShape, requiredShape) is not null))"
                                                    AdoptLabel="Use the shape the connected call requires"
                                                    AdoptHelp="A function call or workflow call needs exactly its own field IDs. Adopting copies that shape onto this Input, replacing the fields above."
@@ -159,6 +159,7 @@
                                                    Move="move => Edit(() => GraphEditing.MoveInputShapeField(Definition, id, move.Path, move.Direction))"
                                                    Rename="rename => Edit(() => GraphEditing.RenameInputShapeField(Definition, id, rename.Path, rename.Name))"
                                                    ChangeType="change => ChangeInputShapeFieldType(id, change)"
+                                                   ChangeToObjectList="path => ChangeInputShapeFieldToObjectList(id, path)"
                                                    ChangeRequired="change => Edit(() => GraphEditing.SetInputShapeFieldRequired(Definition, id, change.Path, change.Required))" />
                         }
                     }
@@ -195,7 +196,7 @@
                         var selectedLeaf = choices.FirstOrDefault(choice => choice.Path.SequenceEqual(address));
                         var selectedField = selectedLeaf?.Field;
                         @if (choices.IsEmpty)
-                        { <p class="vaw-help">Wire the <strong>in</strong> pin directly from a JSON Input that declares an object shape, or from a workflow call whose child Output declares one, then pick the field to read.</p> }
+                        { <p class="vaw-help">Wire the <strong>in</strong> pin directly from a JSON Input that declares an object shape, from a workflow call whose child Output declares one, or from the Item pin of a For each over a Get object field that reads a list of objects, then pick the field to read.</p> }
                         else if (!ReadOnly)
                         {
                             <label>Field
@@ -206,6 +207,8 @@
                             </label>
                         }
                         <p>@(selectedField is null ? "No field is selected, so the output type is not yet derived from a shape." : $"Outputs {JsonObjectFieldKinds.Describe(selectedField)}{(selectedField.Type == JsonObjectFieldKinds.List || selectedLeaf!.Path.Length > 1 ? $" (wire type {JsonObjectShapes.WireType(selectedField)})" : "")}{(selectedField.Required ? "" : "; this field is optional, so the node fails when the caller omits it")}. The type follows the shape; it is not edited here.")</p>
+                        @if (JsonObjectShapes.IsObjectListField(selectedField))
+                        { <p class="vaw-help">The whole list is read as <code>array&lt;json&gt;</code> together with a copy of its item shape. Wire it to a For each; a Get object field on the Item pin then reads each item's fields with their declared types.</p> }
                     }
                     else if (node.Type == NodeTypes.JsonSelectString)
                     {
@@ -764,6 +767,8 @@
                         }
                         @if (node.Type == NodeTypes.ForEach)
                         {
+                            @if (JsonObjectShapes.ForEachItemShape(Definition, id) is { Fields.IsDefault: false } itemShape)
+                            { <p class="vaw-help">Each item has @itemShape.Fields.Length @(itemShape.Fields.Length == 1 ? "field" : "fields"): @string.Join(", ", itemShape.Fields.Select(field => field.Name.Trim())). Wire the Item pin to a Get object field to read them with their declared types.</p> }
                             <p>Runs the body once per array item in order. Outputs the item and its zero-based index, then continues on Completed. Return the body to Feedback; add a Loop body node after Body.</p>
                             <p class="vaw-help">Limits: an array has at most @WorkflowJsonArrayLimits.MaximumItems items, and every item pass draws from one pool of @WorkflowLoopLimits.MaximumTotalBodyPassesPerRun.ToString("N0") body passes shared by all loops and For each nodes in the run, including pinned child workflows. A larger array or an exhausted pool fails the run when it happens, not when you edit. A body may hold at most one Break, on a linear path. To change the element type, first disconnect the Array input and any wired Item pin.</p>
                         }
@@ -1217,6 +1222,11 @@
     /// <summary>A kind or list item type change on a shaped Input field; a guard refusal (a Get object field reads it) shows as the editor's graph-edit message.</summary>
     private Task ChangeInputShapeFieldType(string inputId, (ImmutableArray<string> Path, string Type, string? Element) change) =>
         Edit(() => GraphEditing.SetInputShapeFieldType(Definition, inputId, change.Path, change.Type, change.Element));
+
+    /// <summary>Makes a top-level shaped Input field a list of objects; a guard refusal (a Get or an item reader depends on the field) shows as the editor's graph-edit message.</summary>
+    private Task ChangeInputShapeFieldToObjectList(string inputId, ImmutableArray<string> path) =>
+        Edit(() => path.Length == 1 ? GraphEditing.SetInputShapeFieldToObjectList(Definition, inputId, path[0])
+            : throw new ArgumentException("A list of objects can only be a top-level field of the shape."));
 
     /// <summary>The select value of a leaf: its id path joined with a separator no generated id contains.</summary>
     private static string LeafValue(ImmutableArray<string> path) => string.Join('/', path);

@@ -10,6 +10,8 @@
     [Parameter] public ImmutableArray<JsonObjectFieldShape> Fields { get; set; } = [];
     [Parameter] public bool ReadOnly { get; set; }
     [Parameter] public bool Disabled { get; set; }
+    /// <summary>Offer the List of objects kind. Only a workflow Input can author one; a function port's shape cannot hold an element shape.</summary>
+    [Parameter] public bool AllowObjectList { get; set; }
     [Parameter] public string EmptyHelp { get; set; } = "No shape: any valid JSON is accepted. Declare fields to accept only a closed object and read its fields with Get object field.";
     [Parameter] public string DeclaredHelp { get; set; } = "Run input must be one JSON object with exactly these fields. Fields are wired by their generated ID, so renaming never breaks a connection.";
     /// <summary>Offered when a connected consumer requires a different shape: adopting copies that shape (field IDs included) onto this editor's owner.</summary>
@@ -25,9 +27,12 @@
     /// <summary>A field's kind or list item type changed (the field is addressed by its id path, top-level ID first): the new <c>type</c> (a scalar or <c>array</c>) and, for a list, its scalar element.</summary>
     [Parameter] public EventCallback<(ImmutableArray<string> Path, string Type, string? Element)> ChangeType { get; set; }
     [Parameter] public EventCallback<(ImmutableArray<string> Path, bool Required)> ChangeRequired { get; set; }
+    /// <summary>A top-level field became a list of objects (addressed by its id path); the owner decides how the edit is applied and may refuse it.</summary>
+    [Parameter] public EventCallback<ImmutableArray<string>> ChangeToObjectList { get; set; }
 
     internal Task ChangeKind(ImmutableArray<string> path, JsonObjectFieldShape field, string kind)
     {
+        if (kind == JsonObjectFieldKinds.ObjectList) return ChangeToObjectList.InvokeAsync(path);
         var (type, element) = JsonObjectFieldKinds.ChangeKind(field, kind);
         return ChangeType.InvokeAsync((path, type, element));
     }

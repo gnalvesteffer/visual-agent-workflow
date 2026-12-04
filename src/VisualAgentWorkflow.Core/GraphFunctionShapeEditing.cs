@@ -121,7 +121,9 @@ internal static class JsonObjectShapeFieldEditing
         var inner = isList ? parent.ElementShape! : parent.Shape!;
         var edited = EditAt(inner.Fields, parentPath, change, level + 1);
         if (edited.IsEmpty)
-            throw new ArgumentException($"Object field '{string.Join('.', parentPath.Take(level + 1))}' needs at least one field; retype or remove the object instead.", nameof(parentPath));
+            throw new ArgumentException(isList
+                ? $"The list of objects '{string.Join('.', parentPath.Take(level + 1))}' needs at least one field per item; retype or remove the list instead."
+                : $"Object field '{string.Join('.', parentPath.Take(level + 1))}' needs at least one field; retype or remove the object instead.", nameof(parentPath));
         return fields.SetItem(index, isList ? parent with { ElementShape = new JsonObjectShape(edited) } : parent with { Shape = new JsonObjectShape(edited) });
     }
 

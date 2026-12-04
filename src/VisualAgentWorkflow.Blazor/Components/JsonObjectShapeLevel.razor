@@ -2,9 +2,9 @@
 @using VisualAgentWorkflow.Core
 
 @* One object level of the shared shape editor: the top-level field list, or the fields of one object field. Depth is capped at 2, so a
-   nested level never offers the Object kind. Every field is addressed by its id path (top-level ID first); the owner holds the callbacks and focus keys. *@
+   nested level never offers the Object or List of objects kind. A list of objects lists its element fields as one such level (items, not an object). Every field is addressed by its id path (top-level ID first); the owner holds the callbacks and focus keys. *@
 <fieldset class="@(IsRoot ? "vaw-object-shape" : "vaw-object-shape vaw-shape-nested")" disabled="@Owner.Disabled">
-    <legend>@(IsRoot ? $"Object shape ({Fields.Length} of {JsonObjectShapeLimits.MaximumFields} fields)" : $"Fields of {ParentName}")</legend>
+    <legend>@(IsRoot ? $"Object shape ({Fields.Length} of {JsonObjectShapeLimits.MaximumFields} fields)" : $"Fields of {ParentLabel}")</legend>
     @if (IsRoot)
     {
         if (Fields.IsEmpty)
@@ -12,6 +12,8 @@
         else
         { <p class="vaw-help">@Owner.DeclaredHelp</p> }
     }
+    @if (ForItems)
+    { <p class="vaw-help">Each item is an object with exactly these fields: text, numbers, Booleans or lists of those. A Get object field that reads the list copies these fields, so retarget or remove it before changing them.</p> }
     @for (var fieldIndex = 0; fieldIndex < Fields.Length; fieldIndex++)
     {
         var shapeField = Fields[fieldIndex];
@@ -20,22 +22,24 @@
         var reference = FieldRef(position, shapeField);
         var editable = !(Owner.Disabled || Owner.ReadOnly);
         <fieldset class="vaw-shape-field" @key="shapeField.Id" disabled="@Owner.Disabled">
-            <legend>@(IsRoot ? $"Field {position + 1}" : $"Field {position + 1} of {ParentName}") · <code>@shapeField.Id</code></legend>
+            <legend>@(IsRoot ? $"Field {position + 1}" : $"Field {position + 1} of {ParentLabel}") · <code>@shapeField.Id</code></legend>
             <label>Display name
                 <input aria-label="Display name, @reference" value="@shapeField.Name" maxlength="@JsonObjectShapeLimits.MaximumNameCharacters"
                        @onchange="args => Owner.Rename.InvokeAsync((path, args.Value?.ToString() ?? string.Empty))" disabled="@(!editable)" />
             </label>
             <div class="vaw-shape-field-row">
                 <label>Type
-                    <select aria-label="Type, @reference" value="@shapeField.Type"
+                    <select aria-label="Type, @reference" value="@JsonObjectFieldKinds.KindOf(shapeField)"
                             @onchange="args => Owner.ChangeKind(path, shapeField, args.Value?.ToString() ?? string.Empty)" disabled="@(!editable)">
                         <option value="string">Text</option><option value="integer">Integer</option><option value="number">Number</option><option value="boolean">Boolean</option>
                         <option value="@JsonObjectFieldKinds.List">List</option>
                         @if (IsRoot || shapeField.Type == JsonObjectFieldKinds.Object)
                         { <option value="@JsonObjectFieldKinds.Object">Object</option> }
+                        @if ((IsRoot && Owner.AllowObjectList) || JsonObjectShapes.IsObjectListField(shapeField))
+                        { <option value="@JsonObjectFieldKinds.ObjectList">List of objects</option> }
                     </select>
                 </label>
-                @if (shapeField.Type == JsonObjectFieldKinds.List)
+                @if (shapeField.Type == JsonObjectFieldKinds.List && !JsonObjectShapes.IsObjectListField(shapeField))
                 {
                     <label>Item type
                         <select aria-label="Item type, @reference" value="@shapeField.Element"
@@ -63,12 +67,16 @@
             {
                 <JsonObjectShapeLevel Owner="Owner" Fields="shapeField.Shape.Fields" ParentPath="path" ParentRef="@reference" ParentName="@shapeField.Name.Trim()" />
             }
+            else if (JsonObjectShapes.IsObjectListField(shapeField) && shapeField.ElementShape is { Fields.IsDefault: false })
+            {
+                <JsonObjectShapeLevel Owner="Owner" Fields="shapeField.ElementShape.Fields" ParentPath="path" ParentRef="@reference" ParentName="@shapeField.Name.Trim()" ForItems="true" />
+            }
         </fieldset>
     }
     @if (!Owner.ReadOnly)
     {
         <button type="button" disabled="@(Owner.Disabled || Fields.Length >= JsonObjectShapeLimits.MaximumFields)" data-shape-control="@Owner.AddKeyAt(ParentPath)"
-                aria-label="@(IsRoot ? null : $"Add field to {ParentName}")"
+                aria-label="@(IsRoot ? null : $"Add field to {ParentLabel}")"
                 @onclick="() => Owner.EditThenFocus(Owner.Add, ParentPath, Owner.AddKeyAt(ParentPath))">@(Fields.IsEmpty ? "Declare object shape" : "Add field")</button>
         @if (IsRoot && Owner.CanAdopt)
         {
@@ -86,6 +94,10 @@
     /// <summary>The accessible reference of the parent field, appended to every control name so nested controls stay distinct.</summary>
     [Parameter] public string ParentRef { get; set; } = "";
     [Parameter] public string ParentName { get; set; } = "";
+    /// <summary>True when this level lists the element fields of a list of objects rather than the fields of an object.</summary>
+    [Parameter] public bool ForItems { get; set; }
+
+    private string ParentLabel => ForItems ? $"each item in {ParentName}" : ParentName;
 
     private bool IsRoot => ParentPath.IsDefaultOrEmpty;
 
