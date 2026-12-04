@@ -44,6 +44,13 @@
     </NodeLibrary>
     <ContextMenu Context="context">
         <p class="vaw-insertion-hint">@InsertionDescription(context)</p>
+        @if (context.NodeId is { } connectContextNode && context.ConnectionId is null && !ReadOnly && !Disabled)
+        {
+            @* First in the menu: the keyboard route to a wire is one Tab stop away instead of after the whole node library. *@
+            <div class="vaw-context-actions vaw-context-connect">
+                <button type="button" data-connect-pin @onclick="() => OpenConnectPin(context, connectContextNode)">Connect pin…</button>
+            </div>
+        }
         @if (context.ConnectionId is null && SelectedOutputs.Length > 1)
         {
             <label>Insert on output<select aria-label="Context output" @bind="selectedPort">
@@ -1084,6 +1091,13 @@
             NameChanged="ChildExtractionNameChanged" ChildIdChanged="ChildExtractionIdChanged"
             Apply="ApplyChildExtraction" Cancel="CancelChildExtraction" />
     }
+    @if (connectPinNodeId is { } connectNode && Definition.Nodes.ContainsKey(connectNode))
+    {
+        <ConnectPinDialog Open="true" NodeLabel="@ConnectPinNodeLabel(connectNode)" Pins="ConnectPinOptions(connectNode)" SourceIndex="connectPinSource"
+            Targets="ConnectPinTargets(connectNode)" TargetIndex="connectPinTarget" Wires="ConnectPinWires(connectNode)" Error="@connectPinError" Busy="connectPinBusy"
+            SourceChanged="ConnectPinSourceChanged" TargetChanged="index => connectPinTarget = index"
+            Connect="ApplyConnectPin" Disconnect="ApplyDisconnectPin" Cancel="CancelConnectPin" />
+    }
     @if (childExtractionNotice is not null) { <p role="status" class="vaw-function-extraction-status vaw-child-extraction-status">@childExtractionNotice</p> }
     @if (functionExtractionNotice is not null) { <p role="status" class="vaw-function-extraction-status">@functionExtractionNotice</p> }
     @if (error is not null) { <p role="alert" class="vaw-error">@error</p> }
@@ -1188,6 +1202,7 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        await AfterConnectPinRenderAsync();
         if (pendingLabelFocus is { } label)
         {
             pendingLabelFocus = null;
@@ -1269,6 +1284,7 @@
     protected override void OnParametersSet()
     {
         if (ReferenceEquals(orderedDefinition, Definition)) return;
+        NoteConnectionUndo();
         ClearStaleEditNotices();
         CancelBlockRemoval();
         CancelParallelBlockRemoval();
@@ -2148,6 +2164,7 @@
 
     private async Task CommitEdit(WorkflowDefinition next, WorkflowLayout nextLayout, string? selection = null)
     {
+        lastCommitted = next;
         if (selection is not null && next.Nodes.ContainsKey(selection)) selectedNode = selection;
         if (GraphEdited.HasDelegate) await GraphEdited.InvokeAsync(new(next, nextLayout));
         else

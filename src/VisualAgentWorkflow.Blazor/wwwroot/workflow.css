@@ -410,7 +410,7 @@
 .vaw-template-dialog > header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--vaw-space-4); padding: var(--vaw-space-4) var(--vaw-space-5); border-block-end: 1px solid var(--vaw-border); }
 .vaw-template-dialog h2 { margin: 0 0 var(--vaw-space-2); font-size: 1.125rem; }
 .vaw-dialog-kicker { margin: 0 0 var(--vaw-space-1); color: var(--vaw-accent); font-size: .75rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
-.vaw-dialog-close { inline-size: 2.25rem; block-size: 2.25rem; padding: 0; border: 1px solid var(--vaw-border); border-radius: 50%; color: var(--vaw-muted); background: transparent; font-size: 1.35rem; line-height: 1; }
+.vaw-dialog-close { flex: none; inline-size: 2.25rem; block-size: 2.25rem; padding: 0; border: 1px solid var(--vaw-border); border-radius: 50%; color: var(--vaw-muted); background: transparent; font-size: 1.35rem; line-height: 1; }
 .vaw-dialog-close:hover, .vaw-dialog-close:focus-visible { color: var(--vaw-text); background: var(--vaw-control); }
 .vaw-template-meta { display: flex; flex-wrap: wrap; gap: var(--vaw-space-3); align-items: baseline; padding: var(--vaw-space-3) var(--vaw-space-5); color: var(--vaw-muted); border-block-end: 1px solid var(--vaw-border); }
 .vaw-template-meta code { color: var(--vaw-accent); font-family: var(--vaw-mono); font-size: .75rem; }
@@ -774,3 +774,14 @@
 .vaw-child-extraction-consent { flex: 0 0 100%; max-inline-size: none; margin: 0; color: var(--vaw-text); overflow-wrap: anywhere; }
 .vaw-bottom-issues li .vaw-issue-action { grid-column: 2; justify-self: start; }
 .vaw-child-extraction-dialog :where(input, small) { font-weight: 400; }
+.vaw-connect-pin-dialog select { inline-size: 100%; min-inline-size: 0; box-sizing: border-box; }
+.vaw-connect-pin-wires { display: grid; gap: var(--vaw-space-2); padding: var(--vaw-space-4) var(--vaw-space-5); border-block-start: 1px solid var(--vaw-border); }
+.vaw-connect-pin-wires h3 { margin: 0; font-size: .9375rem; }
+.vaw-connect-pin-wires ul { display: grid; gap: var(--vaw-space-2); margin: 0; padding: 0; list-style: none; }
+.vaw-connect-pin-wires li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--vaw-space-2); padding-block: var(--vaw-space-2); border-block-end: 1px solid var(--vaw-border); }
+.vaw-connect-pin-wires li span { min-inline-size: 0; overflow-wrap: anywhere; }
+.vaw-connect-pin-field { display: grid; gap: var(--vaw-space-2); }
+.vaw-connect-pin-field label { display: grid; gap: var(--vaw-space-2); font-weight: 600; }
+/* The shared close and primary buttons draw their edge in a colour close to the dialog surface; this dialog gives both a boundary that reaches 3:1 (WCAG 1.4.11). */
+.vaw-connect-pin-dialog .vaw-dialog-close, .vaw-connect-pin-dialog .vaw-primary { border-color: var(--vaw-muted); }
+.vaw-connect-pin-risk { margin: 0; padding: var(--vaw-space-2) var(--vaw-space-3); border: 1px solid var(--vaw-border-strong); border-radius: var(--vaw-control-radius); background: var(--vaw-canvas); overflow-wrap: anywhere; }

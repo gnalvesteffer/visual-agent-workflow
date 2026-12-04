@@ -41,6 +41,12 @@ export function closeModalDialog(dialog) {
     returnFocus(opener);
 }
 
+// Returns keyboard focus to a graph node's handle by data attribute; the canvas re-renders after an edit, so an element reference would be stale.
+export function focusNode(nodeId) {
+    document.querySelector(`[data-drag-node="${CSS.escape(nodeId)}"]`)?.focus({ preventScroll: true });
+    return true;
+}
+
 // Restores keyboard focus to a Studio inspector control after a keyed list edit re-created or moved it.
 export function focusShapeControl(key) {
     [...document.querySelectorAll(`[data-shape-control="${CSS.escape(key)}"]`)].find(element => !element.disabled)?.focus({ preventScroll: true });

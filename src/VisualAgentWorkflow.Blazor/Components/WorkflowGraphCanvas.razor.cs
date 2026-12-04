@@ -540,6 +540,17 @@ public partial class WorkflowGraphCanvas
         alertMessage = failure ? message : "";
     }
 
+    /// <summary>Announces a result produced outside the canvas (the keyboard Connect pin dialog, undo) in the same live regions pointer connections use.</summary>
+    public async Task AnnounceConnectionAsync(string message, bool failure)
+    {
+        if (disposed) return;
+        Announce(message, failure);
+        await InvokeAsync(StateHasChanged);
+    }
+
+    /// <summary>Announces a refused edit with the canvas's humanised failure text.</summary>
+    public Task AnnounceConnectionFailureAsync(ArgumentException exception) => AnnounceConnectionAsync(FailureText(exception), failure: true);
+
     private string FailureText(ArgumentException exception) => IssueLocation.Humanize(ArgumentGuidance.Of(exception), Definition, Layout);
 
     private string NodeLabel(string id) => Definition.Nodes.ContainsKey(id) && Layout.Nodes.ContainsKey(id) ? Title(id) : "a step";

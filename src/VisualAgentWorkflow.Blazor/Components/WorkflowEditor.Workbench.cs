@@ -1074,8 +1074,11 @@ public partial class WorkflowEditor
     // These wrappers rethrow the rejection so the canvas announces a failure instead.
     private async Task ConnectFromCanvas((string SourceId, string SourcePort, string TargetId, string TargetPort) pins)
     {
+        var before = Definition;
+        lastCommitted = null;
         await Edit(() => GraphEditing.ConnectPins(Definition, pins.SourceId, pins.SourcePort, pins.TargetId, pins.TargetPort));
         if (error is not null) throw new ArgumentException(error);
+        if (lastCommitted is { } after) lastConnection = (before, after);
     }
 
     private async Task DisconnectFromCanvas(string connectionId)

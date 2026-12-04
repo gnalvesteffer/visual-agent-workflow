@@ -1,0 +1,53 @@
+@using System.Collections.Immutable
+@using VisualAgentWorkflow.Core
+
+<dialog @ref="dialog" class="vaw-function-extraction-dialog vaw-connect-pin-dialog" aria-labelledby="connect-pin-title" aria-describedby="connect-pin-description">
+    <header>
+        <div>
+            <h2 id="connect-pin-title">Connect pin on @NodeLabel</h2>
+            <p id="connect-pin-description" class="vaw-help">Choose a pin on this node, then a compatible pin on another node. Targets that replace a wire or create a loop are labelled, not hidden.</p>
+        </div>
+        <button type="button" class="vaw-dialog-close" aria-label="Close connect pin" @onclick="Cancel">×</button>
+    </header>
+    <div class="vaw-function-extraction-fields">
+        <label>Source pin
+            <select aria-label="Source pin" autofocus data-connect-source @onchange="args => SourceChanged.InvokeAsync(ParseIndex(args))">
+                @for (var index = 0; index < Pins.Length; index++)
+                { <option value="@index" selected="@(index == SourceIndex)">@Pins[index].Label</option> }
+            </select>
+        </label>
+        <div class="vaw-connect-pin-field">
+            <label>Target pin
+                <select aria-label="Target pin" data-connect-target disabled="@(Targets.IsEmpty)" aria-describedby="@(SelectedRisk is null ? "connect-pin-target-help" : "connect-pin-target-help connect-pin-target-risk")" @onchange="args => TargetChanged.InvokeAsync(ParseIndex(args))">
+                    <option value="-1" selected="@(TargetIndex < 0)">@(Targets.IsEmpty ? "No compatible pins" : "Choose a target pin…")</option>
+                    @for (var index = 0; index < Targets.Length; index++)
+                    { <option value="@index" selected="@(index == TargetIndex)">@Targets[index].Label</option> }
+                </select>
+            </label>
+            @if (SelectedRisk is not null)
+            { <p id="connect-pin-target-risk" class="vaw-connect-pin-risk" data-connect-risk><strong>Check before connecting:</strong> @SelectedRisk</p> }
+            <small id="connect-pin-target-help" class="vaw-help">@(Targets.IsEmpty ? "Nothing on this graph matches this pin's kind and type." : $"{Targets.Length} compatible {(Targets.Length == 1 ? "pin" : "pins")}. Pins match by kind and exact data type.")</small>
+        </div>
+    </div>
+    @if (Error is not null)
+    { <p role="alert" class="vaw-error vaw-function-extraction-error">@Error</p> }
+    <footer class="vaw-function-extraction-actions">
+        <button type="button" @onclick="Cancel">Cancel</button>
+        <button type="button" class="vaw-primary" data-connect-apply @onclick="Connect" disabled="@Busy">Connect</button>
+    </footer>
+    @if (Wires.Length > 0)
+    {
+        <section class="vaw-connect-pin-wires" aria-label="Existing wires on this pin">
+            <h3>Existing wires on this pin</h3>
+            <ul>
+                @foreach (var wire in Wires)
+                {
+                    <li @key="wire.ConnectionId">
+                        <span>@wire.Label</span>
+                        <button type="button" aria-label="Disconnect @wire.Summary" @onclick="() => Disconnect.InvokeAsync(wire.ConnectionId)" disabled="@Busy">Disconnect</button>
+                    </li>
+                }
+            </ul>
+        </section>
+    }
+</dialog>
