@@ -54,6 +54,7 @@
         </aside>
         <section class="vaw-main" aria-label="Workflow workspace">
             @if (historyError is not null) { <p role="alert" class="vaw-error">@historyError</p> }
+            @if (skippedNotice is not null) { <p role="status" class="vaw-help">@skippedNotice</p> }
             @if (actionError is not null) { <p role="alert" class="vaw-error">@actionError</p> }
             @if (workspaceView == "run" && historyLoading)
             { <p class="vaw-help" role="status" aria-live="polite">Loading recorded run history… The workflow editor is already available.</p> }

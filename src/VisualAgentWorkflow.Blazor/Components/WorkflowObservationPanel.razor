@@ -7,6 +7,8 @@
     </header>
     @if (error is not null)
     { <p role="alert" class="vaw-error">@error</p> }
+    @if (skippedNotice is not null)
+    { <p role="status" class="vaw-help">@skippedNotice</p> }
     <div class="vaw-workspace">
         <aside class="vaw-sidebar">
             <h3>Recent runs</h3>

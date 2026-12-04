@@ -6,7 +6,7 @@ namespace VisualAgentWorkflow.Observation.Http;
 
 /// <summary>Read-only HTTP evidence client. The host owns HttpClient lifetime, credentials and TLS policy.
 /// Configure its handler to reject redirects so credentials never follow an endpoint redirect.</summary>
-public sealed class HttpWorkflowRunObserver : IWorkflowRunObserver, IWorkflowRunReconciliationObserver
+public sealed class HttpWorkflowRunObserver : IWorkflowRunObserver, IWorkflowRunListingObserver, IWorkflowRunReconciliationObserver
 {
     public const int MaximumResponseBytes = 8 * 1024 * 1024;
     private readonly HttpClient client;
@@ -21,6 +21,18 @@ public sealed class HttpWorkflowRunObserver : IWorkflowRunObserver, IWorkflowRun
             endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 || !endpoint.AbsolutePath.EndsWith('/'))
             throw new ArgumentException("Use an absolute HTTP(S) base address ending in '/', without credentials, query or fragment.", nameof(client));
         this.client = client;
+    }
+
+    public async Task<ObservedRunList> ListReadableRunsAsync(CancellationToken cancellationToken = default)
+    {
+        var list = await ReadAsync<ObservedRunList>("runs/readable", cancellationToken) ?? throw new InvalidDataException("Missing run summaries.");
+        var summaries = list.Runs?.ToArray() ?? throw new InvalidDataException("Invalid run summaries.");
+        var skipped = list.Skipped?.ToArray() ?? [];
+        if (summaries.Length > 50 || skipped.Length > 10_000 || summaries.Any(r => r is null || r.RunId == Guid.Empty || r.RevisionId == Guid.Empty || r.LastSequence < 0) ||
+            summaries.Select(r => r.RunId).Distinct().Count() != summaries.Length ||
+            skipped.Any(s => s is null || s.RunRef is null || s.Reason is null || s.RunRef.Length > 128 || s.Reason.Length > 256))
+            throw new InvalidDataException("Invalid run summaries.");
+        return new(summaries, skipped);
     }
 
     public async Task<IReadOnlyList<RunSummary>> ListRunsAsync(CancellationToken cancellationToken = default)

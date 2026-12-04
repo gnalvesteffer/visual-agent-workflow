@@ -22,6 +22,9 @@ public static class WorkflowObservationEndpoints
             return await next(context);
         });
         group.MapGet("/runs", (IWorkflowRunObserver observer, CancellationToken ct) => observer.ListRunsAsync(ct));
+        group.MapGet("/runs/readable", async (IWorkflowRunObserver observer, CancellationToken ct) =>
+            observer is IWorkflowRunListingObserver listing ? Results.Ok(await listing.ListReadableRunsAsync(ct))
+                : Results.Ok(new ObservedRunList(await observer.ListRunsAsync(ct), [])));
         group.MapGet("/runs/{id:guid}", async (Guid id, IWorkflowRunObserver observer, CancellationToken ct) =>
             await observer.GetRunAsync(id, ct) is { } run ? Results.Ok(run) : Results.NotFound());
         group.MapGet("/runs/{id:guid}/reconciliation", async (Guid id, IWorkflowRunObserver observer, CancellationToken ct) =>

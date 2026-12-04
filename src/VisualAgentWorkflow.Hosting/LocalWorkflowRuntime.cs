@@ -192,6 +192,7 @@ public sealed class LocalWorkflowRuntime(IWorkflowRunStore journal, ILogger<Loca
 
     public Task<RunSnapshot?> GetRunAsync(Guid runId) => Task.FromResult(journal.Get(runId));
     public Task<IReadOnlyList<RunSnapshot>> ListRunsAsync() => Task.FromResult(journal.List());
+    public Task<ReadableRunList> ListReadableRunsAsync() => Task.FromResult(journal.ListReadable());
 
     public Task PauseRunAsync(Guid runId) { RequireOwnedRun(runId).RequestPause(); return Task.CompletedTask; }
     public Task ResumeRunAsync(Guid runId) { RequireOwnedRun(runId).Resume(); return Task.CompletedTask; }

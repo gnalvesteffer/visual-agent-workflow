@@ -6,7 +6,7 @@ using VisualAgentWorkflow.Core;
 namespace VisualAgentWorkflow.Hosting;
 
 /// <summary>Transactional local run evidence. Concurrent appends use expected sequences; runtime ownership is still exclusive.</summary>
-public sealed partial class SqliteWorkflowRunStore : IWorkflowCheckpointHostStore, IParameterizedWorkflowRunStore, IWorkflowRunReconciliationStore, IWorkflowRunReconciliationDecisionStore
+public sealed partial class SqliteWorkflowRunStore : IWorkflowCheckpointHostStore, IParameterizedWorkflowRunStore, IReadableWorkflowRunStore, IWorkflowRunReconciliationStore, IWorkflowRunReconciliationDecisionStore
 {
     private const int ApplicationId = 0x56415752;
     private readonly string connectionString;
@@ -126,6 +126,32 @@ public sealed partial class SqliteWorkflowRunStore : IWorkflowCheckpointHostStor
         var snapshots = ids.Select(id => Read(connection, transaction, id)!).OrderByDescending(r => r.Header.CreatedAt).ToArray();
         transaction.Commit();
         return snapshots;
+    }
+
+    /// <summary>Readable runs plus the runs this build could not read. Per-run <see cref="Get"/> still fails closed.</summary>
+    public ReadableRunList ListReadable()
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction(deferred: true);
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT run_id FROM runs;";
+        var ids = new List<string>();
+        using (var reader = command.ExecuteReader())
+            while (reader.Read()) ids.Add(reader.GetString(0));
+        var runs = new List<RunSnapshot>();
+        var skipped = new List<SkippedRun>();
+        foreach (var raw in ids)
+        {
+            try
+            {
+                if (!Guid.TryParse(raw, out var id)) { skipped.Add(new(raw, RunListingText.UnreadableReason)); continue; }
+                if (Read(connection, transaction, id) is { } run) runs.Add(run);
+            }
+            catch (Exception ex) when (RunStoreRecords.SkipReason(ex) is { } reason) { skipped.Add(new(raw, reason)); }
+        }
+        transaction.Commit();
+        return new(runs.OrderByDescending(r => r.Header.CreatedAt).ToArray(), skipped.OrderBy(s => s.RunRef, StringComparer.Ordinal).ToArray());
     }
 
     private static RunSnapshot? Read(SqliteConnection connection, SqliteTransaction transaction, Guid runId)

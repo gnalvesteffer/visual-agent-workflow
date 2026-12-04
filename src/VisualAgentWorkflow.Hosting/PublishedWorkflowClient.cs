@@ -3,7 +3,7 @@ using VisualAgentWorkflow.Core;
 namespace VisualAgentWorkflow.Hosting;
 
 public sealed class PublishedWorkflowClient(IWorkflowCatalog catalog, LocalWorkflowRuntime runtime) : IPublishedWorkflowClient,
-    IParameterizedPublishedWorkflowClient, IParameterizedWorkflowClient, IPublishedWorkflowRunControl, IWorkflowDebugControl, IWorkflowApprovalClient
+    IParameterizedPublishedWorkflowClient, IParameterizedWorkflowClient, IPublishedWorkflowRunControl, IWorkflowDebugControl, IWorkflowApprovalClient, IWorkflowRunListingClient
 {
     public async Task<RunSnapshot> StartPublishedRunAsync(Guid revisionId, string input)
     {
@@ -58,6 +58,7 @@ public sealed class PublishedWorkflowClient(IWorkflowCatalog catalog, LocalWorkf
     }
     public Task<RunSnapshot?> GetRunAsync(Guid runId) => runtime.GetRunAsync(runId);
     public Task<IReadOnlyList<RunSnapshot>> ListRunsAsync() => runtime.ListRunsAsync();
+    public Task<ReadableRunList> ListReadableRunsAsync() => runtime.ListReadableRunsAsync();
     public Task DecideApprovalAsync(Guid runId, Guid requestId, string actionHash, bool approve) => runtime.DecideApprovalAsync(runId, requestId, actionHash, approve);
     public Task CancelRunAsync(Guid runId) => runtime.CancelRunAsync(runId);
 }

@@ -19,11 +19,21 @@ public interface IParameterizedWorkflowRunStore : IWorkflowRunStore
     RunSnapshot Create(WorkflowRevision revision, string input, System.Collections.Immutable.ImmutableSortedDictionary<string, string>? parameters);
 }
 
+/// <summary>Optional capability: list readable runs and report unreadable ones. Strict <see cref="IWorkflowRunStore.List"/> is unchanged.</summary>
+public interface IReadableWorkflowRunStore : IWorkflowRunStore
+{
+    ReadableRunList ListReadable();
+}
+
 /// <summary>The store changed after the caller's snapshot. Never blindly retry external operations.</summary>
 public sealed class WorkflowRunStoreConflictException() : InvalidOperationException("The run store sequence has changed.");
 
 public static class WorkflowRunStoreExtensions
 {
+    /// <summary>Resilient listing. Stores without the capability keep all-or-nothing semantics via <c>List()</c>.</summary>
+    public static ReadableRunList ListReadable(this IWorkflowRunStore store) =>
+        store is IReadableWorkflowRunStore readable ? readable.ListReadable() : new(store.List(), []);
+
     public static void Append(this IWorkflowRunStore store, ExecutionEvent evt) =>
         store.Append(evt.RunId, evt.Sequence - 1, [evt]);
 

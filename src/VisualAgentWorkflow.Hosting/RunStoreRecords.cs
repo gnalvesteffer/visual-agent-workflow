@@ -48,6 +48,14 @@ internal static class RunStoreRecords
         return next;
     }
 
+    /// <summary>Maps a read failure to a short safe reason; null when the failure is not a per-run read problem.</summary>
+    public static string? SkipReason(Exception exception) => exception switch
+    {
+        InvalidDataException { Message: "Run header identity/content mismatch." } => RunListingText.NewerFormatReason,
+        InvalidDataException or System.Text.Json.JsonException or IOException or FormatException => RunListingText.UnreadableReason,
+        _ => null
+    };
+
     public static void Validate(RunSnapshot snapshot, Guid runId)
     {
         if (snapshot.Header is null || snapshot.Header.Definition is null || snapshot.Events.IsDefault ||

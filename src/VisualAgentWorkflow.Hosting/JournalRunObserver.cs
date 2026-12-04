@@ -4,7 +4,7 @@ using VisualAgentWorkflow.Core;
 namespace VisualAgentWorkflow.Hosting;
 
 /// <summary>Single-process local evidence reader; never invokes a workflow or loads providers.</summary>
-public sealed class JournalRunObserver : IWorkflowRunObserver, IWorkflowRunReconciliationObserver
+public sealed class JournalRunObserver : IWorkflowRunObserver, IWorkflowRunListingObserver, IWorkflowRunReconciliationObserver
 {
     private readonly IWorkflowRunStore journal;
     public JournalRunObserver(FileRunJournal journal) : this((IWorkflowRunStore)journal) { }
@@ -24,6 +24,15 @@ public sealed class JournalRunObserver : IWorkflowRunObserver, IWorkflowRunRecon
         IReadOnlyList<RunSummary> summaries = journal.List().Select(RunSummary.From)
             .OrderByDescending(r => r.LastEventAt).ThenBy(r => r.RunId).Take(50).ToArray();
         return Task.FromResult(summaries);
+    }
+
+    public Task<ObservedRunList> ListReadableRunsAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var listing = journal.ListReadable();
+        IReadOnlyList<RunSummary> summaries = listing.Runs.Select(RunSummary.From)
+            .OrderByDescending(r => r.LastEventAt).ThenBy(r => r.RunId).Take(50).ToArray();
+        return Task.FromResult(new ObservedRunList(summaries, listing.Skipped));
     }
 
     public Task<RunSnapshot?> GetRunAsync(Guid runId, CancellationToken cancellationToken = default)

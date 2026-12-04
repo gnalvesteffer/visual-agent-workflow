@@ -410,6 +410,8 @@ Select a nonterminal run under **Recorded runs**, then choose **Pause selected r
 
 For fast workflows, check **Start paused** before **Start independent run**, or **Start published run paused** before **Run selected version**. No node executes until resumed. Closing or reloading the page preserves the backend pause state. Other runs can execute while one is paused, within the 32-context admission limit.
 
+If some stored runs were written by a newer version of the product, the run history lists the runs this build can read and shows a notice such as "2 runs could not be read by this build (they may have been written by a newer version)." The same notice appears in the consumer observation panel. Opening such a run directly still fails rather than showing partial evidence.
+
 Playback shows **State at recorded position** separately from the latest status. Scrubbing over a recorded pause is observation only. Host restart interrupts unfinished runs; it cannot resume their old continuation. See [run-control guarantees and API](run-control.md).
 
 For a live run, select the small breakpoint control on an executable node to stop before it is admitted. Pure data nodes have no separate admission point and do not show a breakpoint control. Select **Continue** to resume normally, or **Step node** while paused to finish the next node and stop at the following boundary. A node's model requests and tool calls finish as part of that node. Node stepping is available for sequential graphs; conditional routes, loops, parallel regions, nested workflow calls, and routed Agent outputs need additional debugger semantics. Breakpoint settings belong to the live host run, not the workflow source, and appear in the recorded event history.

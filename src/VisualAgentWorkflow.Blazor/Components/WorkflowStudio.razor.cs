@@ -41,6 +41,7 @@ public partial class WorkflowStudio
     private bool interactive;
     private bool disposed;
     private string? historyError;
+    private string? skippedNotice;
     private string? actionError;
     private readonly CancellationTokenSource lifetime = new();
     private CancellationTokenSource? contextLifetime;
@@ -67,6 +68,7 @@ public partial class WorkflowStudio
         runFilter = "";
         snapshot = null; runLayout = null;
         historyError = null;
+        skippedNotice = null;
         actionError = null;
         starting = false; startPaused = false; controllingRun = false;
         operation = "uppercase-reverse";
@@ -131,12 +133,21 @@ public partial class WorkflowStudio
         var token = contextToken;
         try
         {
-            var latest = (await client.ListRunsAsync().WaitAsync(token)).Take(50).ToArray();
+            RunSnapshot[] latest;
+            string? notice = null;
+            if (client is IWorkflowRunListingClient listing)
+            {
+                var readable = await listing.ListReadableRunsAsync().WaitAsync(token);
+                latest = readable.Runs.Take(50).ToArray();
+                notice = RunListingText.Notice(readable.Skipped.Count);
+            }
+            else latest = (await client.ListRunsAsync().WaitAsync(token)).Take(50).ToArray();
             var selected = selectedId is { } id ? await client.GetRunAsync(id).WaitAsync(token) : null;
             if (!Current(client, version)) return false;
-            var changed = historyError is not null || !runs.Select(Summary).SequenceEqual(latest.Select(Summary));
+            var changed = historyError is not null || skippedNotice != notice || !runs.Select(Summary).SequenceEqual(latest.Select(Summary));
             if (changed) runs = latest;
             historyError = null;
+            skippedNotice = notice;
             if (selection == selectionVersion && selectedId == snapshot?.Header.RunId && !SameSnapshot(snapshot, selected))
             {
                 snapshot = selected;

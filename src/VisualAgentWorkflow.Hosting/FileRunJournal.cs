@@ -6,7 +6,7 @@ using VisualAgentWorkflow.Core;
 namespace VisualAgentWorkflow.Hosting;
 
 /// <summary>Single-owner local development store. Atomic snapshot replacement, not a multi-worker production store.</summary>
-public sealed class FileRunJournal : IParameterizedWorkflowRunStore, ILocalRuntimeOwnershipStore
+public sealed class FileRunJournal : IParameterizedWorkflowRunStore, IReadableWorkflowRunStore, ILocalRuntimeOwnershipStore
 {
     private static readonly ConcurrentDictionary<string, object> DirectoryGates = new(
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -88,6 +88,28 @@ public sealed class FileRunJournal : IParameterizedWorkflowRunStore, ILocalRunti
             return Directory.EnumerateFiles(directory, "*.snapshot.json").Select(p => Guid.Parse(Path.GetFileName(p)[..^14]))
                 .Concat(Directory.EnumerateFiles(directory, "*.run.json").Select(p => Guid.Parse(Path.GetFileName(p)[..^9])))
                 .Distinct().Select(id => Get(id)!).OrderByDescending(r => r.Header.CreatedAt).ToArray();
+        }
+    }
+
+    /// <summary>Readable runs plus the runs this build could not read. Per-run <see cref="Get"/> still fails closed.</summary>
+    public ReadableRunList ListReadable()
+    {
+        lock (gate)
+        {
+            var runs = new List<RunSnapshot>();
+            var skipped = new List<SkippedRun>();
+            var names = Directory.EnumerateFiles(directory, "*.snapshot.json").Select(p => Path.GetFileName(p)[..^14])
+                .Concat(Directory.EnumerateFiles(directory, "*.run.json").Select(p => Path.GetFileName(p)[..^9])).Distinct();
+            foreach (var name in names)
+            {
+                try
+                {
+                    if (!Guid.TryParse(name, out var id)) { skipped.Add(new(name, RunListingText.UnreadableReason)); continue; }
+                    if (Get(id) is { } run) runs.Add(run);
+                }
+                catch (Exception ex) when (RunStoreRecords.SkipReason(ex) is { } reason) { skipped.Add(new(name, reason)); }
+            }
+            return new(runs.OrderByDescending(r => r.Header.CreatedAt).ToArray(), skipped.OrderBy(s => s.RunRef, StringComparer.Ordinal).ToArray());
         }
     }
 

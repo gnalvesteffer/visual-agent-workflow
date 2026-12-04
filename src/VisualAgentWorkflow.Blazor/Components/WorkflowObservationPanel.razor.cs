@@ -14,6 +14,7 @@ public partial class WorkflowObservationPanel
     private bool reconciliationUnsupported;
     private Guid? selectedId;
     private string? error;
+    private string? skippedNotice;
     private bool interactive;
     private bool disposed;
     private long sourceVersion;
@@ -32,7 +33,7 @@ public partial class WorkflowObservationPanel
         boundObserver = Observer;
         sourceVersion++;
         selectionVersion++;
-        runs = []; snapshot = null; selectedId = null; error = null;
+        runs = []; snapshot = null; selectedId = null; error = null; skippedNotice = null;
         reconciliation = null; reconciliationError = null; reconciliationUnsupported = false;
         await RefreshAsync();
     }
@@ -56,9 +57,18 @@ public partial class WorkflowObservationPanel
         var token = sourceLifetime!.Token;
         try
         {
-            var latest = await observer.ListRunsAsync(token).WaitAsync(token);
+            IReadOnlyList<RunSummary> latest;
+            string? notice = null;
+            if (observer is IWorkflowRunListingObserver listing)
+            {
+                var readable = await listing.ListReadableRunsAsync(token).WaitAsync(token);
+                latest = readable.Runs;
+                notice = RunListingText.Notice(readable.Skipped.Count);
+            }
+            else latest = await observer.ListRunsAsync(token).WaitAsync(token);
             if (!Current(observer, version)) return;
             runs = latest.Take(50).ToArray();
+            skippedNotice = notice;
             if (selection != selectionVersion) return;
             if (selectedId is null && runs.FirstOrDefault() is { } first)
             {
