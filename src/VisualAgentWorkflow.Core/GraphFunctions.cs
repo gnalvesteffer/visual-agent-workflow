@@ -201,6 +201,8 @@ public static class GraphFunctionJson
             {
                 if (currentNode.ObjectGet is not { } objectGet || !JsonObjectShapes.IsValidGetConfiguration(objectGet))
                     Error("object.get.configuration", $"graphFunction.definition.nodes.{id}.objectGet", "Select a field ID, an optional path of at most one nested field ID, and one scalar type (string, integer, number or boolean) or an array of one; a get never returns json.");
+                else if (objectGet.ItemShape is not null)
+                    Error(JsonObjectShapes.FunctionElementsCode, $"graphFunction.definition.nodes.{id}.objectGet.itemShape", "A function body cannot read an array of objects; function ports do not declare element shapes.");
                 else if (function.Connections.Values.FirstOrDefault(edge => edge?.Target?.NodeId == id && edge.Target.PortId == "in") is { Source: { } objectSource } &&
                          JsonObjectShapes.CheckGetSource(JsonObjectShapes.SourceShape(function, objectSource), objectGet,
                              "Object get reads a shaped JSON object directly; connect it to a function input that declares a JSON object shape.") is { } problem)
@@ -633,8 +635,10 @@ public static class GraphFunctionJson
             {
                 if (port!.Shape is null)
                     error("graphFunction.port.json.shape-required", $"graphFunction.definition.{kind}.{id}.shape", "A json function port requires a JSON object shape.");
-                else if (JsonObjectShapes.Validate(port.Shape) is { } shapeProblem)
-                    error("object.shape", $"graphFunction.definition.{kind}.{id}.shape", shapeProblem);
+                else if (JsonObjectShapes.ContainsElementShape(port.Shape))
+                    error(JsonObjectShapes.FunctionElementsCode, $"graphFunction.definition.{kind}.{id}.shape", "A function port cannot declare an array of objects (an element shape); use an array of scalars or declare the list on a workflow Input.");
+                else if (JsonObjectShapes.ValidateIssue(port.Shape) is { } shapeProblem)
+                    error(shapeProblem.Code, $"graphFunction.definition.{kind}.{id}.shape", shapeProblem.Message);
             }
             var primitiveArray = port is not null && WorkflowDataTypes.IsPrimitiveArrayType(port.DataType);
             var jsonArray = port?.DataType == WorkflowDataTypes.JsonArray;

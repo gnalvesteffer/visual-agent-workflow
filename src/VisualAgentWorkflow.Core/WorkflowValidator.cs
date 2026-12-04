@@ -509,15 +509,15 @@ public static class WorkflowValidator
             {
                 if (node.Type != NodeTypes.Input || node.InputDataType != WorkflowDataTypes.Json || definition.SchemaVersion != WorkflowSchemaVersions.UnifiedWorkflowGraph)
                     Error("object.shape.unexpected", $"nodes.{id}.inputShape", "Only a schema 2.0 Input node of type json may declare a JSON object shape.");
-                else if (JsonObjectShapes.Validate(node.InputShape) is { } shapeProblem)
-                    Error("object.shape", $"nodes.{id}.inputShape", shapeProblem);
+                else if (JsonObjectShapes.ValidateIssue(node.InputShape) is { } shapeProblem)
+                    Error(shapeProblem.Code, $"nodes.{id}.inputShape", shapeProblem.Message);
             }
             if (node.OutputShape is not null)
             {
                 if (node.Type != NodeTypes.Output || node.OutputDataType != WorkflowDataTypes.Json || definition.SchemaVersion != WorkflowSchemaVersions.UnifiedWorkflowGraph)
                     Error("object.shape.unexpected", $"nodes.{id}.outputShape", "Only a schema 2.0 Output node of type json may declare a JSON object shape.");
-                else if (JsonObjectShapes.Validate(node.OutputShape) is { } outputShapeProblem)
-                    Error("object.shape", $"nodes.{id}.outputShape", outputShapeProblem);
+                else if (JsonObjectShapes.ValidateIssue(node.OutputShape) is { } outputShapeProblem)
+                    Error(outputShapeProblem.Code, $"nodes.{id}.outputShape", outputShapeProblem.Message);
                 else if (IncomingShape(definition, id, "in") is { } outputSource &&
                          JsonObjectShapes.CheckCompatible(outputSource, node.OutputShape) is { } outputMismatch)
                     Error("object.shape.incompatible", $"nodes.{id}.outputShape", $"The connected source shape is not compatible with this Output's shape. {outputMismatch}");
@@ -531,7 +531,7 @@ public static class WorkflowValidator
                 if (definition.SchemaVersion != WorkflowSchemaVersions.UnifiedWorkflowGraph)
                     Error("node.schema", $"nodes.{id}", "Object get nodes require schema 2.0.");
                 if (node.ObjectGet is not { } objectGet || !JsonObjectShapes.IsValidGetConfiguration(objectGet))
-                    Error("object.get.configuration", $"nodes.{id}.objectGet", "Select a field ID, an optional path of at most one nested field ID, and one scalar type (string, integer, number or boolean) or an array of one; a get never returns json.");
+                    Error("object.get.configuration", $"nodes.{id}.objectGet", "Select a field ID, an optional path of at most one nested field ID, and one scalar type (string, integer, number or boolean) or an array of one; a get never returns json. An array of objects is array<json> and requires its item shape (and no path).");
                 else
                 {
                     var source = definition.Connections.Values.FirstOrDefault(edge => edge?.Target?.NodeId == id && edge.Target.PortId == "in");

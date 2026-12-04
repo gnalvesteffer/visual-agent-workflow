@@ -47,7 +47,19 @@ internal static class JsonObjectShapeFieldEditing
         var existing = fields[index];
         var shape = type != JsonObjectShapes.ObjectFieldType ? null
             : existing.Type == JsonObjectShapes.ObjectFieldType && existing.Shape is not null ? existing.Shape : new JsonObjectShape(Add([], nameof(fieldId)));
-        return fields.SetItem(index, existing with { Type = type, Element = element, Shape = shape });
+        return fields.SetItem(index, existing with { Type = type, Element = element, Shape = shape, ElementShape = null });
+    }
+
+    /// <summary>
+    /// Makes the field an array of objects: <c>type: "array"</c> with an element shape holding one generated field, no scalar element and no
+    /// object shape. Valid only at the top level; keeps the element shape of a field that already is one.
+    /// </summary>
+    public static ImmutableArray<JsonObjectFieldShape> SetObjectList(ImmutableArray<JsonObjectFieldShape> fields, string fieldId)
+    {
+        var index = IndexOf(fields, fieldId);
+        var existing = fields[index];
+        var elementShape = JsonObjectShapes.IsObjectListField(existing) ? existing.ElementShape! : new JsonObjectShape(Add([], nameof(fieldId)));
+        return fields.SetItem(index, existing with { Type = JsonObjectShapes.ArrayFieldType, Element = null, Shape = null, ElementShape = elementShape });
     }
 
     public static void RequireFieldType(string type, string? element)
@@ -77,7 +89,7 @@ internal static class JsonObjectShapeFieldEditing
     }
 
     /// <summary>The field at an id path (top-level id first), or an <see cref="ArgumentException"/> naming the first id that does not resolve.</summary>
-    public static JsonObjectFieldShape Locate(ImmutableArray<JsonObjectFieldShape> fields, ImmutableArray<string> fieldPath)
+    public static JsonObjectFieldShape Locate(ImmutableArray<JsonObjectFieldShape> fields, ImmutableArray<string> fieldPath, bool intoElements = true)
     {
         RequirePath(fieldPath);
         var current = fields;
@@ -85,8 +97,13 @@ internal static class JsonObjectShapeFieldEditing
         {
             var field = current[IndexOf(current, fieldPath[level])];
             if (level == fieldPath.Length - 1) return field;
-            if (field is not { Type: JsonObjectShapes.ObjectFieldType, Shape: { Fields.IsDefault: false } inner })
-                throw new ArgumentException($"Field '{string.Join('.', fieldPath.Take(level + 1))}' is not an object, so it has no nested fields.", nameof(fieldPath));
+            // An id path steps into a nested object's shape and, for editing, into an array of objects' element shape (ids are unique per level).
+            var inner = field is { Type: JsonObjectShapes.ObjectFieldType, Shape: { Fields.IsDefault: false } nested } ? nested
+                : intoElements && JsonObjectShapes.IsObjectListField(field) && field.ElementShape is { Fields.IsDefault: false } element ? element : null;
+            if (inner is null)
+                throw new ArgumentException(JsonObjectShapes.IsObjectListField(field)
+                    ? $"Field '{string.Join('.', fieldPath.Take(level + 1))}' is an array of objects; read it, iterate it with For Each and read the item instead of addressing its fields."
+                    : $"Field '{string.Join('.', fieldPath.Take(level + 1))}' is not an object, so it has no nested fields.", nameof(fieldPath));
             current = inner.Fields;
         }
     }
@@ -98,12 +115,14 @@ internal static class JsonObjectShapeFieldEditing
         if (level == parentPath.Length) return change(fields);
         var index = IndexOf(fields, parentPath[level]);
         var parent = fields[index];
-        if (parent is not { Type: JsonObjectShapes.ObjectFieldType, Shape: { Fields.IsDefault: false } inner })
+        var isList = JsonObjectShapes.IsObjectListField(parent) && parent.ElementShape is { Fields.IsDefault: false };
+        if (!(parent is { Type: JsonObjectShapes.ObjectFieldType, Shape: { Fields.IsDefault: false } }) && !isList)
             throw new ArgumentException($"Field '{string.Join('.', parentPath.Take(level + 1))}' is not an object, so it has no nested fields.", nameof(parentPath));
+        var inner = isList ? parent.ElementShape! : parent.Shape!;
         var edited = EditAt(inner.Fields, parentPath, change, level + 1);
         if (edited.IsEmpty)
             throw new ArgumentException($"Object field '{string.Join('.', parentPath.Take(level + 1))}' needs at least one field; retype or remove the object instead.", nameof(parentPath));
-        return fields.SetItem(index, parent with { Shape = new JsonObjectShape(edited) });
+        return fields.SetItem(index, isList ? parent with { ElementShape = new JsonObjectShape(edited) } : parent with { Shape = new JsonObjectShape(edited) });
     }
 
     public static void RequirePath(ImmutableArray<string> fieldPath)
@@ -113,18 +132,31 @@ internal static class JsonObjectShapeFieldEditing
 
     /// <summary>
     /// Refuses an edit that would retype or remove the field at <paramref name="fieldPath"/> (or, by prefix, anything inside it) while a
-    /// get still reads it. A reader's address is its top-level field ID followed by its path.
+    /// get still reads it, directly or through a For Each over an array of objects. A reader's address is its top-level field ID followed by
+    /// its path (a derived reader's address is the array field, then the element field path).
     /// </summary>
-    public static void RequireNoReaders(IEnumerable<(string NodeId, ObjectGetConfiguration Get)> readers, ImmutableArray<string> fieldPath, string action)
+    public static void RequireNoReaders(IEnumerable<ShapeReader> readers, ImmutableArray<string> fieldPath, string action)
     {
-        var affected = readers.Where(reader =>
-        {
-            string[] address = [reader.Get.FieldId, .. reader.Get.Path is { IsDefault: false } steps ? steps : []];
-            return address.Length >= fieldPath.Length && address.Take(fieldPath.Length).SequenceEqual(fieldPath, StringComparer.Ordinal);
-        }).Select(reader => (reader.NodeId, Inside: 1 + (reader.Get.Path is { IsDefault: false } path ? path.Length : 0) > fieldPath.Length)).ToArray();
+        var affected = readers.Where(reader => reader.Address.Length >= fieldPath.Length &&
+                                               reader.Address.Take(fieldPath.Length).SequenceEqual(fieldPath, StringComparer.Ordinal))
+            .Select(reader => (Reader: reader, Inside: reader.Address.Length > fieldPath.Length)).ToArray();
         if (affected.Length == 0) return;
         var what = affected.All(reader => reader.Inside) ? "a field inside it" : affected.Any(reader => reader.Inside) ? "it or a field inside it" : "it";
-        throw new ArgumentException($"Field '{string.Join('.', fieldPath)}' cannot be {action} while {string.Join(", ", affected.Select(reader => reader.NodeId))} reads {what}; retarget or remove the reader first.", nameof(fieldPath));
+        throw new ArgumentException($"Field '{string.Join('.', fieldPath)}' cannot be {action} while {string.Join(", ", affected.Select(reader => reader.Reader.Describe()))} reads {what}; retarget or remove the reader first.", nameof(fieldPath));
+    }
+
+    /// <summary>
+    /// Refuses a rename, required toggle, move, add, remove or retype that touches an array-of-objects field (<c>fieldPath[0]</c>) or any
+    /// field inside its element shape while a get of that array (which carries a copy of the element shape) or a typed read of its items
+    /// exists, directly or through a For Each; the item shape must stay structurally equal to the declared element shape.
+    /// </summary>
+    public static void RequireNoElementReaders(IEnumerable<ShapeReader> readers, ImmutableArray<string> fieldPath, string action)
+    {
+        if (fieldPath.IsDefaultOrEmpty) return;
+        var affected = readers.Where(reader => reader.Address.Length > 0 && string.Equals(reader.Address[0], fieldPath[0], StringComparison.Ordinal) &&
+                                               (reader.ReadsItems || reader.Derived)).ToArray();
+        if (affected.Length == 0 || !affected.Any(reader => reader.ReadsItems)) return;
+        throw new ArgumentException($"Field '{string.Join('.', fieldPath)}' cannot be {action} while {string.Join(", ", affected.Select(reader => reader.Describe()))} reads the items of '{fieldPath[0]}'; the readers carry a copy of the item shape, so retarget or remove them first.", nameof(fieldPath));
     }
 
     public static JsonObjectShape? ToShape(ImmutableArray<JsonObjectFieldShape> fields)
@@ -148,6 +180,7 @@ public static class GraphFunctionShapeEditing
     {
         var port = Port(function, isInput, portId);
         var updated = port with { DataType = type, Shape = type == WorkflowDataTypes.Json ? port.Shape : null };
+        RequireNoElementShape(updated.Shape, nameof(portId));
         var boundaryType = isInput ? NodeTypes.FunctionInput : NodeTypes.FunctionOutput;
         var nodes = function.Nodes;
         foreach (var (id, node) in function.Nodes.Where(pair => pair.Value.Type == boundaryType && pair.Value.FunctionPortId == portId).ToArray())
@@ -235,7 +268,16 @@ public static class GraphFunctionShapeEditing
     {
         var port = Port(function, true, inputPortId);
         if (port.DataType != WorkflowDataTypes.Json) throw new ArgumentException("A shape belongs to a json input port.", nameof(inputPortId));
-        return WithPort(function, true, inputPortId, port with { Shape = JsonObjectShapeFieldEditing.ToShape(change(Fields(port))) });
+        var shape = JsonObjectShapeFieldEditing.ToShape(change(Fields(port)));
+        RequireNoElementShape(shape, nameof(inputPortId));
+        return WithPort(function, true, inputPortId, port with { Shape = shape });
+    }
+
+    /// <summary>Function ports refuse arrays of objects in this version (code <see cref="JsonObjectShapes.FunctionElementsCode"/>), so no function hash changes.</summary>
+    private static void RequireNoElementShape(JsonObjectShape? shape, string parameterName)
+    {
+        if (JsonObjectShapes.ContainsElementShape(shape))
+            throw new ArgumentException($"{JsonObjectShapes.FunctionElementsCode}: a function port cannot declare an array of objects (an element shape).", parameterName);
     }
 
     private static ImmutableArray<JsonObjectFieldShape> Fields(GraphFunctionPort port) => port.Shape is { Fields.IsDefault: false } shape ? shape.Fields : [];
@@ -256,7 +298,7 @@ public static class GraphFunctionShapeEditing
         var readers = function.Connections.Values
             .Where(edge => inputNodes.Contains(edge.Source.NodeId) && edge.Target.PortId == "in" &&
                            function.Nodes.TryGetValue(edge.Target.NodeId, out var reader) && reader.ObjectGet is not null)
-            .Select(edge => (edge.Target.NodeId, function.Nodes[edge.Target.NodeId].ObjectGet!));
+            .Select(edge => ShapeReader.Direct(edge.Target.NodeId, function.Nodes[edge.Target.NodeId].ObjectGet!));
         JsonObjectShapeFieldEditing.RequireNoReaders(readers, fieldPath, action);
     }
 }
