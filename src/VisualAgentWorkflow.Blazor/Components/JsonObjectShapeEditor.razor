@@ -4,67 +4,7 @@
 
 @* Shared editor for the fields of a closed JSON object shape: a workflow Input and a graph-function input port both use it (Decision 0082).
    It owns layout, labels, keyboard operation and focus recovery; the host owns what each edit does to its definition. *@
-<fieldset class="vaw-object-shape" disabled="@Disabled">
-    <legend>Object shape (@Fields.Length of @JsonObjectShapeLimits.MaximumFields fields)</legend>
-    @if (Fields.IsEmpty)
-    { <p class="vaw-help">@EmptyHelp</p> }
-    else
-    { <p class="vaw-help">@DeclaredHelp</p> }
-    @for (var fieldIndex = 0; fieldIndex < Fields.Length; fieldIndex++)
-    {
-        var shapeField = Fields[fieldIndex];
-        var position = fieldIndex;
-        <fieldset class="vaw-shape-field" @key="shapeField.Id" disabled="@Disabled">
-            <legend>Field @(position + 1) · <code>@shapeField.Id</code></legend>
-            <label>Display name
-                <input aria-label="Display name, @FieldRef(position, shapeField)" value="@shapeField.Name" maxlength="@JsonObjectShapeLimits.MaximumNameCharacters"
-                       @onchange="args => Rename.InvokeAsync((shapeField.Id, args.Value?.ToString() ?? string.Empty))" disabled="@(Disabled || ReadOnly)" />
-            </label>
-            <div class="vaw-shape-field-row">
-                <label>Type
-                    <select aria-label="Type, @FieldRef(position, shapeField)" value="@shapeField.Type"
-                            @onchange="args => ChangeKind(shapeField, args.Value?.ToString() ?? string.Empty)" disabled="@(Disabled || ReadOnly)">
-                        <option value="string">Text</option><option value="integer">Integer</option><option value="number">Number</option><option value="boolean">Boolean</option>
-                        <option value="@JsonObjectFieldKinds.List">List</option>
-                    </select>
-                </label>
-                @if (shapeField.Type == JsonObjectFieldKinds.List)
-                {
-                    <label>Item type
-                        <select aria-label="Item type, @FieldRef(position, shapeField)" value="@shapeField.Element"
-                                @onchange="args => ChangeElement(shapeField, args.Value?.ToString() ?? string.Empty)" disabled="@(Disabled || ReadOnly)">
-                            @foreach (var (elementValue, elementLabel) in JsonObjectFieldKinds.ElementTypes)
-                            { <option value="@elementValue">@elementLabel</option> }
-                        </select>
-                    </label>
-                }
-                <label class="vaw-check"><input type="checkbox" aria-label="Required, @FieldRef(position, shapeField)" checked="@shapeField.Required"
-                       @onchange="args => ChangeRequired.InvokeAsync((shapeField.Id, args.Value is true))" disabled="@(Disabled || ReadOnly)" /> Required</label>
-            </div>
-            @if (!ReadOnly)
-            {
-                <div class="vaw-controls">
-                    <button type="button" aria-label="Move up, @FieldRef(position, shapeField)" disabled="@(Disabled || position == 0)" data-shape-control="@UpKey(shapeField.Id)"
-                            @onclick="() => EditThenFocus(Move, (shapeField.Id, -1), position - 1 == 0 ? DownKey(shapeField.Id) : UpKey(shapeField.Id))">Move up</button>
-                    <button type="button" aria-label="Move down, @FieldRef(position, shapeField)" disabled="@(Disabled || position == Fields.Length - 1)" data-shape-control="@DownKey(shapeField.Id)"
-                            @onclick="() => EditThenFocus(Move, (shapeField.Id, 1), position + 1 == Fields.Length - 1 ? UpKey(shapeField.Id) : DownKey(shapeField.Id))">Move down</button>
-                    <button type="button" aria-label="Remove, @FieldRef(position, shapeField)" disabled="@Disabled" data-shape-control="@RemoveKey(shapeField.Id)"
-                            @onclick="() => EditThenFocus(Remove, shapeField.Id, position + 1 < Fields.Length ? RemoveKey(Fields[position + 1].Id) : position > 0 ? RemoveKey(Fields[position - 1].Id) : AddKey)">Remove</button>
-                </div>
-            }
-        </fieldset>
-    }
-    @if (!ReadOnly)
-    {
-        <button type="button" disabled="@(Disabled || Fields.Length >= JsonObjectShapeLimits.MaximumFields)" data-shape-control="@AddKey"
-                @onclick="() => EditThenFocus(Add, AddKey)">@(Fields.IsEmpty ? "Declare object shape" : "Add field")</button>
-        @if (CanAdopt)
-        {
-            <button type="button" disabled="@Disabled" data-shape-control="@AdoptKey" @onclick="() => EditThenFocus(Adopt, AddKey)">@AdoptLabel</button>
-            <p class="vaw-help">@AdoptHelp</p>
-        }
-    }
-</fieldset>
+<JsonObjectShapeLevel Owner="this" Fields="Fields" />
 
 @code {
     [Parameter] public ImmutableArray<JsonObjectFieldShape> Fields { get; set; } = [];
@@ -77,27 +17,24 @@
     [Parameter] public string AdoptLabel { get; set; } = "Use the connected shape";
     [Parameter] public string AdoptHelp { get; set; } = "";
     [Parameter] public EventCallback Adopt { get; set; }
-    [Parameter] public EventCallback Add { get; set; }
-    [Parameter] public EventCallback<string> Remove { get; set; }
-    [Parameter] public EventCallback<(string FieldId, int Direction)> Move { get; set; }
-    [Parameter] public EventCallback<(string FieldId, string Name)> Rename { get; set; }
-    /// <summary>A field's kind or list item type changed: the new <c>type</c> (a scalar or <c>array</c>) and, for a list, its scalar element.</summary>
-    [Parameter] public EventCallback<(string FieldId, string Type, string? Element)> ChangeType { get; set; }
-    [Parameter] public EventCallback<(string FieldId, bool Required)> ChangeRequired { get; set; }
+    /// <summary>Add a generated field to the object at the given id path (empty for the top level).</summary>
+    [Parameter] public EventCallback<ImmutableArray<string>> Add { get; set; }
+    [Parameter] public EventCallback<ImmutableArray<string>> Remove { get; set; }
+    [Parameter] public EventCallback<(ImmutableArray<string> Path, int Direction)> Move { get; set; }
+    [Parameter] public EventCallback<(ImmutableArray<string> Path, string Name)> Rename { get; set; }
+    /// <summary>A field's kind or list item type changed (the field is addressed by its id path, top-level ID first): the new <c>type</c> (a scalar or <c>array</c>) and, for a list, its scalar element.</summary>
+    [Parameter] public EventCallback<(ImmutableArray<string> Path, string Type, string? Element)> ChangeType { get; set; }
+    [Parameter] public EventCallback<(ImmutableArray<string> Path, bool Required)> ChangeRequired { get; set; }
 
-    /// <summary>Names a field for assistive technology by position and display name; the generated ID is wiring identity, not a label (WCAG 2.5.3 and 4.1.2 audit).</summary>
-    private static string FieldRef(int position, JsonObjectFieldShape field) =>
-        string.IsNullOrWhiteSpace(field.Name) ? $"field {position + 1}" : $"field {position + 1} {field.Name.Trim()}";
-
-    internal Task ChangeKind(JsonObjectFieldShape field, string kind)
+    internal Task ChangeKind(ImmutableArray<string> path, JsonObjectFieldShape field, string kind)
     {
         var (type, element) = JsonObjectFieldKinds.ChangeKind(field, kind);
-        return ChangeType.InvokeAsync((field.Id, type, element));
+        return ChangeType.InvokeAsync((path, type, element));
     }
 
-    internal Task ChangeElement(JsonObjectFieldShape field, string element)
+    internal Task ChangeElement(ImmutableArray<string> path, string element)
     {
         var (type, newElement) = JsonObjectFieldKinds.ChangeElement(element);
-        return ChangeType.InvokeAsync((field.Id, type, newElement));
+        return ChangeType.InvokeAsync((path, type, newElement));
     }
 }

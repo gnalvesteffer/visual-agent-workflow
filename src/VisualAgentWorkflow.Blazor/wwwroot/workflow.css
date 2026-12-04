@@ -758,6 +758,11 @@
 .vaw-shape-field legend { font-weight: 650; overflow-wrap: anywhere; }
 .vaw-shape-field code { font-size: .75rem; overflow-wrap: anywhere; }
 .vaw-shape-summary { margin-block: var(--vaw-space-2, .5rem); padding-inline-start: 1.1rem; }
+.vaw-shape-summary .vaw-shape-summary { margin-block: var(--vaw-space-1, .25rem) 0; }
+/* A nested object level sits inside its parent field's box: indented, with its own legend, and quieter than the parent so depth reads at a glance. */
+.vaw-object-shape.vaw-shape-nested { margin-block-start: var(--vaw-space-2, .5rem); margin-inline-start: var(--vaw-space-3, .75rem); }
+.vaw-object-shape.vaw-shape-nested > legend { font-size: .875rem; color: var(--vaw-muted, inherit); }
+.vaw-shape-nested > .vaw-shape-field { background: var(--vaw-surface, Canvas); }
 .vaw-shape-field-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--vaw-space-3); align-items: end; }
 .vaw-shape-field-row .vaw-check { display: flex; align-items: center; gap: var(--vaw-space-2); white-space: nowrap; min-block-size: 2rem; }
 .vaw-inspector-fields { display: contents; }

@@ -16,7 +16,7 @@ namespace VisualAgentWorkflow.Hosting.Tests;
 /// <summary>Studio authoring for list (array) fields in shapes (Decision 0082, array increment A): one shared editor, Input, function port, summaries and Get object field.</summary>
 public sealed class ShapedJsonArrayFieldEditorRenderingTests
 {
-    private static ImmutableSortedDictionary<string, T> Sorted<T>(params (string Key, T Value)[] items) =>
+    internal static ImmutableSortedDictionary<string, T> Sorted<T>(params (string Key, T Value)[] items) =>
         items.ToImmutableSortedDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal);
 
     private static JsonObjectShape Basket() => new([new("name", "Name", "string", true), new("tags", "Tags", "array", true) { Element = "integer" }]);
@@ -34,11 +34,11 @@ public sealed class ShapedJsonArrayFieldEditorRenderingTests
             ("c", new ConnectionDefinition(new("length", "out"), new("output", "in"), "data"))))
     { ExecutionConnections = Sorted(("x", new ConnectionDefinition(new("input", "then"), new("output", "execute"), "execution"))) };
 
-    private static ServiceProvider Services() => new ServiceCollection().AddLogging().AddSingleton<Microsoft.JSInterop.IJSRuntime, NoopJsRuntime>().BuildServiceProvider();
+    internal static ServiceProvider Services() => new ServiceCollection().AddLogging().AddSingleton<Microsoft.JSInterop.IJSRuntime, NoopJsRuntime>().BuildServiceProvider();
 
-    private sealed record Rendered(string Html, WorkflowEditor Editor, Func<WorkflowGraphEdit?> Edit, Func<Task<string>> Refresh, Func<string, object?[], Task> Call);
+    internal sealed record Rendered(string Html, WorkflowEditor Editor, Func<WorkflowGraphEdit?> Edit, Func<Task<string>> Refresh, Func<string, object?[], Task> Call);
 
-    private static async Task<Rendered> Render(WorkflowDefinition definition, string selected)
+    internal static async Task<Rendered> Render(WorkflowDefinition definition, string selected)
     {
         var services = Services();
         var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
@@ -67,7 +67,7 @@ public sealed class ShapedJsonArrayFieldEditorRenderingTests
         return new(await Html(), editor!, () => edit, Html, Call);
     }
 
-    private static Task<string> RenderComponent<T>(Dictionary<string, object?> parameters, out Func<T> instance) where T : ComponentBase
+    internal static Task<string> RenderComponent<T>(Dictionary<string, object?> parameters, out Func<T> instance) where T : ComponentBase
     {
         T? captured = null;
         instance = () => captured!;
@@ -109,19 +109,19 @@ public sealed class ShapedJsonArrayFieldEditorRenderingTests
         Assert.Equal("string", JsonObjectFieldKinds.Describe(name));
 
         // The component reports the same pairs through its one ChangeType callback.
-        var changes = new List<(string FieldId, string Type, string? Element)>();
+        var changes = new List<(ImmutableArray<string> Path, string Type, string? Element)>();
         await RenderComponent<JsonObjectShapeEditor>(new()
         {
             [nameof(JsonObjectShapeEditor.Fields)] = Basket().Fields,
-            [nameof(JsonObjectShapeEditor.ChangeType)] = EventCallback.Factory.Create<(string FieldId, string Type, string? Element)>(new object(), change => changes.Add(change))
+            [nameof(JsonObjectShapeEditor.ChangeType)] = EventCallback.Factory.Create<(ImmutableArray<string> Path, string Type, string? Element)>(new object(), change => changes.Add(change))
         }, out var editor);
         await Task.Run(async () =>
         {
-            await (Task)typeof(JsonObjectShapeEditor).GetMethod("ChangeKind", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(editor(), [name, "array"])!;
-            await (Task)typeof(JsonObjectShapeEditor).GetMethod("ChangeElement", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(editor(), [tags, "boolean"])!;
-            await (Task)typeof(JsonObjectShapeEditor).GetMethod("ChangeKind", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(editor(), [tags, "string"])!;
+            await (Task)typeof(JsonObjectShapeEditor).GetMethod("ChangeKind", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(editor(), [ImmutableArray.Create(name.Id), name, "array"])!;
+            await (Task)typeof(JsonObjectShapeEditor).GetMethod("ChangeElement", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(editor(), [ImmutableArray.Create(tags.Id), "boolean"])!;
+            await (Task)typeof(JsonObjectShapeEditor).GetMethod("ChangeKind", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(editor(), [ImmutableArray.Create(tags.Id), tags, "string"])!;
         });
-        Assert.Equal([("name", "array", "string"), ("tags", "array", "boolean"), ("tags", "string", null)], changes);
+        Assert.Equal([("name", "array", "string"), ("tags", "array", "boolean"), ("tags", "string", null)], changes.Select(change => (string.Join('/', change.Path), change.Type, change.Element)));
     }
 
     [Fact]
@@ -134,7 +134,7 @@ public sealed class ShapedJsonArrayFieldEditorRenderingTests
         var added = GraphEditing.AddInputShapeField(plain, "input");
         var field = added.Nodes["input"].InputShape!.Fields[0];
         var rendered = await Render(added, "input");
-        await rendered.Call("ChangeInputShapeFieldType", ["input", (field.Id, "array", (string?)"boolean")]);
+        await rendered.Call("ChangeInputShapeFieldType", ["input", (ImmutableArray.Create(field.Id), "array", (string?)"boolean")]);
         var edited = rendered.Edit()!.Definition.Nodes["input"].InputShape!.Fields[0];
         Assert.Equal(("array", "boolean"), (edited.Type, edited.Element));
         Assert.Contains("Item type, field 1", (await Render(rendered.Edit()!.Definition, "input")).Html);
@@ -142,9 +142,9 @@ public sealed class ShapedJsonArrayFieldEditorRenderingTests
         // Back to a scalar clears the element, and an element change on a list updates only the element.
         var element = rendered.Edit()!.Definition;
         var again = await Render(element, "input");
-        await again.Call("ChangeInputShapeFieldType", ["input", (field.Id, "array", (string?)"number")]);
+        await again.Call("ChangeInputShapeFieldType", ["input", (ImmutableArray.Create(field.Id), "array", (string?)"number")]);
         Assert.Equal("number", again.Edit()!.Definition.Nodes["input"].InputShape!.Fields[0].Element);
-        await again.Call("ChangeInputShapeFieldType", ["input", (field.Id, "integer", (string?)null)]);
+        await again.Call("ChangeInputShapeFieldType", ["input", (ImmutableArray.Create(field.Id), "integer", (string?)null)]);
         var scalar = again.Edit()!.Definition.Nodes["input"].InputShape!.Fields[0];
         Assert.Equal(("integer", (string?)null), (scalar.Type, scalar.Element));
     }
@@ -153,7 +153,7 @@ public sealed class ShapedJsonArrayFieldEditorRenderingTests
     public async Task A_field_a_get_reads_cannot_change_kind_or_item_type_and_the_refusal_reads_plainly()
     {
         var rendered = await Render(Pipeline(), "input");
-        await rendered.Call("ChangeInputShapeFieldType", ["input", ("tags", "array", (string?)"string")]);
+        await rendered.Call("ChangeInputShapeFieldType", ["input", (ImmutableArray.Create("tags"), "array", (string?)"string")]);
         Assert.Null(rendered.Edit());
         var html = await rendered.Refresh();
         Assert.Contains("The graph edit is invalid", html);
@@ -161,12 +161,12 @@ public sealed class ShapedJsonArrayFieldEditorRenderingTests
         Assert.DoesNotContain("(Parameter '", html);
 
         var toScalar = await Render(Pipeline(), "input");
-        await toScalar.Call("ChangeInputShapeFieldType", ["input", ("tags", "string", (string?)null)]);
+        await toScalar.Call("ChangeInputShapeFieldType", ["input", (ImmutableArray.Create("tags"), "string", (string?)null)]);
         Assert.Null(toScalar.Edit());
 
         // Choosing the type it already has is not a retype.
         var same = await Render(Pipeline(), "input");
-        await same.Call("ChangeInputShapeFieldType", ["input", ("tags", "array", (string?)"integer")]);
+        await same.Call("ChangeInputShapeFieldType", ["input", (ImmutableArray.Create("tags"), "array", (string?)"integer")]);
         Assert.NotNull(same.Edit());
     }
 
@@ -187,7 +187,7 @@ public sealed class ShapedJsonArrayFieldEditorRenderingTests
         // Choosing the list field would break the text Output, so the unwired draft is built from a Get that feeds no consumer.
         var unwired = fresh with { Connections = fresh.Connections.Remove("c"), Nodes = fresh.Nodes.SetItem("output", fresh.Nodes["output"] with { OutputDataType = null }) };
         var selecting = await Render(unwired, "get");
-        await selecting.Call("SelectObjectGetField", ["get", "tags"]);
+        await selecting.Call("SelectObjectGetLeaf", ["get", "tags"]);
         Assert.True(selecting.Edit() is not null, await selecting.Refresh());
         var configured = selecting.Edit()!.Definition;
         Assert.Equal(new ObjectGetConfiguration("tags", "array<integer>"), configured.Nodes["get"].ObjectGet);
@@ -249,7 +249,7 @@ public sealed class ShapedJsonArrayFieldEditorRenderingTests
         return new("order.tags", 1, "Tags", "Counts tags.", Sorted(("order", new GraphFunctionPort("Order", WorkflowDataTypes.Json) { Shape = TagsShape() })), outputs, nodes, wires);
     }
 
-    private static async Task<string> RenderPort(GraphFunctionDefinition function, bool isInput)
+    internal static async Task<string> RenderPort(GraphFunctionDefinition function, bool isInput)
     {
         var edits = new List<Func<GraphFunctionDefinition, GraphFunctionDefinition>>();
         return await RenderComponent<FunctionPortShape>(new()

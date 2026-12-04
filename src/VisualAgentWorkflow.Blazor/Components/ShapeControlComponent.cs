@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
 
@@ -16,21 +17,29 @@ public abstract class ShapeControlComponent : ComponentBase
     /// <summary>Distinguishes the focus targets of several editors on one page (for example one per function port); empty for a single editor.</summary>
     [Parameter] public string KeyPrefix { get; set; } = "";
 
-    protected string AddKey => KeyPrefix + "add";
-    protected string AdoptKey => KeyPrefix + "adopt";
+    protected internal string AddKey => KeyPrefix + "add";
+    protected internal string AdoptKey => KeyPrefix + "adopt";
     protected string OutputCopyKey => KeyPrefix + "output-copy";
-    protected string UpKey(string fieldId) => KeyPrefix + "up:" + fieldId;
-    protected string DownKey(string fieldId) => KeyPrefix + "down:" + fieldId;
-    protected string RemoveKey(string fieldId) => KeyPrefix + "remove:" + fieldId;
+    /// <summary>The add button of the object level at <paramref name="parentPath"/>: the root level's key is the plain add key, so a nested editor's key can never collide with it.</summary>
+    protected internal string AddKeyAt(ImmutableArray<string> parentPath) => parentPath.IsDefaultOrEmpty ? AddKey : AddKey + ":" + PathKey(parentPath);
+    protected internal string UpKey(ImmutableArray<string> fieldPath) => KeyPrefix + "up:" + PathKey(fieldPath);
+    protected internal string DownKey(ImmutableArray<string> fieldPath) => KeyPrefix + "down:" + PathKey(fieldPath);
+    protected internal string RemoveKey(ImmutableArray<string> fieldPath) => KeyPrefix + "remove:" + PathKey(fieldPath);
+    protected internal string UpKey(string fieldId) => UpKey([fieldId]);
+    protected internal string DownKey(string fieldId) => DownKey([fieldId]);
+    protected internal string RemoveKey(string fieldId) => RemoveKey([fieldId]);
+
+    /// <summary>A field's focus identity is its whole id path: ids are unique per level only, so two nested editors on one page reuse the same inner ids.</summary>
+    private static string PathKey(ImmutableArray<string> path) => string.Join('/', path);
 
     /// <summary>Runs an edit and then focuses the named control once the edited definition has rendered.</summary>
-    protected Task EditThenFocus(EventCallback callback, string focusKey)
+    protected internal Task EditThenFocus(EventCallback callback, string focusKey)
     {
         pendingFocus = focusKey;
         return callback.InvokeAsync();
     }
 
-    protected Task EditThenFocus<T>(EventCallback<T> callback, T argument, string focusKey)
+    protected internal Task EditThenFocus<T>(EventCallback<T> callback, T argument, string focusKey)
     {
         pendingFocus = focusKey;
         return callback.InvokeAsync(argument);

@@ -1,10 +1,15 @@
 @using System.Collections.Immutable
 @using VisualAgentWorkflow.Core
 
-@* Read-only view of a declared shape (a function-call node's ports, for example). The field IDs are the wiring identity. *@
+@* Read-only view of a declared shape (a function-call node's ports, the Output copy view). The field IDs are the wiring identity; an object field lists its own fields indented below it. *@
 <ul class="vaw-help vaw-shape-summary" aria-label="@Label">
     @foreach (var field in Fields)
-    { <li @key="field.Id"><code>@field.Id</code> @field.Name · @JsonObjectFieldKinds.Describe(field)@(field.Required ? "" : " · optional")</li> }
+    {
+        <li @key="field.Id"><code>@field.Id</code> @field.Name · @JsonObjectFieldKinds.Describe(field)@(field.Required ? "" : " · optional")
+            @if (field is { Type: JsonObjectFieldKinds.Object, Shape.Fields.IsDefault: false })
+            { <JsonObjectShapeSummary Fields="field.Shape.Fields" Label="@($"Fields of {field.Name}")" /> }
+        </li>
+    }
 </ul>
 
 @code {

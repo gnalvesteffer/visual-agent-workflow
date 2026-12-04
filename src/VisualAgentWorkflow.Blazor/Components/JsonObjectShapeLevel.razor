@@ -1,0 +1,104 @@
+@using System.Collections.Immutable
+@using VisualAgentWorkflow.Core
+
+@* One object level of the shared shape editor: the top-level field list, or the fields of one object field. Depth is capped at 2, so a
+   nested level never offers the Object kind. Every field is addressed by its id path (top-level ID first); the owner holds the callbacks and focus keys. *@
+<fieldset class="@(IsRoot ? "vaw-object-shape" : "vaw-object-shape vaw-shape-nested")" disabled="@Owner.Disabled">
+    <legend>@(IsRoot ? $"Object shape ({Fields.Length} of {JsonObjectShapeLimits.MaximumFields} fields)" : $"Fields of {ParentName}")</legend>
+    @if (IsRoot)
+    {
+        if (Fields.IsEmpty)
+        { <p class="vaw-help">@Owner.EmptyHelp</p> }
+        else
+        { <p class="vaw-help">@Owner.DeclaredHelp</p> }
+    }
+    @for (var fieldIndex = 0; fieldIndex < Fields.Length; fieldIndex++)
+    {
+        var shapeField = Fields[fieldIndex];
+        var position = fieldIndex;
+        var path = ParentPath.Add(shapeField.Id);
+        var reference = FieldRef(position, shapeField);
+        var editable = !(Owner.Disabled || Owner.ReadOnly);
+        <fieldset class="vaw-shape-field" @key="shapeField.Id" disabled="@Owner.Disabled">
+            <legend>@(IsRoot ? $"Field {position + 1}" : $"Field {position + 1} of {ParentName}") · <code>@shapeField.Id</code></legend>
+            <label>Display name
+                <input aria-label="Display name, @reference" value="@shapeField.Name" maxlength="@JsonObjectShapeLimits.MaximumNameCharacters"
+                       @onchange="args => Owner.Rename.InvokeAsync((path, args.Value?.ToString() ?? string.Empty))" disabled="@(!editable)" />
+            </label>
+            <div class="vaw-shape-field-row">
+                <label>Type
+                    <select aria-label="Type, @reference" value="@shapeField.Type"
+                            @onchange="args => Owner.ChangeKind(path, shapeField, args.Value?.ToString() ?? string.Empty)" disabled="@(!editable)">
+                        <option value="string">Text</option><option value="integer">Integer</option><option value="number">Number</option><option value="boolean">Boolean</option>
+                        <option value="@JsonObjectFieldKinds.List">List</option>
+                        @if (IsRoot || shapeField.Type == JsonObjectFieldKinds.Object)
+                        { <option value="@JsonObjectFieldKinds.Object">Object</option> }
+                    </select>
+                </label>
+                @if (shapeField.Type == JsonObjectFieldKinds.List)
+                {
+                    <label>Item type
+                        <select aria-label="Item type, @reference" value="@shapeField.Element"
+                                @onchange="args => Owner.ChangeElement(path, args.Value?.ToString() ?? string.Empty)" disabled="@(!editable)">
+                            @foreach (var (elementValue, elementLabel) in JsonObjectFieldKinds.ElementTypes)
+                            { <option value="@elementValue">@elementLabel</option> }
+                        </select>
+                    </label>
+                }
+                <label class="vaw-check"><input type="checkbox" aria-label="Required, @reference" checked="@shapeField.Required"
+                       @onchange="args => Owner.ChangeRequired.InvokeAsync((path, args.Value is true))" disabled="@(!editable)" /> Required</label>
+            </div>
+            @if (!Owner.ReadOnly)
+            {
+                <div class="vaw-controls">
+                    <button type="button" aria-label="Move up, @reference" disabled="@(Owner.Disabled || position == 0)" data-shape-control="@Owner.UpKey(path)"
+                            @onclick="() => Owner.EditThenFocus(Owner.Move, (path, -1), position - 1 == 0 ? Owner.DownKey(path) : Owner.UpKey(path))">Move up</button>
+                    <button type="button" aria-label="Move down, @reference" disabled="@(Owner.Disabled || position == Fields.Length - 1)" data-shape-control="@Owner.DownKey(path)"
+                            @onclick="() => Owner.EditThenFocus(Owner.Move, (path, 1), position + 1 == Fields.Length - 1 ? Owner.UpKey(path) : Owner.DownKey(path))">Move down</button>
+                    <button type="button" aria-label="Remove, @reference" disabled="@Owner.Disabled" data-shape-control="@Owner.RemoveKey(path)"
+                            @onclick="() => Owner.EditThenFocus(Owner.Remove, path, FocusAfterRemove(position))">Remove</button>
+                </div>
+            }
+            @if (shapeField is { Type: JsonObjectFieldKinds.Object, Shape.Fields.IsDefault: false })
+            {
+                <JsonObjectShapeLevel Owner="Owner" Fields="shapeField.Shape.Fields" ParentPath="path" ParentRef="@reference" ParentName="@shapeField.Name.Trim()" />
+            }
+        </fieldset>
+    }
+    @if (!Owner.ReadOnly)
+    {
+        <button type="button" disabled="@(Owner.Disabled || Fields.Length >= JsonObjectShapeLimits.MaximumFields)" data-shape-control="@Owner.AddKeyAt(ParentPath)"
+                aria-label="@(IsRoot ? null : $"Add field to {ParentName}")"
+                @onclick="() => Owner.EditThenFocus(Owner.Add, ParentPath, Owner.AddKeyAt(ParentPath))">@(Fields.IsEmpty ? "Declare object shape" : "Add field")</button>
+        @if (IsRoot && Owner.CanAdopt)
+        {
+            <button type="button" disabled="@Owner.Disabled" data-shape-control="@Owner.AdoptKey" @onclick="() => Owner.EditThenFocus(Owner.Adopt, Owner.AddKey)">@Owner.AdoptLabel</button>
+            <p class="vaw-help">@Owner.AdoptHelp</p>
+        }
+    }
+</fieldset>
+
+@code {
+    [Parameter, EditorRequired] public JsonObjectShapeEditor Owner { get; set; } = null!;
+    [Parameter] public ImmutableArray<JsonObjectFieldShape> Fields { get; set; } = [];
+    /// <summary>The id path of the object field whose fields this level lists; empty for the top level.</summary>
+    [Parameter] public ImmutableArray<string> ParentPath { get; set; } = [];
+    /// <summary>The accessible reference of the parent field, appended to every control name so nested controls stay distinct.</summary>
+    [Parameter] public string ParentRef { get; set; } = "";
+    [Parameter] public string ParentName { get; set; } = "";
+
+    private bool IsRoot => ParentPath.IsDefaultOrEmpty;
+
+    /// <summary>Names a field for assistive technology by position and display name, qualified by its parent for a nested field; the generated ID is wiring identity, not a label (WCAG 2.5.3 and 4.1.2 audit).</summary>
+    private string FieldRef(int position, JsonObjectFieldShape field)
+    {
+        var own = string.IsNullOrWhiteSpace(field.Name) ? $"field {position + 1}" : $"field {position + 1} {field.Name.Trim()}";
+        return ParentRef.Length == 0 ? own : $"{own} in {ParentRef}";
+    }
+
+    /// <summary>After a removal focus moves to the next sibling's remove button, else the previous one's, else this level's add button.</summary>
+    private string FocusAfterRemove(int position) =>
+        position + 1 < Fields.Length ? Owner.RemoveKey(ParentPath.Add(Fields[position + 1].Id))
+        : position > 0 ? Owner.RemoveKey(ParentPath.Add(Fields[position - 1].Id))
+        : Owner.AddKeyAt(ParentPath);
+}

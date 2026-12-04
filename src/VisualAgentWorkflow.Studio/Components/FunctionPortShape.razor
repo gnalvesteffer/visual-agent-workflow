@@ -11,12 +11,12 @@
         <JsonObjectShapeEditor KeyPrefix="@($"in:{PortId}:")" Fields="fields"
                                EmptyHelp="A JSON input needs a shape: declare at least one field. Callers must pass one object with exactly these fields, and the body reads them with Get object field."
                                DeclaredHelp="Callers must pass one JSON object with exactly these fields. Fields are wired by their generated ID, so renaming never breaks a connection. Changing a shape saves a new version with a new content hash; workflows that pin an older revision keep working until you update the pin."
-                               Add="() => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.AddField(function, PortId))"
-                               Remove="fieldId => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.RemoveField(function, PortId, fieldId))"
-                               Move="move => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.MoveField(function, PortId, move.FieldId, move.Direction))"
-                               Rename="rename => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.RenameField(function, PortId, rename.FieldId, rename.Name))"
-                               ChangeType="change => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.SetFieldType(function, PortId, change.FieldId, change.Type, change.Element))"
-                               ChangeRequired="change => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.SetFieldRequired(function, PortId, change.FieldId, change.Required))" />
+                               Add="parentPath => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.AddField(function, PortId, parentPath))"
+                               Remove="fieldPath => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.RemoveField(function, PortId, fieldPath))"
+                               Move="move => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.MoveField(function, PortId, move.Path, move.Direction))"
+                               Rename="rename => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.RenameField(function, PortId, rename.Path, rename.Name))"
+                               ChangeType="change => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.SetFieldType(function, PortId, change.Path, change.Type, change.Element))"
+                               ChangeRequired="change => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.SetFieldRequired(function, PortId, change.Path, change.Required))" />
     }
     else
     {

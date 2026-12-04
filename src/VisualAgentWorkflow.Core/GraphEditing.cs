@@ -4,6 +4,9 @@ namespace VisualAgentWorkflow.Core;
 
 public sealed record WorkflowNodeDuplicationResult(WorkflowDefinition Definition, string NodeId);
 
+/// <summary>One leaf an object get node can read: its id path (top-level ID first), a display label joined with ›, and the leaf field.</summary>
+public sealed record ObjectGetLeafChoice(ImmutableArray<string> Path, string Label, JsonObjectFieldShape Field);
+
 /// <summary>Validated local edge edits. No topological order is treated as an execution sequence.</summary>
 public static partial class GraphEditing
 {
@@ -1408,13 +1411,40 @@ public static partial class GraphEditing
         return JsonObjectShapeFieldEditing.EditAt(fields, fieldPath.RemoveAt(fieldPath.Length - 1), level => edit(level, fieldPath[^1]));
     }
 
-    /// <summary>The fields an object get node can read: those of the shaped Input, or of the shaped child Output behind a workflow call, connected directly to its <c>in</c> pin.</summary>
-    public static ImmutableArray<JsonObjectFieldShape> ObjectGetFieldChoices(WorkflowDefinition definition, string nodeId)
+    private static ImmutableArray<JsonObjectFieldShape> ObjectGetSourceFields(WorkflowDefinition definition, string nodeId)
     {
         ArgumentNullException.ThrowIfNull(definition);
         var source = definition.Connections.Values.FirstOrDefault(edge => edge.Target.NodeId == nodeId && edge.Target.PortId == "in");
         return source is not null && JsonObjectShapes.SourceShape(definition, source.Source) is { } shape ? shape.Fields : [];
     }
+
+    /// <summary>The top-level fields an object get node can select directly: scalar and list fields of the shaped Input, or of the shaped child Output behind a workflow call, connected to its <c>in</c> pin. An object field is not directly selectable; its leaves are listed by <see cref="ObjectGetLeafChoices"/>.</summary>
+    public static ImmutableArray<JsonObjectFieldShape> ObjectGetFieldChoices(WorkflowDefinition definition, string nodeId) =>
+        [.. ObjectGetSourceFields(definition, nodeId).Where(field => field.Type != JsonObjectShapes.ObjectFieldType)];
+
+    /// <summary>
+    /// Every leaf (scalar or list field, at the top level or inside an object field) an object get node can read, in declaration order.
+    /// <see cref="ObjectGetLeafChoice.Path"/> is what <see cref="SetObjectGetPath"/> takes; <see cref="ObjectGetLeafChoice.Label"/> joins display names with ›, never ids.
+    /// </summary>
+    public static ImmutableArray<ObjectGetLeafChoice> ObjectGetLeafChoices(WorkflowDefinition definition, string nodeId)
+    {
+        static IEnumerable<ObjectGetLeafChoice> Leaves(ImmutableArray<JsonObjectFieldShape> fields, ImmutableArray<string> parent, string parentLabel)
+        {
+            foreach (var field in fields)
+            {
+                var label = parentLabel + field.Name.Trim();
+                var path = parent.Add(field.Id);
+                if (field is { Type: JsonObjectShapes.ObjectFieldType, Shape.Fields.IsDefault: false })
+                    foreach (var leaf in Leaves(field.Shape.Fields, path, label + " › ")) yield return leaf;
+                else if (field.Type != JsonObjectShapes.ObjectFieldType) yield return new(path, label, field);
+            }
+        }
+        return [.. Leaves(ObjectGetSourceFields(definition, nodeId), [], "")];
+    }
+
+    /// <summary>The id path (top-level field ID first) a get node currently reads; empty when it is not an object get.</summary>
+    public static ImmutableArray<string> ObjectGetAddress(NodeDefinition node) =>
+        node.ObjectGet is { } get ? [get.FieldId, .. get.Path is { IsDefault: false } steps ? steps : []] : [];
 
     /// <summary>Selects the top-level field an object get node reads; the output type is derived from the connected shape, never typed. An object field is not readable directly: use <see cref="SetObjectGetPath"/>.</summary>
     public static WorkflowDefinition SetObjectGetField(WorkflowDefinition definition, string nodeId, string fieldId) =>
@@ -1430,7 +1460,7 @@ public static partial class GraphEditing
         if (!definition.Nodes.TryGetValue(nodeId, out var node) || node.Type != NodeTypes.ObjectGet)
             throw new ArgumentException("Choose an object get node.", nameof(nodeId));
         JsonObjectShapeFieldEditing.RequirePath(fieldPath);
-        var choices = ObjectGetFieldChoices(definition, nodeId);
+        var choices = ObjectGetSourceFields(definition, nodeId);
         if (choices.FirstOrDefault(choice => choice.Id == fieldPath[0]) is null)
             throw new ArgumentException("Connect the node to an Input that declares this field first.", nameof(fieldPath));
         var leaf = JsonObjectShapeFieldEditing.Locate(choices, fieldPath);
