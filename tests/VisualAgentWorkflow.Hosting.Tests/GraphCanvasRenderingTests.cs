@@ -13,6 +13,116 @@ namespace VisualAgentWorkflow.Hosting.Tests;
 
 public sealed class GraphCanvasRenderingTests
 {
+    private static async Task<(HtmlRenderer Renderer, Func<Task<string>> Html, WorkflowGraphCanvas Canvas, WorkflowDefinition Definition, ConnectionDefinition Wire)> RenderConnectionCanvas(
+        Func<(string SourceId, string SourcePort, string TargetId, string TargetPort), Task> connect, Func<string, Task>? disconnect = null)
+    {
+        var definition = WorkflowTemplates.Create("uppercase");
+        var wire = definition.Connections.Values.First();
+        var layout = WorkflowLayout.Create(definition);
+        layout = layout with { Nodes = layout.Nodes.SetItem(wire.Source.NodeId, layout.Nodes[wire.Source.NodeId] with { Label = "Alpha step" })
+            .SetItem(wire.Target.NodeId, layout.Nodes[wire.Target.NodeId] with { Label = "Beta step" }) };
+        var services = new ServiceCollection().AddLogging().AddSingleton<Microsoft.JSInterop.IJSRuntime, NoopJsRuntime>().BuildServiceProvider();
+        var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        WorkflowGraphCanvas? canvas = null;
+        var root = await renderer.Dispatcher.InvokeAsync(() => renderer.BeginRenderingComponent<ComponentLifecycleTests.CaptureHost<WorkflowGraphCanvas>>(
+            ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["ChildParameters"] = new Dictionary<string, object?>
+                {
+                    [nameof(WorkflowGraphCanvas.Definition)] = definition,
+                    [nameof(WorkflowGraphCanvas.Layout)] = layout,
+                    [nameof(WorkflowGraphCanvas.NodeContent)] = (RenderFragment<string>)(id => builder => builder.AddContent(0, $"Summary {id}")),
+                    [nameof(WorkflowGraphCanvas.LayoutChanged)] = EventCallback.Factory.Create<WorkflowLayout>(new object(), _ => Task.CompletedTask),
+                    [nameof(WorkflowGraphCanvas.ConnectionRequested)] = EventCallback.Factory.Create<(string SourceId, string SourcePort, string TargetId, string TargetPort)>(new object(), connect),
+                    [nameof(WorkflowGraphCanvas.ConnectionDisconnectRequested)] = EventCallback.Factory.Create<string>(new object(), disconnect ?? (_ => Task.CompletedTask))
+                },
+                ["Capture"] = (Action<WorkflowGraphCanvas>)(component => canvas = component)
+            })));
+        await root.QuiescenceTask;
+        return (renderer, () => renderer.Dispatcher.InvokeAsync(root.ToHtmlString), canvas!, definition, wire);
+    }
+
+    private static string RegionText(string html, string attribute)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(html, "<p [^>]*" + attribute + "[^>]*>(.*?)</p>");
+        Assert.True(match.Success, attribute + " region missing");
+        return System.Net.WebUtility.HtmlDecode(System.Text.RegularExpressions.Regex.Replace(match.Groups[1].Value, "<[^>]+>|<!--.*?-->", ""));
+    }
+
+    [Fact]
+    public async Task ConnectionLiveRegionsArePermanentVisuallyHiddenAndSeparateFromTheDragHint()
+    {
+        var (renderer, html, _, _, _) = await RenderConnectionCanvas(_ => Task.CompletedTask);
+        await using var _ = renderer;
+        var page = await html();
+
+        var status = System.Text.RegularExpressions.Regex.Match(page, "<p [^>]*data-connection-status[^>]*>").Value;
+        Assert.Contains("role=\"status\"", status);
+        Assert.Contains("aria-live=\"polite\"", status);
+        Assert.Contains("aria-atomic=\"true\"", status);
+        Assert.Contains("vaw-visually-hidden", status);
+        Assert.DoesNotContain(" hidden", status);
+        var alert = System.Text.RegularExpressions.Regex.Match(page, "<p [^>]*data-connection-alert[^>]*>").Value;
+        Assert.Contains("role=\"alert\"", alert);
+        Assert.DoesNotContain(" hidden", alert);
+
+        var hint = System.Text.RegularExpressions.Regex.Match(page, "<p [^>]*data-pin-hint[^>]*>").Value;
+        Assert.Contains("aria-hidden=\"true\"", hint);
+        Assert.DoesNotContain("role=", hint);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(page, "data-pin-hint"));
+    }
+
+    [Fact]
+    public async Task ConnectPinsAnnouncesSuccessAndFailureWithNodeLabelsInTheLiveRegions()
+    {
+        var fail = false;
+        var (renderer, html, canvas, _, wire) = await RenderConnectionCanvas(_ => fail ? throw new ArgumentException("Cannot connect a text pin to a number pin. (Parameter 'target')") : Task.CompletedTask);
+        await using var _ = renderer;
+
+        await renderer.Dispatcher.InvokeAsync(() => canvas.ConnectPins(wire.Source.NodeId, wire.Source.PortId, wire.Target.NodeId, wire.Target.PortId));
+        var page = await html();
+        var success = RegionText(page, "data-connection-status");
+        Assert.StartsWith("Connected Alpha step ", success);
+        Assert.Contains(" to Beta step ", success);
+        Assert.DoesNotContain(wire.Source.NodeId, success);
+        Assert.Equal("", RegionText(page, "data-connection-alert"));
+
+        fail = true;
+        await renderer.Dispatcher.InvokeAsync(() => canvas.ConnectPins(wire.Source.NodeId, wire.Source.PortId, wire.Target.NodeId, wire.Target.PortId));
+        page = await html();
+        Assert.Equal("Cannot connect a text pin to a number pin.", RegionText(page, "data-connection-alert"));
+        Assert.Equal("", RegionText(page, "data-connection-status"));
+    }
+
+    [Fact]
+    public async Task RepeatedIdenticalConnectionMessagesRenderAsAFreshNodeSoTheyAreAnnouncedAgain()
+    {
+        var (renderer, html, canvas, _, wire) = await RenderConnectionCanvas(_ => Task.CompletedTask);
+        await using var _ = renderer;
+        await renderer.Dispatcher.InvokeAsync(() => canvas.ConnectPins(wire.Source.NodeId, wire.Source.PortId, wire.Target.NodeId, wire.Target.PortId));
+        var first = await html();
+        await renderer.Dispatcher.InvokeAsync(() => canvas.ConnectPins(wire.Source.NodeId, wire.Source.PortId, wire.Target.NodeId, wire.Target.PortId));
+        var second = await html();
+
+        Assert.Equal(RegionText(first, "data-connection-status"), RegionText(second, "data-connection-status"));
+        var firstKey = typeof(WorkflowGraphCanvas).GetField("announcementSequence", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(canvas);
+        Assert.Equal(2, firstKey);
+    }
+
+    [Fact]
+    public async Task DisconnectWireAnnouncesTheResultWithoutIds()
+    {
+        var (renderer, html, canvas, definition, wire) = await RenderConnectionCanvas(_ => Task.CompletedTask);
+        await using var _ = renderer;
+        var key = definition.Connections.First().Key;
+        var wireId = WorkflowSchemaVersions.UsesExplicitGraph(definition) ? $"data:{key}" : key;
+        await renderer.Dispatcher.InvokeAsync(() => canvas.DisconnectWire(wireId));
+        var text = RegionText(await html(), "data-connection-status");
+        Assert.StartsWith("Disconnected Alpha step ", text);
+        Assert.Contains(" from Beta step ", text);
+        Assert.DoesNotContain(wire.Source.NodeId, text);
+    }
+
     [Fact]
     public async Task InputsInspectorShowsBindingStateForEachDataPin()
     {

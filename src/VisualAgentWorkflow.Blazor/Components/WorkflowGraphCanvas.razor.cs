@@ -498,12 +498,58 @@ public partial class WorkflowGraphCanvas
         {
             await ConnectionRequested.InvokeAsync((sourceId, sourcePort, targetId, targetPort));
             pinHintText = "Connection updated.";
+            Announce($"Connected {PinLabel(sourceId, sourcePort)} to {PinLabel(targetId, targetPort)}.", failure: false);
         }
         catch (ArgumentException exception)
         {
             pinHintText = exception.Message;
+            Announce(FailureText(exception), failure: true);
         }
         await InvokeAsync(StateHasChanged);
+    }
+
+    /// <summary>Disconnects a wire through the host callback and announces the result through the connection live regions.</summary>
+    public async Task DisconnectWire(string wireId)
+    {
+        if (disposed || Disabled || !CanEdit) return;
+        var connection = FindConnection(wireId);
+        var summary = connection is null ? "wire" : $"{PinLabel(connection.Definition.Source.NodeId, connection.Definition.Source.PortId)} from {PinLabel(connection.Definition.Target.NodeId, connection.Definition.Target.PortId)}";
+        try
+        {
+            await ConnectionDisconnectRequested.InvokeAsync(wireId);
+            Announce($"Disconnected {summary}.", failure: false);
+        }
+        catch (ArgumentException exception)
+        {
+            Announce(FailureText(exception), failure: true);
+        }
+        await InvokeAsync(StateHasChanged);
+    }
+
+    // A live region announces only changes. Each message renders in a span keyed by a new sequence number, so the browser
+    // removes and inserts a text node even when the same message repeats, and a screen reader announces it again.
+    private string statusMessage = "", alertMessage = "";
+    private int announcementSequence;
+    private string statusKey => $"status-{announcementSequence}";
+    private string alertKey => $"alert-{announcementSequence}";
+
+    private void Announce(string message, bool failure)
+    {
+        announcementSequence++;
+        statusMessage = failure ? "" : message;
+        alertMessage = failure ? message : "";
+    }
+
+    private string FailureText(ArgumentException exception) => IssueLocation.Humanize(ArgumentGuidance.Of(exception), Definition, Layout);
+
+    private string NodeLabel(string id) => Definition.Nodes.ContainsKey(id) && Layout.Nodes.ContainsKey(id) ? Title(id) : "a step";
+
+    private string PinLabel(string nodeId, string portId)
+    {
+        var name = Definition.Nodes.TryGetValue(nodeId, out var node)
+            ? Ports(node).FirstOrDefault(port => port.Id == portId)?.DisplayName ?? portId
+            : portId;
+        return $"{NodeLabel(nodeId)} {name}";
     }
 
     [JSInvokable]

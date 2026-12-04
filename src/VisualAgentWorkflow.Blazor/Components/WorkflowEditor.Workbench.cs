@@ -1066,7 +1066,22 @@ public partial class WorkflowEditor
     private async Task Disconnect(string connectionId, GraphContextRequest context)
     {
         await CloseMenu(context);
+        if (canvas is not null) await canvas.DisconnectWire(connectionId);
+        else await Edit(() => GraphEditing.Disconnect(Definition, connectionId));
+    }
+
+    // Edit reports a rejected edit through the editor error banner and does not throw, so the canvas would announce success.
+    // These wrappers rethrow the rejection so the canvas announces a failure instead.
+    private async Task ConnectFromCanvas((string SourceId, string SourcePort, string TargetId, string TargetPort) pins)
+    {
+        await Edit(() => GraphEditing.ConnectPins(Definition, pins.SourceId, pins.SourcePort, pins.TargetId, pins.TargetPort));
+        if (error is not null) throw new ArgumentException(error);
+    }
+
+    private async Task DisconnectFromCanvas(string connectionId)
+    {
         await Edit(() => GraphEditing.Disconnect(Definition, connectionId));
+        if (error is not null) throw new ArgumentException(error);
     }
 
     private WorkflowLayout PlaceAddedNodes(WorkflowDefinition next, WorkflowLayout presentation, string[] added, GraphContextRequest? context, PortReference? insertion)
