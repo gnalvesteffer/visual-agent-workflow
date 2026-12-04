@@ -15,8 +15,8 @@
     --vaw-color-text: #cccccc;
     --vaw-color-muted: #9da5ac;
     --vaw-color-border: #383838;
-    --vaw-color-control-border: #70787e;
-    --vaw-color-focus: #007fd4;
+    --vaw-color-control-border: #788087;
+    --vaw-color-focus: #0083da;
     --vaw-color-accent: #4fc1ff;
     --vaw-color-primary: #0e639c;
     --vaw-color-on-primary: #ffffff;
@@ -70,7 +70,7 @@
     --vaw-color-on-primary: #ffffff;
     --vaw-color-selected: #eaf2fc;
     --vaw-color-success: #177232;
-    --vaw-color-error: #cf222e;
+    --vaw-color-error: #cd222e;
     --vaw-color-error-text: #7f1d1d;
     --vaw-color-warning: #8a5c00;
     --vaw-color-danger-surface: #fff1f0;
@@ -82,7 +82,7 @@
     --vaw-graph-color-text: #202a33;
     --vaw-graph-color-muted: #52616d;
     --vaw-graph-color-border: #c8d2da;
-    --vaw-graph-color-control-border: #82919d;
+    --vaw-graph-color-control-border: #798996;
     --vaw-graph-color-focus: #0969da;
     --vaw-graph-color-accent: #0860c4;
     --vaw-graph-color-primary: #0969da;
@@ -99,10 +99,10 @@
     --vaw-color-control: #2d2d30;
     --vaw-color-control-hover: #37373d;
     --vaw-color-text: #d4d4d4;
-    --vaw-color-muted: #a0a0a0;
+    --vaw-color-muted: #b1b1b1;
     --vaw-color-border: #3e3e42;
-    --vaw-color-control-border: #686868;
-    --vaw-color-focus: #007fd4;
+    --vaw-color-control-border: #909090;
+    --vaw-color-focus: #0094f7;
     --vaw-color-accent: #4fc1ff;
     --vaw-color-primary: #0e639c;
     --vaw-color-on-primary: #ffffff;
@@ -113,14 +113,14 @@
     --vaw-color-warning: #cca700;
     --vaw-color-danger-surface: #382322;
     --vaw-color-info-surface: #1d2b34;
-    --vaw-color-code: #ce9178;
+    --vaw-color-code: #cf9279;
     --vaw-graph-color-canvas: #1e1e1e;
     --vaw-graph-color-surface: #252526;
     --vaw-graph-color-control: #2d2d30;
     --vaw-graph-color-text: #d4d4d4;
     --vaw-graph-color-muted: #a0a0a0;
     --vaw-graph-color-border: #3e3e42;
-    --vaw-graph-color-control-border: #686868;
+    --vaw-graph-color-control-border: #767676;
     --vaw-graph-color-focus: #007fd4;
     --vaw-graph-color-accent: #4fc1ff;
     --vaw-graph-color-primary: #0e639c;
@@ -137,34 +137,34 @@
     --vaw-color-control: #0c414d;
     --vaw-color-control-hover: #15515c;
     --vaw-color-text: #eee8d5;
-    --vaw-color-muted: #93a1a1;
+    --vaw-color-muted: #a1adad;
     --vaw-color-border: #586e75;
     --vaw-color-control-border: #839496;
     --vaw-color-focus: #2aa198;
-    --vaw-color-accent: #2aa198;
+    --vaw-color-accent: #3fcdc2;
     --vaw-color-primary: #005f87;
     --vaw-color-on-primary: #ffffff;
     --vaw-color-selected: #0b4652;
-    --vaw-color-success: #859900;
-    --vaw-color-error: #dc322f;
+    --vaw-color-success: #acc600;
+    --vaw-color-error: #f0a7a6;
     --vaw-color-error-text: #ffaaa7;
-    --vaw-color-warning: #b58900;
+    --vaw-color-warning: #eab100;
     --vaw-color-danger-surface: #382a2b;
     --vaw-color-info-surface: #073642;
-    --vaw-color-code: #b58900;
+    --vaw-color-code: #eab100;
     --vaw-graph-color-canvas: #002b36;
     --vaw-graph-color-surface: #073642;
     --vaw-graph-color-control: #0c414d;
     --vaw-graph-color-text: #eee8d5;
-    --vaw-graph-color-muted: #93a1a1;
+    --vaw-graph-color-muted: #9ba8a8;
     --vaw-graph-color-border: #586e75;
     --vaw-graph-color-control-border: #839496;
     --vaw-graph-color-focus: #2aa198;
-    --vaw-graph-color-accent: #2aa198;
+    --vaw-graph-color-accent: #30b8ad;
     --vaw-graph-color-primary: #005f87;
-    --vaw-graph-color-success: #859900;
-    --vaw-graph-color-error: #dc322f;
-    --vaw-graph-color-warning: #b58900;
+    --vaw-graph-color-success: #99af00;
+    --vaw-graph-color-error: #eb8a88;
+    --vaw-graph-color-warning: #d09d00;
     --vaw-graph-color-grid: #93a1a118;
 }
 
@@ -177,14 +177,14 @@
     --vaw-color-text: #eceff4;
     --vaw-color-muted: #d8dee9;
     --vaw-color-border: #4c566a;
-    --vaw-color-control-border: #697586;
+    --vaw-color-control-border: #909aa8;
     --vaw-color-focus: #88c0d0;
-    --vaw-color-accent: #88c0d0;
+    --vaw-color-accent: #aad2dd;
     --vaw-color-primary: #4c6e99;
     --vaw-color-on-primary: #ffffff;
     --vaw-color-selected: #434c5e;
-    --vaw-color-success: #a3be8c;
-    --vaw-color-error: #bf616a;
+    --vaw-color-success: #bed1ae;
+    --vaw-color-error: #e6c2c6;
     --vaw-color-error-text: #ffb8bf;
     --vaw-color-warning: #ebcb8b;
     --vaw-color-danger-surface: #49343b;
@@ -196,12 +196,12 @@
     --vaw-graph-color-text: #eceff4;
     --vaw-graph-color-muted: #d8dee9;
     --vaw-graph-color-border: #4c566a;
-    --vaw-graph-color-control-border: #697586;
+    --vaw-graph-color-control-border: #909aa8;
     --vaw-graph-color-focus: #88c0d0;
-    --vaw-graph-color-accent: #88c0d0;
+    --vaw-graph-color-accent: #91c5d3;
     --vaw-graph-color-primary: #4c6e99;
-    --vaw-graph-color-success: #a3be8c;
-    --vaw-graph-color-error: #bf616a;
+    --vaw-graph-color-success: #abc496;
+    --vaw-graph-color-error: #dfb1b5;
     --vaw-graph-color-warning: #ebcb8b;
     --vaw-graph-color-grid: #d8dee918;
 }
@@ -215,14 +215,14 @@
     --vaw-color-text: #f8f8f2;
     --vaw-color-muted: #cfcfc2;
     --vaw-color-border: #49483e;
-    --vaw-color-control-border: #75715e;
+    --vaw-color-control-border: #8c8770;
     --vaw-color-focus: #66d9ef;
     --vaw-color-accent: #a6e22e;
     --vaw-color-primary: #75715e;
     --vaw-color-on-primary: #ffffff;
     --vaw-color-selected: #3e3d32;
     --vaw-color-success: #a6e22e;
-    --vaw-color-error: #ff5b7f;
+    --vaw-color-error: #ff98af;
     --vaw-color-error-text: #ffb6c5;
     --vaw-color-warning: #e6db74;
     --vaw-color-danger-surface: #402b31;
@@ -234,12 +234,12 @@
     --vaw-graph-color-text: #f8f8f2;
     --vaw-graph-color-muted: #cfcfc2;
     --vaw-graph-color-border: #49483e;
-    --vaw-graph-color-control-border: #75715e;
+    --vaw-graph-color-control-border: #8c8770;
     --vaw-graph-color-focus: #66d9ef;
     --vaw-graph-color-accent: #a6e22e;
     --vaw-graph-color-primary: #75715e;
     --vaw-graph-color-success: #a6e22e;
-    --vaw-graph-color-error: #ff5b7f;
+    --vaw-graph-color-error: #ff7e9a;
     --vaw-graph-color-warning: #e6db74;
     --vaw-graph-color-grid: #cfcfc218;
 }
@@ -253,14 +253,14 @@
     --vaw-color-text: #eee9d9;
     --vaw-color-muted: #b5b09f;
     --vaw-color-border: #47443a;
-    --vaw-color-control-border: #766f5f;
+    --vaw-color-control-border: #817a68;
     --vaw-color-focus: #ffbd32;
     --vaw-color-accent: #19dfbd;
     --vaw-color-primary: #96331f;
     --vaw-color-on-primary: #fff5df;
     --vaw-color-selected: #34311e;
     --vaw-color-success: #57e5a1;
-    --vaw-color-error: #ff684b;
+    --vaw-color-error: #ff6d51;
     --vaw-color-error-text: #ffc0ad;
     --vaw-color-warning: #ffc23a;
     --vaw-color-danger-surface: #3d211b;
@@ -563,6 +563,8 @@
 .vaw-project-create input:focus-visible { border-color: var(--vaw-color-focus); outline: 2px solid var(--vaw-color-focus); outline-offset: 1px; }
 .vaw-button-link { display: inline-flex; align-items: center; margin: .25rem .5rem .25rem 0; padding: .55rem .75rem; border: 1px solid var(--vaw-color-control-border); border-radius: .35rem; color: var(--vaw-color-text); text-decoration: none; }
 .vaw-button-link.vaw-primary { border-color: var(--vaw-color-primary); color: var(--vaw-color-on-primary); }
+/* Fields without a dedicated rule would otherwise keep the native border (about 2.7:1 on Nord surfaces); :where keeps every specific rule above this one winning. */
+:where(.vaw-app) :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]), textarea, select) { border: 1px solid var(--vaw-color-control-border); border-radius: .3rem; }
 /* Contrast audit: native placeholder grey is 3.9:1 on the dark canvas and 4.2:1 on the light one; use the muted text token (AA) instead. */
 .vaw-app :is(input, textarea)::placeholder { color: var(--vaw-color-muted); opacity: 1; }
 /* Target size (WCAG 2.5.8): form fields keep at least 24 CSS px of height even in compact cards. */

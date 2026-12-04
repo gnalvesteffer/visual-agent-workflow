@@ -785,3 +785,17 @@
 /* The shared close and primary buttons draw their edge in a colour close to the dialog surface; this dialog gives both a boundary that reaches 3:1 (WCAG 1.4.11). */
 .vaw-connect-pin-dialog .vaw-dialog-close, .vaw-connect-pin-dialog .vaw-primary { border-color: var(--vaw-muted); }
 .vaw-connect-pin-risk { margin: 0; padding: var(--vaw-space-2) var(--vaw-space-3); border: 1px solid var(--vaw-border-strong); border-radius: var(--vaw-control-radius); background: var(--vaw-canvas); overflow-wrap: anywhere; }
+
+/* Forced colors: state cues that rely on border colour, background or box-shadow alone are replaced with system-colour outlines. */
+@media (forced-colors: active) {
+    .vaw-history button[aria-pressed="true"], .vaw-workspace-views button[aria-pressed="true"], .vaw-workflow-map li button[aria-pressed="true"],
+    .vaw-bottom-tray > nav button[aria-pressed="true"], .vaw-breakpoint-button[aria-pressed="true"],
+    .vaw-secondary.vaw-selected, .vaw-node-drag[aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+    .vaw-node-multi-selected article { outline-color: Highlight; }
+    .vaw-wire:hover, .vaw-wire-selected { stroke: Highlight; }
+    .vaw-socket-drop-target { border-color: Highlight !important; outline: 2px solid Highlight; }
+    .vaw-selection-box { border-color: Highlight; background: transparent; }
+    .vaw-canvas-viewport:focus-visible, .vaw-pane-resizer:focus-visible { outline-color: Highlight; }
+    .vaw-pane-resizer { outline: 1px solid ButtonText; outline-offset: -1px; }
+    .vaw-pane-resizer:focus-visible { outline: 2px solid Highlight; }
+}

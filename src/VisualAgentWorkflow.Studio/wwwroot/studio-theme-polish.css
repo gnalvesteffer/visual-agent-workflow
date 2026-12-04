@@ -25,7 +25,7 @@
     --vaw-color-text: #e6edf3;
     --vaw-color-muted: #9da7b3;
     --vaw-color-border: #30363d;
-    --vaw-color-control-border: #484f58;
+    --vaw-color-control-border: #6c7684;
     --vaw-color-focus: #58a6ff;
     --vaw-color-accent: #58a6ff;
     --vaw-color-primary: #0969da;
@@ -44,7 +44,7 @@
     --vaw-graph-color-text: #e6edf3;
     --vaw-graph-color-muted: #9da7b3;
     --vaw-graph-color-border: #30363d;
-    --vaw-graph-color-control-border: #484f58;
+    --vaw-graph-color-control-border: #66707d;
     --vaw-graph-color-focus: #58a6ff;
     --vaw-graph-color-accent: #58a6ff;
     --vaw-graph-color-primary: #0969da;
@@ -66,11 +66,11 @@
     --vaw-color-border: #d1d9e0;
     --vaw-color-control-border: #818b98;
     --vaw-color-focus: #0969da;
-    --vaw-color-accent: #0969da;
+    --vaw-color-accent: #0967d6;
     --vaw-color-primary: #0969da;
     --vaw-color-on-primary: #ffffff;
     --vaw-color-selected: #ddf4ff;
-    --vaw-color-success: #1a7f37;
+    --vaw-color-success: #197c36;
     --vaw-color-error: #cf222e;
     --vaw-color-error-text: #82071e;
     --vaw-color-warning: #7d4e00;
@@ -83,11 +83,11 @@
     --vaw-graph-color-text: #1f2328;
     --vaw-graph-color-muted: #59636e;
     --vaw-graph-color-border: #d1d9e0;
-    --vaw-graph-color-control-border: #818b98;
+    --vaw-graph-color-control-border: #7f8996;
     --vaw-graph-color-focus: #0969da;
-    --vaw-graph-color-accent: #0969da;
+    --vaw-graph-color-accent: #0967d6;
     --vaw-graph-color-primary: #0969da;
-    --vaw-graph-color-success: #1a7f37;
+    --vaw-graph-color-success: #197c36;
     --vaw-graph-color-error: #cf222e;
     --vaw-graph-color-warning: #7d4e00;
     --vaw-graph-color-grid: #59636e20;
@@ -103,14 +103,14 @@
     --vaw-color-text: #f8f8f2;
     --vaw-color-muted: #c2c4d0;
     --vaw-color-border: #44475a;
-    --vaw-color-control-border: #777b91;
+    --vaw-color-control-border: #9194a6;
     --vaw-color-focus: #8be9fd;
     --vaw-color-accent: #8be9fd;
     --vaw-color-primary: #44475a;
     --vaw-color-on-primary: #ffffff;
     --vaw-color-selected: #44475a;
     --vaw-color-success: #50fa7b;
-    --vaw-color-error: #ff6e6e;
+    --vaw-color-error: #ff9b9b;
     --vaw-color-error-text: #ffb8b8;
     --vaw-color-warning: #f1fa8c;
     --vaw-color-danger-surface: #492f3b;
@@ -122,12 +122,12 @@
     --vaw-graph-color-text: #f8f8f2;
     --vaw-graph-color-muted: #c2c4d0;
     --vaw-graph-color-border: #44475a;
-    --vaw-graph-color-control-border: #777b91;
+    --vaw-graph-color-control-border: #85889c;
     --vaw-graph-color-focus: #8be9fd;
     --vaw-graph-color-accent: #8be9fd;
     --vaw-graph-color-primary: #44475a;
     --vaw-graph-color-success: #50fa7b;
-    --vaw-graph-color-error: #ff6e6e;
+    --vaw-graph-color-error: #ff8484;
     --vaw-graph-color-warning: #f1fa8c;
     --vaw-graph-color-grid: #c2c4d01c;
 }
@@ -142,7 +142,7 @@
     --vaw-color-text: #e7f3ff;
     --vaw-color-muted: #b4c5dc;
     --vaw-color-border: #263b57;
-    --vaw-color-control-border: #58708e;
+    --vaw-color-control-border: #617b9c;
     --vaw-color-focus: #60f6ff;
     --vaw-color-accent: #60f6ff;
     --vaw-color-primary: #006e80;
@@ -798,7 +798,9 @@
 
 .vaw-sr-only { position: absolute; inline-size: 1px; block-size: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .vaw-project-tree-filter { position: relative; display: flex; align-items: center; gap: .4rem; min-inline-size: 0; margin: .4rem .35rem .5rem; padding-inline: .5rem; min-block-size: 1.9rem; border: 1px solid var(--vaw-color-control-border); border-radius: .25rem; background: var(--vaw-color-canvas); color: var(--vaw-color-muted); }
-.vaw-project-tree-filter:focus-within { border-color: var(--vaw-color-focus); }
+.vaw-project-tree-filter:focus-within { border-color: var(--vaw-color-focus); outline: 2px solid var(--vaw-color-focus); outline-offset: 1px; }
+/* The wrapper carries the focus ring, so the glow themes must not add a translucent halo to the borderless input. */
+:root .vaw-app .vaw-project-tree-filter input:focus-visible { box-shadow: none; }
 .vaw-project-tree-filter > svg { flex: 0 0 .9rem; inline-size: .9rem; block-size: .9rem; fill: none; stroke: currentColor; stroke-width: 1.6; }
 .vaw-project-tree-filter input { flex: 1 1 auto; min-inline-size: 0; inline-size: 0; block-size: 1.7rem; padding: 0; border: 0; outline: 0; background: transparent; color: var(--vaw-color-text); font: inherit; font-size: .72rem; }
 .vaw-project-tree-filter input::placeholder { color: var(--vaw-color-muted); opacity: 1; }
@@ -839,3 +841,27 @@
 .vaw-discard-dialog::backdrop { background: #0007; }
 .vaw-discard-dialog h2 { font-size: 1rem; margin-block-start: 0; }
 .vaw-discard-dialog .vaw-controls { justify-content: flex-end; gap: .5rem; }
+
+/* Forced colors (Windows High Contrast): box-shadow and background-only state cues disappear, so selected and
+   active states fall back to system-colour outlines and borders. Static review; see Decision 0082 follow-up notes. */
+@media (forced-colors: active) {
+    .vaw-studio-navigation a[aria-current="page"],
+    .vaw-ide-activitybar > a.is-active,
+    .vaw-ide-document-tabs a[aria-current="page"],
+    .vaw-file-tab.is-active,
+    .vaw-project-tab.is-active,
+    .vaw-workflow-document-tab:has([aria-current="page"]),
+    .vaw-studio-in-ide .vaw-workflow-document-tabs > button[aria-current="page"],
+    .vaw-studio-in-ide .vaw-bottom-tray > nav > button[aria-pressed="true"],
+    .vaw-folder-workflow-document .vaw-bottom-tray > nav > button[aria-selected="true"],
+    .vaw-studio-in-ide .vaw-inspector-tabs button[aria-pressed="true"],
+    .vaw-studio-in-ide .vaw-canvas-toolbar [data-canvas-mode][aria-pressed="true"],
+    .vaw-explorer-file.is-selected,
+    .vaw-project-tree-file.is-selected,
+    .vaw-ide-run-table tr[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; box-shadow: none; }
+    .vaw-project-tab.is-drop-target, .vaw-file-tab.is-drop-target, .vaw-workflow-document-tab.is-drop-target { outline: 2px dashed Highlight; outline-offset: -2px; }
+    .vaw-project-tree-filter:focus-within { outline-color: Highlight; }
+    .vaw-canvas-minimap rect.vaw-minimap-node { fill: Canvas; stroke: CanvasText; }
+    .vaw-canvas-minimap rect.vaw-minimap-node.is-selected { fill: Highlight; }
+    .vaw-canvas-minimap rect.vaw-minimap-viewport { fill: none; stroke: Highlight; }
+}
