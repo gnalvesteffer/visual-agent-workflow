@@ -2403,8 +2403,8 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 ?? throw new GraphDataEvaluationException(nodeId, "Object get requires a shaped JSON source.",
                     new InvalidOperationException("The source declares no object shape."));
             var json = ResolveJsonInput(nodeId, "in", evaluated, cache, active);
-            if (!JsonObjectShapes.TryReadField(shape, json, configuration.FieldId, out var value, out var error))
-                throw new GraphDataEvaluationException(nodeId, $"Object get could not read field '{configuration.FieldId}': {error}",
+            if (!JsonObjectShapes.TryReadField(shape, json, configuration.FieldId, configuration.Path, out var value, out var error))
+                throw new GraphDataEvaluationException(nodeId, $"Object get could not read field '{JsonObjectShapes.GetLabel(configuration)}': {error}",
                     new InvalidOperationException(error));
             return new ExplicitGraphValue(configuration.DataType, value!);
         }

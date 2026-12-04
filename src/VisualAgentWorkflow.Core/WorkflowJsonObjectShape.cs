@@ -21,14 +21,30 @@ public sealed record JsonObjectFieldShape(
     /// </summary>
     [JsonPropertyName("element"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Element { get; init; }
+
+    /// <summary>
+    /// The nested closed shape of a <see cref="JsonObjectShapes.ObjectFieldType"/> field (one level of nesting, depth at most
+    /// <see cref="JsonObjectShapeLimits.MaximumShapeDepth"/>); null on every other field. Declared after <see cref="Element"/> and
+    /// init-only so a null value is omitted and every existing shape keeps its bytes and hash; an older strict reader rejects the
+    /// unknown member instead of reading the object as a scalar (Decision 0082, nested object fields).
+    /// </summary>
+    [JsonPropertyName("shape"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonObjectShape? Shape { get; init; }
 }
 
 /// <summary>
-/// Closed-object annotation for a <c>json</c> boundary: 1 to <see cref="JsonObjectShapeLimits.MaximumFields"/> flat fields, each a
-/// scalar or an array of one scalar type. The wire type stays <c>json</c>; the shape is an additional constraint checked where a value enters the graph.
+/// Closed-object annotation for a <c>json</c> boundary: 1 to <see cref="JsonObjectShapeLimits.MaximumFields"/> fields per level, each a
+/// scalar, an array of one scalar type, or (one level down only) a nested object with its own shape. The wire type stays <c>json</c>;
+/// the shape is an additional constraint checked where a value enters the graph. Equality is structural (field order and content).
 /// </summary>
 public sealed record JsonObjectShape(
-    [property: JsonPropertyName("fields"), JsonRequired] ImmutableArray<JsonObjectFieldShape> Fields);
+    [property: JsonPropertyName("fields"), JsonRequired] ImmutableArray<JsonObjectFieldShape> Fields)
+{
+    public bool Equals(JsonObjectShape? other) =>
+        other is not null && (Fields.IsDefault ? other.Fields.IsDefault : !other.Fields.IsDefault && Fields.SequenceEqual(other.Fields));
+
+    public override int GetHashCode() => Fields.IsDefault ? 0 : Fields.Aggregate(17, (hash, field) => HashCode.Combine(hash, field));
+}
 
 public static class JsonObjectShapeLimits
 {
@@ -37,6 +53,13 @@ public static class JsonObjectShapeLimits
     public const int MaximumNameCharacters = JsonProjectionLimits.MaximumNameCharacters;
     public const int MaximumPayloadCharacters = JsonProjectionLimits.MaximumPayloadCharacters;
     public const int MaximumDepth = 32;
+    /// <summary>Most levels of a shape: the top level is 1 and one nested object field level is 2, so objects never nest in objects.</summary>
+    public const int MaximumShapeDepth = 2;
+    /// <summary>
+    /// Most leaf fields across every level of one shape. A leaf is a scalar field or a scalar-array field (an array is one leaf);
+    /// an object field is a container and never counts, only the leaves inside it do.
+    /// </summary>
+    public const int MaximumLeafFields = 64;
     /// <summary>Most items an array field may hold.</summary>
     public const int MaximumArrayItems = WorkflowJsonArrayLimits.MaximumItems;
 }
@@ -46,6 +69,9 @@ public static class JsonObjectShapes
 {
     /// <summary>The one non-scalar field type string; the element type travels in <see cref="JsonObjectFieldShape.Element"/>, never in this string.</summary>
     public const string ArrayFieldType = "array";
+
+    /// <summary>The nested-object field type string; the nested fields travel in <see cref="JsonObjectFieldShape.Shape"/>. Never a scalar, element or get type.</summary>
+    public const string ObjectFieldType = "object";
 
     /// <summary>A scalar field type or scalar array element type: string, integer, number or boolean.</summary>
     public static bool IsFieldType(string? type) =>
@@ -59,23 +85,36 @@ public static class JsonObjectShapes
     /// field. Null for a malformed array field (no valid element).
     /// </summary>
     public static string? WireType(JsonObjectFieldShape field) =>
-        field.Type == ArrayFieldType ? (IsFieldType(field.Element) ? WorkflowDataTypes.ArrayOf(field.Element!) : null) : field.Type;
+        field.Type == ArrayFieldType ? (IsFieldType(field.Element) ? WorkflowDataTypes.ArrayOf(field.Element!) : null) :
+        field.Type == ObjectFieldType ? null : field.Type;
+
+    /// <summary>True for a field that carries a nested shape.</summary>
+    public static bool IsObjectField(JsonObjectFieldShape? field) => field is { Type: ObjectFieldType, Shape: not null };
 
     /// <summary>A type a get node may declare: a scalar or an array of one scalar (never array&lt;json&gt;).</summary>
     public static bool IsGetDataType(string? type) =>
         IsFieldType(type) || WorkflowDataTypes.TryGetArrayElementType(type, out var element) && IsFieldType(element);
 
     /// <summary>Why a type and element pair cannot declare a field, or null when it can (used by readers, validation and editing).</summary>
-    public static string? FieldTypeProblem(string fieldId, string? type, string? element)
+    public static string? FieldTypeProblem(string fieldId, string? type, string? element) => FieldTypeProblem(fieldId, type, element, null);
+
+    /// <summary>As the three-argument form, also checking the nested <paramref name="shape"/>: required by an object, forbidden on anything else.</summary>
+    public static string? FieldTypeProblem(string fieldId, string? type, string? element, JsonObjectShape? shape)
     {
         if (type == ArrayFieldType)
         {
             if (element is null) return $"Field '{fieldId}' is an array and requires an element type; use string, integer, number or boolean.";
             if (!IsFieldType(element)) return $"Field '{fieldId}' has unsupported element type '{element}'; use string, integer, number or boolean.";
-            return null;
+            return shape is null ? null : $"Field '{fieldId}' declares a shape but is not an object.";
         }
-        if (!IsFieldType(type)) return $"Field '{fieldId}' has unsupported type '{type}'; use string, integer, number or boolean.";
-        return element is null ? null : $"Field '{fieldId}' declares an element type but is not an array.";
+        if (type == ObjectFieldType)
+        {
+            if (element is not null) return $"Field '{fieldId}' declares an element type but is not an array.";
+            return shape is null ? $"Field '{fieldId}' is an object and requires a shape." : null;
+        }
+        if (!IsFieldType(type)) return $"Field '{fieldId}' has unsupported type '{type}'; use string, integer, number, boolean, array or object.";
+        if (element is not null) return $"Field '{fieldId}' declares an element type but is not an array.";
+        return shape is null ? null : $"Field '{fieldId}' declares a shape but is not an object.";
     }
 
     /// <summary>A stable field ID starts with an ASCII letter and continues with ASCII letters, digits, '-' or '_'.</summary>
@@ -86,8 +125,17 @@ public static class JsonObjectShapes
         return true;
     }
 
-    /// <summary>Returns the first structural problem with a shape, or null when the shape is well formed.</summary>
+    /// <summary>
+    /// Returns the first structural problem with a shape, or null when the shape is well formed: 1 to 32 fields per level, depth at most
+    /// <see cref="JsonObjectShapeLimits.MaximumShapeDepth"/>, at most <see cref="JsonObjectShapeLimits.MaximumLeafFields"/> leaf fields in total.
+    /// </summary>
     public static string? Validate(JsonObjectShape? shape)
+    {
+        var leaves = 0;
+        return ValidateLevel(shape, 1, string.Empty, ref leaves);
+    }
+
+    private static string? ValidateLevel(JsonObjectShape? shape, int depth, string prefix, ref int leaves)
     {
         if (shape is null || shape.Fields.IsDefault) return "A JSON object shape requires a field list.";
         if (shape.Fields.Length is 0 or > JsonObjectShapeLimits.MaximumFields)
@@ -96,12 +144,21 @@ public static class JsonObjectShapes
         foreach (var field in shape.Fields)
         {
             if (field is null) return "A JSON object shape field cannot be null.";
+            var label = prefix + field.Id;
             if (!IsValidFieldId(field.Id))
-                return $"Field ID '{field.Id}' must be 1 to {JsonObjectShapeLimits.MaximumIdCharacters} ASCII letters, digits, '-' or '_' and start with a letter.";
-            if (!ids.Add(field.Id)) return $"Field ID '{field.Id}' is declared more than once.";
+                return $"Field ID '{label}' must be 1 to {JsonObjectShapeLimits.MaximumIdCharacters} ASCII letters, digits, '-' or '_' and start with a letter.";
+            if (!ids.Add(field.Id)) return $"Field ID '{label}' is declared more than once.";
             if (string.IsNullOrWhiteSpace(field.Name) || field.Name.Length > JsonObjectShapeLimits.MaximumNameCharacters)
-                return $"Field '{field.Id}' needs a display name of 1 to {JsonObjectShapeLimits.MaximumNameCharacters} characters.";
-            if (FieldTypeProblem(field.Id, field.Type, field.Element) is { } typeProblem) return typeProblem;
+                return $"Field '{label}' needs a display name of 1 to {JsonObjectShapeLimits.MaximumNameCharacters} characters.";
+            if (FieldTypeProblem(label, field.Type, field.Element, field.Shape) is { } typeProblem) return typeProblem;
+            if (field.Type == ObjectFieldType)
+            {
+                if (depth >= JsonObjectShapeLimits.MaximumShapeDepth)
+                    return $"Field '{label}' nests deeper than {JsonObjectShapeLimits.MaximumShapeDepth} levels; an object field cannot contain another object field.";
+                if (ValidateLevel(field.Shape, depth + 1, label + ".", ref leaves) is { } nestedProblem) return nestedProblem;
+            }
+            else if (++leaves > JsonObjectShapeLimits.MaximumLeafFields)
+                return $"A JSON object shape can declare at most {JsonObjectShapeLimits.MaximumLeafFields} leaf fields across all levels; a scalar or an array of scalars is one leaf.";
         }
         return null;
     }
@@ -112,23 +169,31 @@ public static class JsonObjectShapes
     /// names and declaration order are ignored. A field the source may omit cannot feed a field the target requires.
     /// Returns a clear error or null when compatible.
     /// </summary>
-    public static string? CheckCompatible(JsonObjectShape source, JsonObjectShape target)
+    public static string? CheckCompatible(JsonObjectShape source, JsonObjectShape target) => CheckCompatible(source, target, 1, string.Empty);
+
+    private static string? CheckCompatible(JsonObjectShape source, JsonObjectShape target, int depth, string prefix)
     {
+        if (depth > JsonObjectShapeLimits.MaximumShapeDepth) return $"Field '{prefix.TrimEnd('.')}' nests deeper than {JsonObjectShapeLimits.MaximumShapeDepth} levels.";
         foreach (var field in source.Fields)
         {
+            var label = prefix + field.Id;
             var counterpart = Find(target, field.Id);
-            if (counterpart is null) return $"Field '{field.Id}' is declared by the source shape but not by the target shape, so the closed target would reject it.";
-            if (counterpart.Type != field.Type) return $"Field '{field.Id}' is {Describe(field)} in the source shape but {Describe(counterpart)} in the target shape.";
+            if (counterpart is null) return $"Field '{label}' is declared by the source shape but not by the target shape, so the closed target would reject it.";
+            if (counterpart.Type != field.Type) return $"Field '{label}' is {Describe(field)} in the source shape but {Describe(counterpart)} in the target shape.";
             if (!string.Equals(counterpart.Element, field.Element, StringComparison.Ordinal))
-                return $"Field '{field.Id}' is {Describe(field)} in the source shape but {Describe(counterpart)} in the target shape.";
-            if (!field.Required && counterpart.Required) return $"Field '{field.Id}' is optional in the source shape but required by the target shape.";
+                return $"Field '{label}' is {Describe(field)} in the source shape but {Describe(counterpart)} in the target shape.";
+            if (!field.Required && counterpart.Required) return $"Field '{label}' is optional in the source shape but required by the target shape.";
+            if (field.Type != ObjectFieldType) continue;
+            if (field.Shape is null || counterpart.Shape is null) return $"Field '{label}' is an object without a shape.";
+            if (CheckCompatible(field.Shape, counterpart.Shape, depth + 1, label + ".") is { } nested) return nested;
         }
         foreach (var field in target.Fields)
-            if (Find(source, field.Id) is null) return $"Field '{field.Id}' is declared by the target shape but not by the source shape.";
+            if (Find(source, field.Id) is null) return $"Field '{prefix}{field.Id}' is declared by the target shape but not by the source shape.";
         return null;
     }
 
-    private static string Describe(JsonObjectFieldShape field) => field.Type == ArrayFieldType ? $"an array of {field.Element}" : field.Type;
+    private static string Describe(JsonObjectFieldShape field) =>
+        field.Type == ArrayFieldType ? $"an array of {field.Element}" : field.Type == ObjectFieldType ? "an object" : field.Type;
 
     /// <summary>
     /// Validates a value against a shape and writes it in canonical form: keys ordered by ordinal field ID, scalars spelled by
@@ -143,23 +208,7 @@ public static class JsonObjectShapes
         {
             using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = JsonObjectShapeLimits.MaximumDepth });
             using var stream = new MemoryStream();
-            using (var writer = new Utf8JsonWriter(stream))
-            {
-                writer.WriteStartObject();
-                foreach (var property in document.RootElement.EnumerateObject().OrderBy(property => property.Name, StringComparer.Ordinal))
-                {
-                    writer.WritePropertyName(property.Name);
-                    var field = Find(shape, property.Name)!;
-                    if (field.Type == ArrayFieldType)
-                    {
-                        writer.WriteStartArray();
-                        foreach (var item in property.Value.EnumerateArray()) WriteScalar(writer, field.Element!, item);
-                        writer.WriteEndArray();
-                    }
-                    else WriteScalar(writer, field.Type, property.Value);
-                }
-                writer.WriteEndObject();
-            }
+            using (var writer = new Utf8JsonWriter(stream)) WriteObject(writer, shape, document.RootElement);
             canonical = System.Text.Encoding.UTF8.GetString(stream.ToArray());
         }
         catch (InvalidOperationException)
@@ -254,48 +303,97 @@ public static class JsonObjectShapes
         using (document)
         {
             var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) return "The value must be a JSON object.";
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var property in root.EnumerateObject())
-            {
-                if (!seen.Add(property.Name)) return $"Field '{Safe(property.Name)}' appears more than once.";
-                var field = Find(shape, property.Name);
-                if (field is null) return $"Field '{Safe(property.Name)}' is not declared by the shape.";
-                if (field.Type == ArrayFieldType)
-                {
-                    if (property.Value.ValueKind != JsonValueKind.Array) return $"Field '{field.Id}' must be an array of {field.Element} values.";
-                    if (property.Value.GetArrayLength() > JsonObjectShapeLimits.MaximumArrayItems)
-                        return $"Field '{field.Id}' may hold at most {JsonObjectShapeLimits.MaximumArrayItems} items.";
-                    var index = 0;
-                    foreach (var item in property.Value.EnumerateArray())
-                    {
-                        if (!MatchesType(item, field.Element!)) return $"Field '{field.Id}' item {index} must be {Article(field.Element!)} {field.Element} value.";
-                        index++;
-                    }
-                }
-                else if (!MatchesType(property.Value, field.Type))
-                    return $"Field '{field.Id}' must be {Article(field.Type)} {field.Type} value.";
-            }
-            foreach (var field in shape.Fields)
-                if (field.Required && !seen.Contains(field.Id)) return $"Required field '{field.Id}' is missing.";
+            return root.ValueKind != JsonValueKind.Object ? "The value must be a JSON object." : ValidateObject(shape, root, string.Empty, 1);
         }
+    }
+
+    private static string? ValidateObject(JsonObjectShape shape, JsonElement value, string prefix, int depth)
+    {
+        if (depth > JsonObjectShapeLimits.MaximumShapeDepth) return $"The value nests deeper than {JsonObjectShapeLimits.MaximumShapeDepth} levels.";
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in value.EnumerateObject())
+        {
+            if (!seen.Add(property.Name)) return $"Field '{prefix}{Safe(property.Name)}' appears more than once.";
+            var field = Find(shape, property.Name);
+            if (field is null) return $"Field '{prefix}{Safe(property.Name)}' is not declared by the shape.";
+            var label = prefix + field.Id;
+            if (field.Type == ObjectFieldType)
+            {
+                if (property.Value.ValueKind != JsonValueKind.Object) return $"Field '{label}' must be an object.";
+                if (field.Shape is null) return $"Field '{label}' is an object and requires a shape.";
+                if (ValidateObject(field.Shape, property.Value, label + ".", depth + 1) is { } nested) return nested;
+            }
+            else if (field.Type == ArrayFieldType)
+            {
+                if (property.Value.ValueKind != JsonValueKind.Array) return $"Field '{label}' must be an array of {field.Element} values.";
+                if (property.Value.GetArrayLength() > JsonObjectShapeLimits.MaximumArrayItems)
+                    return $"Field '{label}' may hold at most {JsonObjectShapeLimits.MaximumArrayItems} items.";
+                var index = 0;
+                foreach (var item in property.Value.EnumerateArray())
+                {
+                    if (!MatchesType(item, field.Element!)) return $"Field '{label}' item {index} must be {Article(field.Element!)} {field.Element} value.";
+                    index++;
+                }
+            }
+            else if (!MatchesType(property.Value, field.Type))
+                return $"Field '{label}' must be {Article(field.Type)} {field.Type} value.";
+        }
+        foreach (var field in shape.Fields)
+            if (field.Required && !seen.Contains(field.Id)) return $"Required field '{prefix}{field.Id}' is missing.";
         return null;
     }
 
-    /// <summary>Reads one declared field as its typed value (string, long, double, bool, or a <see cref="JsonElement"/> array for an array field); false when absent.</summary>
-    public static bool TryReadField(JsonObjectShape shape, string json, string fieldId, out object? value, out string? error)
+    /// <summary>Reads one declared top-level field as its typed value (string, long, double, bool, or a <see cref="JsonElement"/> array for an array field); false when absent.</summary>
+    public static bool TryReadField(JsonObjectShape shape, string json, string fieldId, out object? value, out string? error) =>
+        TryReadField(shape, json, fieldId, null, out value, out error);
+
+    /// <summary>
+    /// Reads the leaf at <paramref name="fieldId"/> followed by the descendant IDs in <paramref name="path"/> as its typed value. The whole
+    /// value is validated first; an absent optional intermediate or leaf is an error, and a path that ends at an object or passes through a
+    /// non-object is refused.
+    /// </summary>
+    public static bool TryReadField(JsonObjectShape shape, string json, string fieldId, ImmutableArray<string>? path, out object? value, out string? error)
     {
         value = null;
         error = ValidateValue(shape, json);
         if (error is not null) return false;
-        var field = Find(shape, fieldId);
-        if (field is null) { error = $"Field '{fieldId}' is not declared by the shape."; return false; }
+        string[] segments = [fieldId, .. path is { IsDefault: false } steps ? steps : []];
         using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = JsonObjectShapeLimits.MaximumDepth });
-        if (!document.RootElement.TryGetProperty(fieldId, out var element))
+        var current = shape;
+        var element = document.RootElement;
+        var label = string.Empty;
+        for (var index = 0; index < segments.Length; index++)
         {
-            error = $"Field '{fieldId}' is absent from the object.";
-            return false;
+            var field = Find(current, segments[index]);
+            label = index == 0 ? segments[0] : $"{label}.{segments[index]}";
+            if (field is null) { error = $"Field '{label}' is not declared by the shape."; return false; }
+            var last = index == segments.Length - 1;
+            if (!last && !IsObjectField(field))
+            {
+                error = $"Field '{label}' is not an object, so it has no field '{segments[index + 1]}'.";
+                return false;
+            }
+            if (!element.TryGetProperty(field.Id, out var child))
+            {
+                error = $"Field '{label}' is absent from the object.";
+                return false;
+            }
+            if (!last) { current = field.Shape!; element = child; continue; }
+            if (field.Type == ObjectFieldType)
+            {
+                error = $"Field '{label}' is an object; read one of its fields with a path, because a get never returns json.";
+                return false;
+            }
+            return TryReadLeaf(field, child, out value, out error);
         }
+        error = "A field to read is required.";
+        return false;
+    }
+
+    private static bool TryReadLeaf(JsonObjectFieldShape field, JsonElement element, out object? value, out string? error)
+    {
+        value = null;
+        error = null;
         if (field.Type == ArrayFieldType)
         {
             // The same normalization every typed array in the graph uses; the canonical text is already bounded by the shape checks.
@@ -322,6 +420,71 @@ public static class JsonObjectShapes
         return true;
     }
 
+    /// <summary>The dotted id path a get reads, used in messages: <c>customer.name</c>, or just the field ID for a flat read.</summary>
+    public static string GetLabel(ObjectGetConfiguration get) =>
+        get.Path is { IsDefault: false } steps ? string.Join('.', steps.Insert(0, get.FieldId)) : get.FieldId;
+
+    /// <summary>A problem with where an object get reads: the member that is wrong ("" for the node, else fieldId, path or dataType) and why.</summary>
+    public readonly record struct GetSourceProblem(string Member, string Message);
+
+    /// <summary>
+    /// Checks a get configuration against the connected <paramref name="source"/> shape: every step of the id path must exist and every
+    /// step before the last must be an object field; the last must be a leaf whose wire type is the configured data type. Null when it resolves.
+    /// </summary>
+    public static GetSourceProblem? CheckGetSource(JsonObjectShape? source, ObjectGetConfiguration get, string missingSourceMessage)
+    {
+        if (source is null) return new(string.Empty, missingSourceMessage);
+        string[] segments = [get.FieldId, .. get.Path is { IsDefault: false } steps ? steps : []];
+        var current = source;
+        var label = string.Empty;
+        for (var index = 0; index < segments.Length; index++)
+        {
+            label = index == 0 ? segments[0] : $"{label}.{segments[index]}";
+            var field = Find(current, segments[index]);
+            var member = index == 0 ? "fieldId" : "path";
+            if (field is null) return new(member, $"The connected shape declares no field '{label}'.");
+            if (index < segments.Length - 1)
+            {
+                if (!IsObjectField(field)) return new("path", $"Field '{label}' is not an object, so it has no field '{segments[index + 1]}'.");
+                current = field.Shape!;
+                continue;
+            }
+            if (field.Type == ObjectFieldType)
+                return new("path", $"Field '{label}' is an object; read one of its fields with a path, because a get never returns json.");
+            if (WireType(field) != get.DataType)
+                return new("dataType", $"Field '{label}' is {WireType(field) ?? field.Type} in the connected shape, not {get.DataType}.");
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// True when a get configuration is well formed on its own: a valid field ID, a scalar or scalar-array type (never json), and either no
+    /// path or a non-empty path of valid descendant IDs that fits the shape depth.
+    /// </summary>
+    public static bool IsValidGetConfiguration(ObjectGetConfiguration? get) =>
+        get is not null && IsValidFieldId(get.FieldId) && IsGetDataType(get.DataType) &&
+        (get.Path is not { } path || !path.IsDefault && path.Length is >= 1 and <= JsonObjectShapeLimits.MaximumShapeDepth - 1 && path.All(IsValidFieldId));
+
+    /// <summary>Writes an already validated object with keys in ordinal ID order at this level and, recursively, at every nested level.</summary>
+    private static void WriteObject(Utf8JsonWriter writer, JsonObjectShape shape, JsonElement value)
+    {
+        writer.WriteStartObject();
+        foreach (var property in value.EnumerateObject().OrderBy(property => property.Name, StringComparer.Ordinal))
+        {
+            writer.WritePropertyName(property.Name);
+            var field = Find(shape, property.Name)!;
+            if (field.Type == ObjectFieldType) WriteObject(writer, field.Shape!, property.Value);
+            else if (field.Type == ArrayFieldType)
+            {
+                writer.WriteStartArray();
+                foreach (var item in property.Value.EnumerateArray()) WriteScalar(writer, field.Element!, item);
+                writer.WriteEndArray();
+            }
+            else WriteScalar(writer, field.Type, property.Value);
+        }
+        writer.WriteEndObject();
+    }
+
     private static void WriteScalar(Utf8JsonWriter writer, string type, JsonElement value)
     {
         switch (type)
@@ -345,7 +508,25 @@ public static class JsonObjectShapes
     private static string Article(string type) => type is WorkflowDataTypes.Integer ? "an" : "a";
 }
 
-/// <summary>Configuration of a <see cref="NodeTypes.ObjectGet"/> node: the stable field ID and the scalar type derived from the shape.</summary>
+/// <summary>
+/// Configuration of a <see cref="NodeTypes.ObjectGet"/> node: the stable top-level field ID and the scalar or scalar-array wire type of
+/// the leaf, derived from the shape. A nested read adds <see cref="Path"/>.
+/// </summary>
 public sealed record ObjectGetConfiguration(
     [property: JsonPropertyName("fieldId"), JsonRequired] string FieldId,
-    [property: JsonPropertyName("dataType"), JsonRequired] string DataType);
+    [property: JsonPropertyName("dataType"), JsonRequired] string DataType)
+{
+    /// <summary>
+    /// The descendant field IDs below <see cref="FieldId"/> for a nested read (<c>fieldId</c> is the top-level ID); null for a flat read.
+    /// <see cref="DataType"/> is always the leaf's wire type, never json. An init-only member so a flat read keeps its bytes and hash and
+    /// an older strict reader rejects the unknown member instead of reading the object field as a scalar (Decision 0082).
+    /// </summary>
+    [JsonPropertyName("path"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ImmutableArray<string>? Path { get; init; }
+
+    public bool Equals(ObjectGetConfiguration? other) =>
+        other is not null && FieldId == other.FieldId && DataType == other.DataType &&
+        (Path is null ? other.Path is null : other.Path is { } otherPath && !Path.Value.IsDefault && !otherPath.IsDefault && Path.Value.SequenceEqual(otherPath));
+
+    public override int GetHashCode() => HashCode.Combine(FieldId, DataType, Path is { IsDefault: false } path ? path.Aggregate(0, HashCode.Combine) : 0);
+}

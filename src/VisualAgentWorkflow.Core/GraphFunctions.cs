@@ -199,19 +199,12 @@ public static class GraphFunctionJson
                 Error("graphFunction.node.shape.unexpected", $"graphFunction.definition.nodes.{id}", "Function body nodes cannot declare an object shape; a shape comes only from the declared function port.");
             if (currentNode.Type == NodeTypes.ObjectGet)
             {
-                if (currentNode.ObjectGet is not { } objectGet || !JsonObjectShapes.IsValidFieldId(objectGet.FieldId) || !JsonObjectShapes.IsGetDataType(objectGet.DataType))
-                    Error("object.get.configuration", $"graphFunction.definition.nodes.{id}.objectGet", "Select a field ID and one scalar type (string, integer, number or boolean) or an array of one.");
-                else if (function.Connections.Values.FirstOrDefault(edge => edge?.Target?.NodeId == id && edge.Target.PortId == "in") is { Source: { } objectSource })
-                {
-                    var sourceShape = JsonObjectShapes.SourceShape(function, objectSource);
-                    var field = JsonObjectShapes.Find(sourceShape, objectGet.FieldId);
-                    if (sourceShape is null)
-                        Error("object.get.source", $"graphFunction.definition.nodes.{id}", "Object get reads a shaped JSON object directly; connect it to a function input that declares a JSON object shape.");
-                    else if (field is null)
-                        Error("object.get.source", $"graphFunction.definition.nodes.{id}.objectGet.fieldId", $"The connected shape declares no field '{objectGet.FieldId}'.");
-                    else if (JsonObjectShapes.WireType(field) != objectGet.DataType)
-                        Error("object.get.source", $"graphFunction.definition.nodes.{id}.objectGet.dataType", $"Field '{field.Id}' is {JsonObjectShapes.WireType(field) ?? field.Type} in the connected shape, not {objectGet.DataType}.");
-                }
+                if (currentNode.ObjectGet is not { } objectGet || !JsonObjectShapes.IsValidGetConfiguration(objectGet))
+                    Error("object.get.configuration", $"graphFunction.definition.nodes.{id}.objectGet", "Select a field ID, an optional path of at most one nested field ID, and one scalar type (string, integer, number or boolean) or an array of one; a get never returns json.");
+                else if (function.Connections.Values.FirstOrDefault(edge => edge?.Target?.NodeId == id && edge.Target.PortId == "in") is { Source: { } objectSource } &&
+                         JsonObjectShapes.CheckGetSource(JsonObjectShapes.SourceShape(function, objectSource), objectGet,
+                             "Object get reads a shaped JSON object directly; connect it to a function input that declares a JSON object shape.") is { } problem)
+                    Error("object.get.source", problem.Member.Length == 0 ? $"graphFunction.definition.nodes.{id}" : $"graphFunction.definition.nodes.{id}.objectGet.{problem.Member}", problem.Message);
             }
 
             if (currentNode.Type is NodeTypes.FunctionInput or NodeTypes.FunctionOutput)
@@ -500,8 +493,8 @@ public static class GraphFunctionJson
                 ?? throw new InvalidOperationException("Object get requires a shaped JSON source.");
             var json = ResolveInput(nodeId, "in", WorkflowDataTypes.Json).Value as string
                 ?? throw new InvalidOperationException("Object get requires json text.");
-            if (!JsonObjectShapes.TryReadField(shape, json, configuration.FieldId, out var value, out var error))
-                throw new GraphFunctionEvaluationException(nodeId, $"Object get could not read field '{configuration.FieldId}': {error}");
+            if (!JsonObjectShapes.TryReadField(shape, json, configuration.FieldId, configuration.Path, out var value, out var error))
+                throw new GraphFunctionEvaluationException(nodeId, $"Object get could not read field '{JsonObjectShapes.GetLabel(configuration)}': {error}");
             return new(configuration.DataType, value!, []);
         }
 

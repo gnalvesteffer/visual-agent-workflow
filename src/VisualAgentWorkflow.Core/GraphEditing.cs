@@ -1298,10 +1298,13 @@ public static partial class GraphEditing
     /// Appends one field to the shape of a json Input (creating the shape with its first field). The field ID is generated, never
     /// typed: it is the stable wiring identity, while the display name stays free to change (Decision 0082).
     /// </summary>
-    public static WorkflowDefinition AddInputShapeField(WorkflowDefinition definition, string inputId)
+    public static WorkflowDefinition AddInputShapeField(WorkflowDefinition definition, string inputId) => AddInputShapeField(definition, inputId, []);
+
+    /// <summary>Appends a generated field to the object field at <paramref name="parentPath"/> (id path, top-level ID first; empty for the top level).</summary>
+    public static WorkflowDefinition AddInputShapeField(WorkflowDefinition definition, string inputId, ImmutableArray<string> parentPath)
     {
         var (input, fields) = ShapeFields(definition, inputId);
-        return WithShape(definition, inputId, input, JsonObjectShapeFieldEditing.Add(fields, nameof(inputId)));
+        return WithShape(definition, inputId, input, JsonObjectShapeFieldEditing.EditAt(fields, parentPath, level => JsonObjectShapeFieldEditing.Add(level, nameof(inputId))));
     }
 
     /// <summary>
@@ -1335,46 +1338,74 @@ public static partial class GraphEditing
     }
 
     /// <summary>Removes one shape field; removing the last field removes the shape. Rejected while an object get node reads the field.</summary>
-    public static WorkflowDefinition RemoveInputShapeField(WorkflowDefinition definition, string inputId, string fieldId)
+    public static WorkflowDefinition RemoveInputShapeField(WorkflowDefinition definition, string inputId, string fieldId) =>
+        RemoveInputShapeField(definition, inputId, [fieldId]);
+
+    /// <summary>
+    /// Removes the field at an id path (top-level ID first). Rejected while an object get node reads the field or any field inside it, and when
+    /// it would leave a nested object without fields.
+    /// </summary>
+    public static WorkflowDefinition RemoveInputShapeField(WorkflowDefinition definition, string inputId, ImmutableArray<string> fieldPath)
     {
         var (input, fields) = ShapeFields(definition, inputId);
-        JsonObjectShapeFieldEditing.IndexOf(fields, fieldId);
-        RequireNoFieldReaders(definition, inputId, fieldId, "removed");
-        return WithShape(definition, inputId, input, JsonObjectShapeFieldEditing.Remove(fields, fieldId));
+        JsonObjectShapeFieldEditing.Locate(fields, fieldPath);
+        RequireNoFieldReaders(definition, inputId, fieldPath, "removed");
+        return WithShape(definition, inputId, input, InShapeLevel(fields, fieldPath, (level, id) => JsonObjectShapeFieldEditing.Remove(level, id)));
     }
 
     /// <summary>Moves one shape field up (-1) or down (+1). Order is display-only: wiring and values address fields by ID.</summary>
-    public static WorkflowDefinition MoveInputShapeField(WorkflowDefinition definition, string inputId, string fieldId, int direction)
+    public static WorkflowDefinition MoveInputShapeField(WorkflowDefinition definition, string inputId, string fieldId, int direction) =>
+        MoveInputShapeField(definition, inputId, [fieldId], direction);
+
+    public static WorkflowDefinition MoveInputShapeField(WorkflowDefinition definition, string inputId, ImmutableArray<string> fieldPath, int direction)
     {
         var (input, fields) = ShapeFields(definition, inputId);
-        return WithShape(definition, inputId, input, JsonObjectShapeFieldEditing.Move(fields, fieldId, direction));
+        return WithShape(definition, inputId, input, InShapeLevel(fields, fieldPath, (level, id) => JsonObjectShapeFieldEditing.Move(level, id, direction)));
     }
 
     /// <summary>Changes only the display name; the field ID, wiring and accepted values are untouched.</summary>
-    public static WorkflowDefinition RenameInputShapeField(WorkflowDefinition definition, string inputId, string fieldId, string name)
+    public static WorkflowDefinition RenameInputShapeField(WorkflowDefinition definition, string inputId, string fieldId, string name) =>
+        RenameInputShapeField(definition, inputId, [fieldId], name);
+
+    public static WorkflowDefinition RenameInputShapeField(WorkflowDefinition definition, string inputId, ImmutableArray<string> fieldPath, string name)
     {
         var (input, fields) = ShapeFields(definition, inputId);
-        return WithShape(definition, inputId, input, JsonObjectShapeFieldEditing.Rename(fields, fieldId, name));
+        return WithShape(definition, inputId, input, InShapeLevel(fields, fieldPath, (level, id) => JsonObjectShapeFieldEditing.Rename(level, id, name)));
     }
 
     /// <summary>
-    /// Changes the type of a field: a scalar, or <c>array</c> with its scalar <paramref name="element"/>. Rejected while an object get node
-    /// reads the field and its type or element would change, since the reader's pin type would diverge.
+    /// Changes the type of a field: a scalar, <c>array</c> with its scalar <paramref name="element"/>, or <c>object</c> (a nested shape with one
+    /// generated field, valid only on a top-level field). Rejected while an object get node reads the field or a field inside it and its
+    /// type or element would change, since the reader's pin type would diverge.
     /// </summary>
-    public static WorkflowDefinition SetInputShapeFieldType(WorkflowDefinition definition, string inputId, string fieldId, string type, string? element = null)
+    public static WorkflowDefinition SetInputShapeFieldType(WorkflowDefinition definition, string inputId, string fieldId, string type, string? element = null) =>
+        SetInputShapeFieldType(definition, inputId, [fieldId], type, element);
+
+    public static WorkflowDefinition SetInputShapeFieldType(WorkflowDefinition definition, string inputId, ImmutableArray<string> fieldPath, string type, string? element = null)
     {
         var (input, fields) = ShapeFields(definition, inputId);
-        var index = JsonObjectShapeFieldEditing.IndexOf(fields, fieldId);
+        var existing = JsonObjectShapeFieldEditing.Locate(fields, fieldPath);
         JsonObjectShapeFieldEditing.RequireFieldType(type, element);
-        if (fields[index].Type != type || !string.Equals(fields[index].Element, element, StringComparison.Ordinal))
-            RequireNoFieldReaders(definition, inputId, fieldId, "retyped");
-        return WithShape(definition, inputId, input, JsonObjectShapeFieldEditing.SetType(fields, fieldId, type, element));
+        if (existing.Type != type || !string.Equals(existing.Element, element, StringComparison.Ordinal))
+            RequireNoFieldReaders(definition, inputId, fieldPath, "retyped");
+        return WithShape(definition, inputId, input, InShapeLevel(fields, fieldPath, (level, id) => JsonObjectShapeFieldEditing.SetType(level, id, type, element)));
     }
 
-    public static WorkflowDefinition SetInputShapeFieldRequired(WorkflowDefinition definition, string inputId, string fieldId, bool required)
+    public static WorkflowDefinition SetInputShapeFieldRequired(WorkflowDefinition definition, string inputId, string fieldId, bool required) =>
+        SetInputShapeFieldRequired(definition, inputId, [fieldId], required);
+
+    public static WorkflowDefinition SetInputShapeFieldRequired(WorkflowDefinition definition, string inputId, ImmutableArray<string> fieldPath, bool required)
     {
         var (input, fields) = ShapeFields(definition, inputId);
-        return WithShape(definition, inputId, input, JsonObjectShapeFieldEditing.SetRequired(fields, fieldId, required));
+        return WithShape(definition, inputId, input, InShapeLevel(fields, fieldPath, (level, id) => JsonObjectShapeFieldEditing.SetRequired(level, id, required)));
+    }
+
+    /// <summary>Applies an edit of one field to the list that holds it: the top level, or the shape of its parent object.</summary>
+    private static ImmutableArray<JsonObjectFieldShape> InShapeLevel(ImmutableArray<JsonObjectFieldShape> fields, ImmutableArray<string> fieldPath,
+        Func<ImmutableArray<JsonObjectFieldShape>, string, ImmutableArray<JsonObjectFieldShape>> edit)
+    {
+        JsonObjectShapeFieldEditing.RequirePath(fieldPath);
+        return JsonObjectShapeFieldEditing.EditAt(fields, fieldPath.RemoveAt(fieldPath.Length - 1), level => edit(level, fieldPath[^1]));
     }
 
     /// <summary>The fields an object get node can read: those of the shaped Input, or of the shaped child Output behind a workflow call, connected directly to its <c>in</c> pin.</summary>
@@ -1385,15 +1416,27 @@ public static partial class GraphEditing
         return source is not null && JsonObjectShapes.SourceShape(definition, source.Source) is { } shape ? shape.Fields : [];
     }
 
-    /// <summary>Selects the field an object get node reads; the output type is derived from the connected shape, never typed.</summary>
-    public static WorkflowDefinition SetObjectGetField(WorkflowDefinition definition, string nodeId, string fieldId)
+    /// <summary>Selects the top-level field an object get node reads; the output type is derived from the connected shape, never typed. An object field is not readable directly: use <see cref="SetObjectGetPath"/>.</summary>
+    public static WorkflowDefinition SetObjectGetField(WorkflowDefinition definition, string nodeId, string fieldId) =>
+        SetObjectGetPath(definition, nodeId, [fieldId]);
+
+    /// <summary>
+    /// Selects the leaf an object get node reads by id path (top-level field ID first, then at most one nested ID). The leaf must be a scalar
+    /// or scalar-array field; its wire type is derived from the connected shape and any earlier path is replaced.
+    /// </summary>
+    public static WorkflowDefinition SetObjectGetPath(WorkflowDefinition definition, string nodeId, ImmutableArray<string> fieldPath)
     {
         ArgumentNullException.ThrowIfNull(definition);
         if (!definition.Nodes.TryGetValue(nodeId, out var node) || node.Type != NodeTypes.ObjectGet)
             throw new ArgumentException("Choose an object get node.", nameof(nodeId));
-        var field = ObjectGetFieldChoices(definition, nodeId).FirstOrDefault(choice => choice.Id == fieldId)
-            ?? throw new ArgumentException("Connect the node to an Input that declares this field first.", nameof(fieldId));
-        return ReplaceNode(definition, nodeId, node with { ObjectGet = new(field.Id, JsonObjectShapes.WireType(field) ?? field.Type) });
+        JsonObjectShapeFieldEditing.RequirePath(fieldPath);
+        var choices = ObjectGetFieldChoices(definition, nodeId);
+        if (choices.FirstOrDefault(choice => choice.Id == fieldPath[0]) is null)
+            throw new ArgumentException("Connect the node to an Input that declares this field first.", nameof(fieldPath));
+        var leaf = JsonObjectShapeFieldEditing.Locate(choices, fieldPath);
+        var wire = JsonObjectShapes.WireType(leaf)
+            ?? throw new ArgumentException($"Field '{string.Join('.', fieldPath)}' is an object; choose one of its fields, because a get never returns json.", nameof(fieldPath));
+        return ReplaceNode(definition, nodeId, node with { ObjectGet = new(fieldPath[0], wire) { Path = fieldPath.Length > 1 ? fieldPath.RemoveAt(0) : null } });
     }
 
     private static (NodeDefinition Input, ImmutableArray<JsonObjectFieldShape> Fields) ShapeFields(WorkflowDefinition definition, string inputId)
@@ -1412,14 +1455,13 @@ public static partial class GraphEditing
         return ReplaceNode(definition, inputId, input with { InputShape = shape });
     }
 
-    private static void RequireNoFieldReaders(WorkflowDefinition definition, string inputId, string fieldId, string action)
+    private static void RequireNoFieldReaders(WorkflowDefinition definition, string inputId, ImmutableArray<string> fieldPath, string action)
     {
         var readers = definition.Connections.Values
             .Where(edge => edge.Source.NodeId == inputId && edge.Target.PortId == "in" &&
-                           definition.Nodes.TryGetValue(edge.Target.NodeId, out var reader) && reader.ObjectGet?.FieldId == fieldId)
-            .Select(edge => edge.Target.NodeId).ToArray();
-        if (readers.Length > 0)
-            throw new ArgumentException($"Field '{fieldId}' cannot be {action} while {string.Join(", ", readers)} reads it; retarget or remove the reader first.", nameof(fieldId));
+                           definition.Nodes.TryGetValue(edge.Target.NodeId, out var reader) && reader.ObjectGet is not null)
+            .Select(edge => (edge.Target.NodeId, definition.Nodes[edge.Target.NodeId].ObjectGet!));
+        JsonObjectShapeFieldEditing.RequireNoReaders(readers, fieldPath, action);
     }
 
     public static WorkflowDefinition RemoveJsonSelector(WorkflowDefinition definition, string id)

@@ -36,12 +36,18 @@ internal static class JsonObjectShapeFieldEditing
         return fields.SetItem(index, fields[index] with { Name = name?.Trim() ?? string.Empty });
     }
 
-    /// <summary>Sets a scalar type (no element) or <c>array</c> with its scalar element; the element is cleared on a scalar.</summary>
+    /// <summary>
+    /// Sets a scalar type (no element), <c>array</c> with its scalar element, or <c>object</c>. The element is cleared on a scalar, and the
+    /// nested shape is kept on an object that stays an object, created with one generated field on a new object, and dropped otherwise.
+    /// </summary>
     public static ImmutableArray<JsonObjectFieldShape> SetType(ImmutableArray<JsonObjectFieldShape> fields, string fieldId, string type, string? element = null)
     {
         var index = IndexOf(fields, fieldId);
         RequireFieldType(type, element);
-        return fields.SetItem(index, fields[index] with { Type = type, Element = element });
+        var existing = fields[index];
+        var shape = type != JsonObjectShapes.ObjectFieldType ? null
+            : existing.Type == JsonObjectShapes.ObjectFieldType && existing.Shape is not null ? existing.Shape : new JsonObjectShape(Add([], nameof(fieldId)));
+        return fields.SetItem(index, existing with { Type = type, Element = element, Shape = shape });
     }
 
     public static void RequireFieldType(string type, string? element)
@@ -50,7 +56,11 @@ internal static class JsonObjectShapeFieldEditing
         {
             if (!JsonObjectShapes.IsFieldType(element)) throw new ArgumentException("An array field needs an element type: string, integer, number or boolean.", nameof(element));
         }
-        else if (!JsonObjectShapes.IsFieldType(type)) throw new ArgumentException("Choose string, integer, number, boolean or array.", nameof(type));
+        else if (type == JsonObjectShapes.ObjectFieldType)
+        {
+            if (element is not null) throw new ArgumentException("Only an array field has an element type.", nameof(element));
+        }
+        else if (!JsonObjectShapes.IsFieldType(type)) throw new ArgumentException("Choose string, integer, number, boolean, array or object.", nameof(type));
         else if (element is not null) throw new ArgumentException("Only an array field has an element type.", nameof(element));
     }
 
@@ -64,6 +74,57 @@ internal static class JsonObjectShapeFieldEditing
     {
         var index = fields.Select((field, position) => (field, position)).FirstOrDefault(pair => pair.field.Id == fieldId, (null!, -1)).position;
         return index >= 0 ? index : throw new ArgumentException($"The shape declares no field '{fieldId}'.", nameof(fieldId));
+    }
+
+    /// <summary>The field at an id path (top-level id first), or an <see cref="ArgumentException"/> naming the first id that does not resolve.</summary>
+    public static JsonObjectFieldShape Locate(ImmutableArray<JsonObjectFieldShape> fields, ImmutableArray<string> fieldPath)
+    {
+        RequirePath(fieldPath);
+        var current = fields;
+        for (var level = 0; ; level++)
+        {
+            var field = current[IndexOf(current, fieldPath[level])];
+            if (level == fieldPath.Length - 1) return field;
+            if (field is not { Type: JsonObjectShapes.ObjectFieldType, Shape: { Fields.IsDefault: false } inner })
+                throw new ArgumentException($"Field '{string.Join('.', fieldPath.Take(level + 1))}' is not an object, so it has no nested fields.", nameof(fieldPath));
+            current = inner.Fields;
+        }
+    }
+
+    /// <summary>Applies <paramref name="change"/> to the field list of the object at <paramref name="parentPath"/> (empty for the top level), rebuilding each ancestor.</summary>
+    public static ImmutableArray<JsonObjectFieldShape> EditAt(ImmutableArray<JsonObjectFieldShape> fields, ImmutableArray<string> parentPath,
+        Func<ImmutableArray<JsonObjectFieldShape>, ImmutableArray<JsonObjectFieldShape>> change, int level = 0)
+    {
+        if (level == parentPath.Length) return change(fields);
+        var index = IndexOf(fields, parentPath[level]);
+        var parent = fields[index];
+        if (parent is not { Type: JsonObjectShapes.ObjectFieldType, Shape: { Fields.IsDefault: false } inner })
+            throw new ArgumentException($"Field '{string.Join('.', parentPath.Take(level + 1))}' is not an object, so it has no nested fields.", nameof(parentPath));
+        var edited = EditAt(inner.Fields, parentPath, change, level + 1);
+        if (edited.IsEmpty)
+            throw new ArgumentException($"Object field '{string.Join('.', parentPath.Take(level + 1))}' needs at least one field; retype or remove the object instead.", nameof(parentPath));
+        return fields.SetItem(index, parent with { Shape = new JsonObjectShape(edited) });
+    }
+
+    public static void RequirePath(ImmutableArray<string> fieldPath)
+    {
+        if (fieldPath.IsDefaultOrEmpty) throw new ArgumentException("Name the field by its ID path, top-level ID first.", nameof(fieldPath));
+    }
+
+    /// <summary>
+    /// Refuses an edit that would retype or remove the field at <paramref name="fieldPath"/> (or, by prefix, anything inside it) while a
+    /// get still reads it. A reader's address is its top-level field ID followed by its path.
+    /// </summary>
+    public static void RequireNoReaders(IEnumerable<(string NodeId, ObjectGetConfiguration Get)> readers, ImmutableArray<string> fieldPath, string action)
+    {
+        var affected = readers.Where(reader =>
+        {
+            string[] address = [reader.Get.FieldId, .. reader.Get.Path is { IsDefault: false } steps ? steps : []];
+            return address.Length >= fieldPath.Length && address.Take(fieldPath.Length).SequenceEqual(fieldPath, StringComparer.Ordinal);
+        }).Select(reader => (reader.NodeId, Inside: 1 + (reader.Get.Path is { IsDefault: false } path ? path.Length : 0) > fieldPath.Length)).ToArray();
+        if (affected.Length == 0) return;
+        var what = affected.All(reader => reader.Inside) ? "a field inside it" : affected.Any(reader => reader.Inside) ? "it or a field inside it" : "it";
+        throw new ArgumentException($"Field '{string.Join('.', fieldPath)}' cannot be {action} while {string.Join(", ", affected.Select(reader => reader.NodeId))} reads {what}; retarget or remove the reader first.", nameof(fieldPath));
     }
 
     public static JsonObjectShape? ToShape(ImmutableArray<JsonObjectFieldShape> fields)
@@ -94,32 +155,61 @@ public static class GraphFunctionShapeEditing
         return WithPort(function, isInput, portId, updated) with { Nodes = nodes };
     }
 
-    public static GraphFunctionDefinition AddField(GraphFunctionDefinition function, string inputPortId) =>
-        Edit(function, inputPortId, fields => JsonObjectShapeFieldEditing.Add(fields, nameof(inputPortId)));
+    public static GraphFunctionDefinition AddField(GraphFunctionDefinition function, string inputPortId) => AddField(function, inputPortId, []);
 
-    public static GraphFunctionDefinition RemoveField(GraphFunctionDefinition function, string inputPortId, string fieldId)
+    /// <summary>Appends a generated field to the object at <paramref name="parentPath"/> (empty for the top level of the port shape).</summary>
+    public static GraphFunctionDefinition AddField(GraphFunctionDefinition function, string inputPortId, ImmutableArray<string> parentPath) =>
+        Edit(function, inputPortId, fields => JsonObjectShapeFieldEditing.EditAt(fields, parentPath, level => JsonObjectShapeFieldEditing.Add(level, nameof(inputPortId))));
+
+    public static GraphFunctionDefinition RemoveField(GraphFunctionDefinition function, string inputPortId, string fieldId) =>
+        RemoveField(function, inputPortId, [fieldId]);
+
+    /// <summary>Removes the field at an id path; refused while a get reads it or any field inside it.</summary>
+    public static GraphFunctionDefinition RemoveField(GraphFunctionDefinition function, string inputPortId, ImmutableArray<string> fieldPath)
     {
-        RequireNoReaders(function, inputPortId, fieldId, "removed");
-        return Edit(function, inputPortId, fields => JsonObjectShapeFieldEditing.Remove(fields, fieldId));
+        JsonObjectShapeFieldEditing.RequirePath(fieldPath);
+        JsonObjectShapeFieldEditing.Locate(Fields(Port(function, true, inputPortId)), fieldPath);
+        RequireNoReaders(function, inputPortId, fieldPath, "removed");
+        return Edit(function, inputPortId, fields => InLevel(fields, fieldPath, (level, id) => JsonObjectShapeFieldEditing.Remove(level, id)));
     }
 
     public static GraphFunctionDefinition MoveField(GraphFunctionDefinition function, string inputPortId, string fieldId, int direction) =>
-        Edit(function, inputPortId, fields => JsonObjectShapeFieldEditing.Move(fields, fieldId, direction));
+        MoveField(function, inputPortId, [fieldId], direction);
+
+    public static GraphFunctionDefinition MoveField(GraphFunctionDefinition function, string inputPortId, ImmutableArray<string> fieldPath, int direction) =>
+        Edit(function, inputPortId, fields => InLevel(fields, fieldPath, (level, id) => JsonObjectShapeFieldEditing.Move(level, id, direction)));
 
     public static GraphFunctionDefinition RenameField(GraphFunctionDefinition function, string inputPortId, string fieldId, string name) =>
-        Edit(function, inputPortId, fields => JsonObjectShapeFieldEditing.Rename(fields, fieldId, name));
+        RenameField(function, inputPortId, [fieldId], name);
 
-    public static GraphFunctionDefinition SetFieldType(GraphFunctionDefinition function, string inputPortId, string fieldId, string type, string? element = null)
+    public static GraphFunctionDefinition RenameField(GraphFunctionDefinition function, string inputPortId, ImmutableArray<string> fieldPath, string name) =>
+        Edit(function, inputPortId, fields => InLevel(fields, fieldPath, (level, id) => JsonObjectShapeFieldEditing.Rename(level, id, name)));
+
+    public static GraphFunctionDefinition SetFieldType(GraphFunctionDefinition function, string inputPortId, string fieldId, string type, string? element = null) =>
+        SetFieldType(function, inputPortId, [fieldId], type, element);
+
+    /// <summary>Retypes the field at an id path; refused while a get reads it or any field inside it and its type would change.</summary>
+    public static GraphFunctionDefinition SetFieldType(GraphFunctionDefinition function, string inputPortId, ImmutableArray<string> fieldPath, string type, string? element = null)
     {
-        var fields = Fields(Port(function, true, inputPortId));
-        var existing = fields[JsonObjectShapeFieldEditing.IndexOf(fields, fieldId)];
+        var existing = JsonObjectShapeFieldEditing.Locate(Fields(Port(function, true, inputPortId)), fieldPath);
         JsonObjectShapeFieldEditing.RequireFieldType(type, element);
-        if (existing.Type != type || !string.Equals(existing.Element, element, StringComparison.Ordinal)) RequireNoReaders(function, inputPortId, fieldId, "retyped");
-        return Edit(function, inputPortId, current => JsonObjectShapeFieldEditing.SetType(current, fieldId, type, element));
+        if (existing.Type != type || !string.Equals(existing.Element, element, StringComparison.Ordinal)) RequireNoReaders(function, inputPortId, fieldPath, "retyped");
+        return Edit(function, inputPortId, fields => InLevel(fields, fieldPath, (level, id) => JsonObjectShapeFieldEditing.SetType(level, id, type, element)));
     }
 
     public static GraphFunctionDefinition SetFieldRequired(GraphFunctionDefinition function, string inputPortId, string fieldId, bool required) =>
-        Edit(function, inputPortId, fields => JsonObjectShapeFieldEditing.SetRequired(fields, fieldId, required));
+        SetFieldRequired(function, inputPortId, [fieldId], required);
+
+    public static GraphFunctionDefinition SetFieldRequired(GraphFunctionDefinition function, string inputPortId, ImmutableArray<string> fieldPath, bool required) =>
+        Edit(function, inputPortId, fields => InLevel(fields, fieldPath, (level, id) => JsonObjectShapeFieldEditing.SetRequired(level, id, required)));
+
+    /// <summary>Applies an edit of one field to the list that holds it: the top level, or the shape of its parent object.</summary>
+    private static ImmutableArray<JsonObjectFieldShape> InLevel(ImmutableArray<JsonObjectFieldShape> fields, ImmutableArray<string> fieldPath,
+        Func<ImmutableArray<JsonObjectFieldShape>, string, ImmutableArray<JsonObjectFieldShape>> edit)
+    {
+        JsonObjectShapeFieldEditing.RequirePath(fieldPath);
+        return JsonObjectShapeFieldEditing.EditAt(fields, fieldPath.RemoveAt(fieldPath.Length - 1), level => edit(level, fieldPath[^1]));
+    }
 
     /// <summary>The shape the data wire into a function Output guarantees (a shaped Input), or null when none is wired or shaped.</summary>
     public static JsonObjectShape? ConnectedShape(GraphFunctionDefinition function, string outputPortId)
@@ -160,14 +250,13 @@ public static class GraphFunctionShapeEditing
     private static GraphFunctionDefinition WithPort(GraphFunctionDefinition function, bool isInput, string portId, GraphFunctionPort port) =>
         isInput ? function with { Inputs = function.Inputs.SetItem(portId, port) } : function with { Outputs = function.Outputs.SetItem(portId, port) };
 
-    private static void RequireNoReaders(GraphFunctionDefinition function, string inputPortId, string fieldId, string action)
+    private static void RequireNoReaders(GraphFunctionDefinition function, string inputPortId, ImmutableArray<string> fieldPath, string action)
     {
         var inputNodes = function.Nodes.Where(pair => pair.Value.Type == NodeTypes.FunctionInput && pair.Value.FunctionPortId == inputPortId).Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal);
         var readers = function.Connections.Values
             .Where(edge => inputNodes.Contains(edge.Source.NodeId) && edge.Target.PortId == "in" &&
-                           function.Nodes.TryGetValue(edge.Target.NodeId, out var reader) && reader.ObjectGet?.FieldId == fieldId)
-            .Select(edge => edge.Target.NodeId).ToArray();
-        if (readers.Length > 0)
-            throw new ArgumentException($"Field '{fieldId}' cannot be {action} while {string.Join(", ", readers)} reads it; retarget or remove the reader first.", nameof(fieldId));
+                           function.Nodes.TryGetValue(edge.Target.NodeId, out var reader) && reader.ObjectGet is not null)
+            .Select(edge => (edge.Target.NodeId, function.Nodes[edge.Target.NodeId].ObjectGet!));
+        JsonObjectShapeFieldEditing.RequireNoReaders(readers, fieldPath, action);
     }
 }

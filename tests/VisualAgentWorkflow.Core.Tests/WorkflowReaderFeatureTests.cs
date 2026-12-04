@@ -113,7 +113,7 @@ public sealed class WorkflowReaderFeatureTests
     [Fact]
     public void The_default_registry_names_the_registered_features_and_this_build_still_loads_them()
     {
-        Assert.Equal(["for-each", "shaped-json-array-fields", "shaped-json-function-ports", "shaped-json-output"],
+        Assert.Equal(["for-each", "shaped-json-array-fields", "shaped-json-function-ports", "shaped-json-nested-fields", "shaped-json-output"],
             ReaderFeatureRegistry.Default.Features.Select(feature => feature.Id).Order(StringComparer.Ordinal));
         var definition = ShapedChild();
         var roundTripped = WorkflowJson.Deserialize(WorkflowJson.Serialize(definition));
