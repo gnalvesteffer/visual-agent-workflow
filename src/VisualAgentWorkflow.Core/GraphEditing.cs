@@ -5,7 +5,7 @@ namespace VisualAgentWorkflow.Core;
 public sealed record WorkflowNodeDuplicationResult(WorkflowDefinition Definition, string NodeId);
 
 /// <summary>Validated local edge edits. No topological order is treated as an execution sequence.</summary>
-public static class GraphEditing
+public static partial class GraphEditing
 {
     /// <summary>Upgrades the blank input-to-output graph to the first explicit execution/data schema.</summary>
     public static WorkflowDefinition EnableExplicitGraph(WorkflowDefinition definition)
@@ -757,26 +757,21 @@ public static class GraphEditing
         if (WorkflowSchemaVersions.UsesExplicitGraph(definition))
             return ConnectExplicitPins(definition, sourceId, sourcePortId, targetId, targetPortId);
 
-        if (!definition.Nodes.TryGetValue(sourceId, out var source) || !definition.Nodes.TryGetValue(targetId, out var target))
+        if (ResolvePins(definition, sourceId, sourcePortId, targetId, targetPortId) is not { } pins)
             throw new ArgumentException("Choose pins on existing nodes.");
-        var output = WorkflowPorts.Outputs(source).SingleOrDefault(port => port.Id == sourcePortId);
-        var input = target.Type == NodeTypes.Output && targetPortId == "in"
-            ? new WorkflowPort("in", output?.DataType ?? "")
-            : WorkflowPorts.Inputs(target).SingleOrDefault(port => port.Id == targetPortId);
-        if (output is null || input is null || output.DataType != input.DataType)
+        var (source, target, output, input) = (pins.Source, pins.Target, pins.SourcePort, pins.TargetPort);
+        if (!IsCompatible(output, input))
             throw new ArgumentException("Connect an output pin to an input pin with the same data type.");
         if (sourceId == targetId) throw new ArgumentException("A node cannot connect to itself.");
 
-        var connections = definition.Connections
-            .RemoveRange(definition.Connections.Where(edge => target.Type is not (NodeTypes.Merge or NodeTypes.Output) && edge.Value.Target.NodeId == targetId && edge.Value.Target.PortId == targetPortId ||
-                edge.Value.Source.NodeId == sourceId && edge.Value.Source.PortId == sourcePortId).Select(edge => edge.Key));
+        var connections = definition.Connections.RemoveRange(ReplacedLegacyConnectionIds(definition, target, new(sourceId, sourcePortId), new(targetId, targetPortId)));
         var connectionId = "link-" + Guid.NewGuid().ToString("N");
         return definition with
         {
             Nodes = target.Type == NodeTypes.Output
-                ? definition.Nodes.SetItem(targetId, target with { OutputDataType = output.DataType == "json" ? "json" : null })
+                ? definition.Nodes.SetItem(targetId, target with { OutputDataType = output!.DataType == "json" ? "json" : null })
                 : definition.Nodes,
-            SchemaVersion = output.DataType == "json" && definition.SchemaVersion is not (WorkflowSchemaVersions.UnifiedWorkflowGraph or "1.14" or "1.15" or "1.19" or "1.22" or "1.21" or "1.20" or "1.18" or "1.17" or "1.16") ? "1.13" : definition.SchemaVersion,
+            SchemaVersion = output!.DataType == "json" && definition.SchemaVersion is not (WorkflowSchemaVersions.UnifiedWorkflowGraph or "1.14" or "1.15" or "1.19" or "1.22" or "1.21" or "1.20" or "1.18" or "1.17" or "1.16") ? "1.13" : definition.SchemaVersion,
             Connections = connections.Add(connectionId, new(new(sourceId, sourcePortId), new(targetId, targetPortId), "data"))
         };
     }
@@ -856,14 +851,10 @@ public static class GraphEditing
 
     private static WorkflowDefinition ConnectExplicitPins(WorkflowDefinition definition, string sourceId, string sourcePortId, string targetId, string targetPortId)
     {
-        if (!definition.Nodes.TryGetValue(sourceId, out var source) || !definition.Nodes.TryGetValue(targetId, out var target))
+        if (ResolvePins(definition, sourceId, sourcePortId, targetId, targetPortId) is not { } pins)
             throw new ArgumentException("Choose pins on existing nodes.");
-        var sourcePort = WorkflowPorts.Explicit(source).SingleOrDefault(port => port.Direction == WorkflowPortDirection.Output && port.Id == sourcePortId);
-        if (sourcePort is not null && target.Type == NodeTypes.Output &&
-            (definition.SchemaVersion is WorkflowSchemaVersions.UnifiedWorkflowGraph or WorkflowSchemaVersions.IntegerGraph or WorkflowSchemaVersions.ConfigurableParallelGraph or WorkflowSchemaVersions.BranchLocalParallelGraph))
-            target = target with { OutputDataType = sourcePort.Kind == WorkflowPortKind.Data ? sourcePort.DataType : target.OutputDataType };
-        var targetPort = WorkflowPorts.Explicit(target).SingleOrDefault(port => port.Direction == WorkflowPortDirection.Input && port.Id == targetPortId);
-        if (sourcePort is null || targetPort is null || sourcePort.Kind != targetPort.Kind || sourcePort.DataType != targetPort.DataType)
+        var (target, sourcePort, targetPort) = (pins.Target, pins.SourcePort, pins.TargetPort);
+        if (!IsCompatible(sourcePort, targetPort))
         {
             var sourceLabel = sourcePort is null ? $"'{sourcePortId}' (undeclared)" : $"'{sourcePort.Id}' ({sourcePort.DataType})";
             var targetLabel = targetPort is null ? $"'{targetPortId}' (undeclared)" : $"'{targetPort.Id}' ({targetPort.DataType})";
@@ -872,22 +863,15 @@ public static class GraphEditing
 
         var connectionId = NewId("link");
         var connection = new ConnectionDefinition(new(sourceId, sourcePortId), new(targetId, targetPortId),
-            sourcePort.Kind == WorkflowPortKind.Execution ? "execution" : "data");
+            sourcePort!.Kind == WorkflowPortKind.Execution ? "execution" : "data");
         if (sourcePort.Kind == WorkflowPortKind.Execution)
         {
             var edges = definition.ExecutionConnections ?? ImmutableSortedDictionary<string, ConnectionDefinition>.Empty.WithComparers(StringComparer.Ordinal);
-            var allowsAlternativeInput = definition.SchemaVersion is WorkflowSchemaVersions.UnifiedWorkflowGraph or WorkflowSchemaVersions.BooleanTopologyGraph or WorkflowSchemaVersions.PureGraphFunctions or WorkflowSchemaVersions.AgentGraphFunctionTools or WorkflowSchemaVersions.AgentParameterBindings or WorkflowSchemaVersions.AgentExecutionRoutes or WorkflowSchemaVersions.IntegerGraph &&
-                target.Type is NodeTypes.BooleanBranch or NodeTypes.Output or NodeTypes.Terminate;
-            // Schema 1.26 treats incoming execution edges as mutually exclusive alternatives.
-            // Each source pin still chooses only one destination; earlier schemas keep one edge per input.
-            edges = edges.RemoveRange(edges.Where(edge => !allowsAlternativeInput && edge.Value.Target.NodeId == targetId && edge.Value.Target.PortId == targetPortId ||
-                edge.Value.Source.NodeId == sourceId && edge.Value.Source.PortId == sourcePortId).Select(edge => edge.Key));
+            edges = edges.RemoveRange(ReplacedExecutionConnectionIds(definition, target, new(sourceId, sourcePortId), new(targetId, targetPortId)));
             return definition with { ExecutionConnections = edges.Add(connectionId, connection) };
         }
 
-        var data = definition.Connections.RemoveRange(definition.Connections
-            .Where(edge => edge.Value.Target.NodeId == targetId && edge.Value.Target.PortId == targetPortId)
-            .Select(edge => edge.Key));
+        var data = definition.Connections.RemoveRange(ReplacedDataConnectionIds(definition, new(targetId, targetPortId)));
         // String is the default Output pin contract. Persisting an explicit
         // string OutputDataType makes older explicit schemas look like they
         // are declaring a typed JSON boundary and causes draft validation to
