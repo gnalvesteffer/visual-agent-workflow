@@ -78,7 +78,8 @@ public partial class WorkflowDesigner
     [Parameter] public RenderFragment? OutputContent { get; set; }
     private Task RequestRunInspector() => OpenRunInspector.InvokeAsync();
     private bool runDialogOpen;
-    private bool runDialogShown;
+    private ModalDialogBridge? runDialogBridge;
+    private ModalDialogBridge RunDialogBridge => runDialogBridge ??= new(() => { runDialogOpen = false; return InvokeAsync(StateHasChanged); });
     private ElementReference runDialog;
 
     private void OpenRunDialog()
@@ -97,17 +98,7 @@ public partial class WorkflowDesigner
 
     private async Task CloseRunDialog()
     {
-        if (runDialogShown && Services.GetService(typeof(IJSRuntime)) is IJSRuntime js)
-        {
-            try
-            {
-                var assetVersion = typeof(WorkflowDesigner).Assembly.ManifestModule.ModuleVersionId.ToString("N");
-                await using var module = await js.InvokeAsync<IJSObjectReference>("import", $"./_content/VisualAgentWorkflow.Blazor/tabInteractions.js?v={assetVersion}");
-                await module.InvokeVoidAsync("closeModalDialog", runDialog);
-            }
-            catch (JSException) { }
-        }
-        runDialogShown = false;
+        if (Services.GetService(typeof(IJSRuntime)) is IJSRuntime js) await RunDialogBridge.CloseAsync(js, runDialog);
         runDialogOpen = false;
     }
 
@@ -233,12 +224,10 @@ public partial class WorkflowDesigner
         }
         if (IdeMode && definition is not null && Services.GetService(typeof(IJSRuntime)) is IJSRuntime js)
             await js.InvokeVoidAsync("vawStudioIde.revealActiveTab", workflowTabStrip);
-        if (runDialogOpen && !runDialogShown && Services.GetService(typeof(IJSRuntime)) is IJSRuntime dialogJs)
+        if (Services.GetService(typeof(IJSRuntime)) is IJSRuntime dialogJs)
         {
-            var assetVersion = typeof(WorkflowDesigner).Assembly.ManifestModule.ModuleVersionId.ToString("N");
-            await using var module = await dialogJs.InvokeAsync<IJSObjectReference>("import", $"./_content/VisualAgentWorkflow.Blazor/tabInteractions.js?v={assetVersion}");
-            await module.InvokeVoidAsync("showModalDialog", runDialog);
-            runDialogShown = true;
+            if (runDialogOpen) await RunDialogBridge.ShowAsync(dialogJs, runDialog);
+            else RunDialogBridge.Detached();
         }
         if (firstRender && !disposed)
         {
@@ -848,6 +837,7 @@ public partial class WorkflowDesigner
 
     public async ValueTask DisposeAsync()
     {
+        runDialogBridge?.Dispose();
         if (disposed) return;
         disposed = true;
         await lifetime.CancelAsync();

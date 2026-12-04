@@ -4,7 +4,7 @@ using VisualAgentWorkflow.Core;
 
 namespace VisualAgentWorkflow.Blazor.Components;
 
-public partial class GraphFunctionExtractionDialog
+public partial class GraphFunctionExtractionDialog : IDisposable
 {
     [Inject] private IJSRuntime JavaScript { get; set; } = default!;
     [Parameter] public bool Open { get; set; }
@@ -20,25 +20,14 @@ public partial class GraphFunctionExtractionDialog
     [Parameter] public EventCallback Cancel { get; set; }
 
     private ElementReference dialog;
-    private bool dialogShown;
+    private ModalDialogBridge? bridge;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (Open && !dialogShown)
-        {
-            var assetVersion = typeof(GraphFunctionExtractionDialog).Assembly.ManifestModule.ModuleVersionId.ToString("N");
-            await using var module = await JavaScript.InvokeAsync<IJSObjectReference>("import", $"./_content/VisualAgentWorkflow.Blazor/tabInteractions.js?v={assetVersion}");
-            await module.InvokeVoidAsync("showModalDialog", dialog);
-            dialogShown = true;
-        }
-        else if (!Open && dialogShown)
-        {
-            var assetVersion = typeof(GraphFunctionExtractionDialog).Assembly.ManifestModule.ModuleVersionId.ToString("N");
-            await using var module = await JavaScript.InvokeAsync<IJSObjectReference>("import", $"./_content/VisualAgentWorkflow.Blazor/tabInteractions.js?v={assetVersion}");
-            await module.InvokeVoidAsync("closeModalDialog", dialog);
-            dialogShown = false;
-        }
+        // Escape closes the native dialog without a Blazor event; the bridge reports it as Cancel so Open state matches the page.
+        bridge ??= new ModalDialogBridge(() => Cancel.InvokeAsync());
+        await bridge.SyncAsync(JavaScript, dialog, Open);
     }
 
-    private Task Closed() => Cancel.InvokeAsync();
+    public void Dispose() => bridge?.Dispose();
 }

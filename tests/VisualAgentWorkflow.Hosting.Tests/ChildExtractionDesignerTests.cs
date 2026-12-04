@@ -93,4 +93,49 @@ public sealed class ChildExtractionDesignerTests : IDisposable
         Assert.Single(await catalog.ListRevisionsAsync("item-workflow"));
         Assert.Contains((await catalog.ListDraftsAsync()).Select(draft => draft.Definition.WorkflowId), id => id == "item-workflow");
     }
+
+    [Fact]
+    public async Task The_success_notice_goes_away_when_the_edit_it_describes_is_undone_and_stays_away_after_redo()
+    {
+        var catalog = new SqliteWorkflowCatalog(Path.Combine(directory, "notice.db"), "designer");
+        var parent = WorkflowChildExtractionFlowTests.InlineParent();
+        await catalog.SaveDesignAsync(parent, WorkflowLayout.Create(parent), 0);
+
+        var services = new ServiceCollection().AddLogging().AddSingleton<Microsoft.JSInterop.IJSRuntime, NoopJsRuntime>().BuildServiceProvider();
+        var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        WorkflowDesigner? designer = null;
+        var root = await renderer.Dispatcher.InvokeAsync(() => renderer.BeginRenderingComponent<ComponentLifecycleTests.CaptureHost<WorkflowDesigner>>(
+            ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["ChildParameters"] = new Dictionary<string, object?>
+                {
+                    [nameof(WorkflowDesigner.Catalog)] = catalog,
+                    [nameof(WorkflowDesigner.Client)] = new NoRuns(),
+                    [nameof(WorkflowDesigner.InitialWorkflowId)] = "inline-parent",
+                    [nameof(WorkflowDesigner.AllowIteratorAuthoring)] = true
+                },
+                ["Capture"] = (Action<WorkflowDesigner>)(value => designer = value)
+            })));
+        await root.QuiescenceTask.WaitAsync(TimeSpan.FromSeconds(10));
+        var editor = Field<WorkflowEditor>(designer!, "editor");
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            Assert.True(editor.OpenChildExtractionForIterator("each"));
+            await Call(editor, "ApplyChildExtraction");
+        });
+        async Task<string> Render()
+        {
+            await renderer.Dispatcher.InvokeAsync(() => typeof(ComponentBase).GetMethod("StateHasChanged", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(designer, null));
+            await root.QuiescenceTask.WaitAsync(TimeSpan.FromSeconds(10));
+            return await renderer.Dispatcher.InvokeAsync(root.ToHtmlString);
+        }
+
+        Assert.Contains("replaced the Sequence routes with a call to it", await Render());
+
+        await renderer.Dispatcher.InvokeAsync(() => designer!.GetType().GetMethod("Undo", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(designer, null));
+        Assert.DoesNotContain("replaced the Sequence routes", await Render());
+
+        await renderer.Dispatcher.InvokeAsync(() => designer!.GetType().GetMethod("Redo", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(designer, null));
+        Assert.DoesNotContain("replaced the Sequence routes", await Render());
+    }
 }

@@ -1,6 +1,7 @@
 @using Microsoft.JSInterop
+@implements IDisposable
 @inject IJSRuntime JavaScript
-<dialog @ref="dialog" class="vaw-discard-dialog" aria-labelledby="@titleId" aria-describedby="@descriptionId" @oncancel="Cancel" @oncancel:preventDefault="true">
+<dialog @ref="dialog" class="vaw-discard-dialog" aria-labelledby="@titleId" aria-describedby="@descriptionId">
     <h2 id="@titleId">Discard unsaved changes?</h2>
     <p id="@descriptionId">@Name has unsaved changes. Closing this tab will discard them.</p>
     <div class="vaw-provider-actions">
@@ -15,11 +16,13 @@
     private ElementReference dialog;
     private readonly string titleId = "discard-title-" + Guid.NewGuid().ToString("N");
     private readonly string descriptionId = "discard-description-" + Guid.NewGuid().ToString("N");
+    private ModalDialogBridge? bridge;
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (!firstRender) return;
-        var assetVersion = typeof(DiscardChangesDialog).Assembly.ManifestModule.ModuleVersionId.ToString("N");
-        await using var module = await JavaScript.InvokeAsync<IJSObjectReference>("import", $"./_content/VisualAgentWorkflow.Blazor/tabInteractions.js?v={assetVersion}");
-        await module.InvokeVoidAsync("showDiscardDialog", dialog);
+        // Escape closes the native dialog; the bridge reports it as "Keep tab open".
+        bridge = new ModalDialogBridge(() => Cancel.InvokeAsync());
+        await bridge.ShowAsync(JavaScript, dialog);
     }
+    public void Dispose() => bridge?.Dispose();
 }

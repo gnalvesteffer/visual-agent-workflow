@@ -438,7 +438,7 @@
 </section>
 @if (IsActive && runDialogOpen && definition is not null)
 {
-    <dialog @ref="runDialog" class="vaw-run-dialog" aria-labelledby="folder-run-dialog-title" @oncancel="CloseRunDialog" @oncancel:preventDefault="true">
+    <dialog @ref="runDialog" class="vaw-run-dialog" aria-labelledby="folder-run-dialog-title">
         <h2 id="folder-run-dialog-title">Run @WorkflowName(definition)</h2>
         <p>Enter test values for this run. Studio runs the saved workflow; unsaved edits must be saved first.</p>
         <label>Workflow input <textarea @bind="runInput" rows="5" maxlength="16384" autofocus="autofocus"></textarea></label>
@@ -582,7 +582,8 @@
     private string runInput = "";
     private Dictionary<string, string> runParameters = new(StringComparer.Ordinal);
     private bool runDialogOpen;
-    private bool runDialogShown;
+    private ModalDialogBridge? runDialogBridge;
+    private ModalDialogBridge RunDialogBridge => runDialogBridge ??= new(() => { runDialogOpen = false; return InvokeAsync(StateHasChanged); });
     private ElementReference runDialog;
     private RunSnapshot? folderRun;
     private bool folderRunActive;
@@ -733,12 +734,8 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (IsActive && runDialogOpen && !runDialogShown)
-        {
-            await using var dialogModule = await JavaScript.InvokeAsync<IJSObjectReference>("import", $"./_content/VisualAgentWorkflow.Blazor/tabInteractions.js?v={AssetVersion}");
-            await dialogModule.InvokeVoidAsync("showModalDialog", runDialog);
-            runDialogShown = true;
-        }
+        if (IsActive && runDialogOpen) await RunDialogBridge.ShowAsync(JavaScript, runDialog);
+        else RunDialogBridge.Detached();
         if (IsActive && editorTabs.Count > 0)
             await JavaScript.InvokeVoidAsync("vawStudioIde.revealActiveTab", fileTabStrip);
         if (IsActive && treeContext is { } menu)
@@ -1034,6 +1031,7 @@
 
     public async ValueTask DisposeAsync()
     {
+        runDialogBridge?.Dispose();
         disposed = true;
         folderRunPolling?.Cancel();
         await StopSourceMonitorAsync();
@@ -2211,16 +2209,7 @@
 
     private async Task CloseRunDialog()
     {
-        if (runDialogShown)
-        {
-            try
-            {
-                await using var dialogModule = await JavaScript.InvokeAsync<IJSObjectReference>("import", $"./_content/VisualAgentWorkflow.Blazor/tabInteractions.js?v={AssetVersion}");
-                await dialogModule.InvokeVoidAsync("closeModalDialog", runDialog);
-            }
-            catch (JSException) { }
-        }
-        runDialogShown = false;
+        await RunDialogBridge.CloseAsync(JavaScript, runDialog);
         runDialogOpen = false;
     }
 

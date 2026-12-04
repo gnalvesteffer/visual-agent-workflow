@@ -268,7 +268,7 @@
             var modalLabel = string.IsNullOrWhiteSpace(Presentation.Nodes[modalNodeId].Label)
                 ? WorkflowGraphCanvas.FriendlyName(Snapshot.Header.Definition.Nodes[modalNodeId])
                 : Presentation.Nodes[modalNodeId].Label;
-            <dialog @ref="eventDialog" class="vaw-node-events-dialog" aria-labelledby="node-events-title" @onclose="EventDialogClosed">
+            <dialog @ref="eventDialog" class="vaw-node-events-dialog" aria-labelledby="node-events-title">
                 <header>
                     <div>
                         <span class="vaw-eyebrow">Recorded playback</span>
@@ -888,7 +888,8 @@
     private ElementReference eventDialog;
     private ElementReference viewerRoot;
     private string? eventNodeId;
-    private bool eventDialogShown;
+    private ModalDialogBridge? eventDialogBridge;
+    private ModalDialogBridge EventDialogBridge => eventDialogBridge ??= new(() => { eventNodeId = null; return InvokeAsync(StateHasChanged); });
     private IJSObjectReference? layoutModule;
     private IJSObjectReference? layoutSession;
     private string VisibleStatus => Snapshot is null ? "queued" : follow ? Snapshot.Status :
@@ -1086,33 +1087,13 @@
     private Task OpenNodeEvents(string nodeId)
     {
         eventNodeId = nodeId;
-        eventDialogShown = false;
         return InvokeAsync(StateHasChanged);
     }
 
     private async Task CloseNodeEvents()
     {
-        if (eventDialogShown)
-        {
-            if (Services.GetService(typeof(IJSRuntime)) is IJSRuntime javaScript)
-            {
-                try
-                {
-                    var assetVersion = typeof(WorkflowRunViewer).Assembly.ManifestModule.ModuleVersionId.ToString("N");
-                    await using var module = await javaScript.InvokeAsync<IJSObjectReference>("import", $"./_content/VisualAgentWorkflow.Blazor/tabInteractions.js?v={assetVersion}");
-                    await module.InvokeVoidAsync("closeModalDialog", eventDialog);
-                }
-                catch (JSDisconnectedException) { }
-            }
-        }
+        if (Services.GetService(typeof(IJSRuntime)) is IJSRuntime javaScript) await EventDialogBridge.CloseAsync(javaScript, eventDialog);
         eventNodeId = null;
-        eventDialogShown = false;
-    }
-
-    private void EventDialogClosed()
-    {
-        eventNodeId = null;
-        eventDialogShown = false;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -1123,24 +1104,20 @@
             layoutModule = await layoutJs.InvokeAsync<IJSObjectReference>("import", $"./_content/VisualAgentWorkflow.Blazor/paneLayout.js?v={assetVersion}");
             layoutSession = await layoutModule.InvokeAsync<IJSObjectReference>("attach", viewerRoot);
         }
-        if (eventNodeId is not null && !eventDialogShown)
+        if (Services.GetService(typeof(IJSRuntime)) is IJSRuntime dialogJs)
         {
-            if (Services.GetService(typeof(IJSRuntime)) is IJSRuntime javaScript)
+            try
             {
-                try
-                {
-                    var assetVersion = typeof(WorkflowRunViewer).Assembly.ManifestModule.ModuleVersionId.ToString("N");
-                    await using var module = await javaScript.InvokeAsync<IJSObjectReference>("import", $"./_content/VisualAgentWorkflow.Blazor/tabInteractions.js?v={assetVersion}");
-                    await module.InvokeVoidAsync("showModalDialog", eventDialog);
-                    eventDialogShown = true;
-                }
-                catch (JSDisconnectedException) { }
+                if (eventNodeId is not null) await EventDialogBridge.ShowAsync(dialogJs, eventDialog);
+                else EventDialogBridge.Detached();
             }
+            catch (JSDisconnectedException) { }
         }
     }
 
     public async ValueTask DisposeAsync()
     {
+        eventDialogBridge?.Dispose();
         try
         {
             if (layoutSession is not null)

@@ -1269,6 +1269,7 @@
     protected override void OnParametersSet()
     {
         if (ReferenceEquals(orderedDefinition, Definition)) return;
+        ClearStaleEditNotices();
         CancelBlockRemoval();
         CancelParallelBlockRemoval();
         Order = WorkflowGraph.DisplayOrder(Definition);

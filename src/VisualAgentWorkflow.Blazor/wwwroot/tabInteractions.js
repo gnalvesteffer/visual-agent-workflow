@@ -6,15 +6,39 @@ export function install() {
         if (event.button === 1 && event.target.closest('[data-vaw-closable-tab]')) event.preventDefault();
     });
 }
-export function showDiscardDialog(dialog) {
-    showModalDialog(dialog);
+// Native modal dialogs. The close event (Escape) is non-bubbling and never reaches Blazor's @onclose/@oncancel, so every dialog is shown
+// through ModalDialogBridge, which subscribes to close here and calls back into the owner. closeModalDialog is the owner's own close and does not call back.
+const closeSubscriptions = new WeakMap();
+function unsubscribe(dialog) {
+    const subscription = closeSubscriptions.get(dialog);
+    if (subscription) dialog.removeEventListener('close', subscription);
+    closeSubscriptions.delete(dialog);
 }
-export function showModalDialog(dialog) { if (!dialog.open) dialog.showModal(); }
-export function closeModalDialog(dialog) { if (dialog.open) dialog.close(); }
-// Blazor does not receive a dialog's non-bubbling close event (Escape), so the component subscribes directly.
+function returnFocus(opener) {
+    // The browser already restores focus to the previously focused element; this covers an opener that was re-rendered meanwhile.
+    queueMicrotask(() => {
+        const active = document.activeElement;
+        if (opener?.isConnected && (!active || active === document.body)) opener.focus({ preventScroll: true });
+    });
+}
 export function showModalDialogNotifyClose(dialog, reference) {
+    unsubscribe(dialog);
+    const opener = document.activeElement;
+    const onClose = () => {
+        unsubscribe(dialog);
+        returnFocus(opener);
+        reference.invokeMethodAsync('NotifyClosed').catch(() => { });
+    };
+    closeSubscriptions.set(dialog, onClose);
+    dialog.addEventListener('close', onClose);
     if (!dialog.open) dialog.showModal();
-    dialog.addEventListener('close', () => { reference.invokeMethodAsync('NotifyClosed'); }, { once: true });
+    dialog.vawOpener = opener;
+}
+export function closeModalDialog(dialog) {
+    unsubscribe(dialog);
+    const opener = dialog.vawOpener;
+    if (dialog.open) dialog.close();
+    returnFocus(opener);
 }
 
 // Restores keyboard focus to a Studio inspector control after a keyed list edit re-created or moved it.

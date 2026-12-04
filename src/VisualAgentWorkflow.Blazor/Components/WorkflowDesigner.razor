@@ -524,7 +524,7 @@
 
 @if (runDialogOpen && definition is not null)
 {
-    <dialog @ref="runDialog" class="vaw-run-dialog" aria-labelledby="run-dialog-title" aria-describedby="run-dialog-description" @oncancel="CloseRunDialog" @oncancel:preventDefault="true">
+    <dialog @ref="runDialog" class="vaw-run-dialog" aria-labelledby="run-dialog-title" aria-describedby="run-dialog-description">
         <h2 id="run-dialog-title">Run @WorkflowDisplayName(definition)</h2>
         <p id="run-dialog-description">Enter test input for this saved workflow. The input and parameter values are recorded with the run.</p>
         <label>Workflow input

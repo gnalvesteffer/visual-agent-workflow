@@ -225,6 +225,6 @@ public void ComponentRendersCorrectly()
 
 ## Verified pitfalls (Studio, 2026-12-03)
 
-- A native `<dialog>` closed with Escape raises a non-bubbling `close` event that Blazor's `@onclose`/`@oncancel` do not receive, so the owner's state stays "open" and the dialog cannot be reopened. Subscribe in JavaScript and call back through `DotNetObjectReference` (see `ChildExtractionDialog` and `showModalDialogNotifyClose`); other dialogs still use the plain handlers.
+- A native `<dialog>` closed with Escape raises a non-bubbling `close` event that Blazor's `@onclose`/`@oncancel` never receive, so the owner's state stays "open" and the dialog cannot be reopened. Show every dialog through `ModalDialogBridge` (JS subscription plus `DotNetObjectReference`, see `showModalDialogNotifyClose`); never add `@onclose`/`@oncancel` to a `<dialog>` (`ModalDialogBridgeTests` scans for it). A real Escape key is needed to exercise it in the browser (a synthetic KeyboardEvent does not close a dialog), and an idle Studio tab loses its circuit after a while, so reload before testing.
 - `@key` values in rendered lists must be unique per sibling set. Validator issues repeat the same `(Path, Code)` pair, which throws on the second render and kills the circuit; include the index. A static first render does not show it; re-render in the test.
 - Use only defined `--vaw-space-*` tokens. An undefined custom property silently resolves to `0` padding (`--vaw-space-5` was missing until this date).

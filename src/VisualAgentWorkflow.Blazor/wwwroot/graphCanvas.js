@@ -42,12 +42,24 @@ export function attach(root, callback) {
     };
     state.key = event => {
         const menu = root.querySelector('.vaw-context-menu:popover-open');
-        if (menu?.contains(event.target) && ['ArrowDown','ArrowUp'].includes(event.key)) {
-            const options = [...menu.querySelectorAll('button:not(:disabled)')];
+        if (menu?.contains(event.target) && ['ArrowDown','ArrowUp','Home','End','Tab'].includes(event.key)) {
+            // The menu behaves like a small dialog: arrows, Home and End move between its controls, and Tab wraps instead of leaving it.
+            const options = [...menu.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]')];
             if (options.length) {
-                const current = options.indexOf(document.activeElement);
-                options[(current + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length].focus();
-                event.preventDefault();
+                const current = options.indexOf(event.target.closest('button, input, select, textarea, a[href]'));
+                const forward = event.key === 'ArrowDown' || event.key === 'Tab' && !event.shiftKey;
+                let next;
+                if (event.key === 'Home') next = 0;
+                else if (event.key === 'End') next = options.length - 1;
+                else if (event.key === 'Tab') {
+                    if (forward ? current !== options.length - 1 : current !== 0) return; // inside the menu the browser's own Tab order applies
+                    next = forward ? 0 : options.length - 1;
+                } else next = current < 0 ? (forward ? 0 : options.length - 1) : (current + (forward ? 1 : -1) + options.length) % options.length;
+                const typingHere = event.target.closest('input[type="text"],input:not([type]),input[type="search"],textarea');
+                if (!(typingHere && (event.key === 'Home' || event.key === 'End'))) {
+                    options[next].focus();
+                    event.preventDefault();
+                }
             }
             return;
         }
@@ -55,6 +67,16 @@ export function attach(root, callback) {
         const typing = event.target.closest('input,textarea,select,[contenteditable="true"]');
         if (!typing && root.dataset.contextMenu === 'true' && (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey || event.code === 'Space' && event.target === state.viewport)) {
             event.preventDefault();
+            // From a focused node the key opens that node's menu, placed at the node; elsewhere it opens the canvas menu.
+            const nodeItem = event.target.closest('li[data-node-id]');
+            if (nodeItem && state.viewport.contains(nodeItem)) {
+                const handle = nodeItem.querySelector('[data-drag-node]') || nodeItem;
+                const box = handle.getBoundingClientRect();
+                const point = local(state, { clientX: box.left, clientY: box.bottom });
+                state.contextTrigger = handle;
+                invoke(state,'OpenContextMenu',nodeItem.dataset.nodeId,null,0,clamp(point.x),clamp(point.y),Math.max(8,Math.min(box.left,innerWidth-320)),Math.max(8,Math.min(box.bottom+4,innerHeight-440)),null,null,null,null);
+                return;
+            }
             const rect=state.viewport.getBoundingClientRect();
             const x=rect.left+rect.width/2,y=rect.top+rect.height/2,point=local(state,{clientX:x,clientY:y});
             state.contextTrigger=event.target;
@@ -197,7 +219,7 @@ export function sync(root) {
             menu.showPopover();
             positionContextMenu(state, menu);
             requestAnimationFrame(() => positionContextMenu(state, menu));
-            menu.querySelector('input')?.focus({preventScroll:true});
+            (menu.querySelector('input:not(:disabled)') ?? menu.querySelector('button:not(:disabled), select:not(:disabled)'))?.focus({preventScroll:true});
         }
     }
     draw(state);

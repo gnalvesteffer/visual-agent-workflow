@@ -11,7 +11,7 @@ public sealed record GraphTemplatePortOption(
 
 public sealed record GraphTemplateBindingChange(string TemplatePortId, string Value, bool IsInput);
 
-public partial class GraphTemplateInsertionDialog
+public partial class GraphTemplateInsertionDialog : IDisposable
 {
     [Inject] private IJSRuntime JavaScript { get; set; } = default!;
     [Parameter] public bool Open { get; set; }
@@ -29,28 +29,17 @@ public partial class GraphTemplateInsertionDialog
     [Parameter] public EventCallback Cancel { get; set; }
 
     private ElementReference dialog;
-    private bool dialogShown;
+    private ModalDialogBridge? bridge;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (Open && !dialogShown)
-        {
-            var assetVersion = typeof(GraphTemplateInsertionDialog).Assembly.ManifestModule.ModuleVersionId.ToString("N");
-            await using var module = await JavaScript.InvokeAsync<IJSObjectReference>("import", $"./_content/VisualAgentWorkflow.Blazor/tabInteractions.js?v={assetVersion}");
-            await module.InvokeVoidAsync("showModalDialog", dialog);
-            dialogShown = true;
-        }
-        else if (!Open && dialogShown)
-        {
-            var assetVersion = typeof(GraphTemplateInsertionDialog).Assembly.ManifestModule.ModuleVersionId.ToString("N");
-            await using var module = await JavaScript.InvokeAsync<IJSObjectReference>("import", $"./_content/VisualAgentWorkflow.Blazor/tabInteractions.js?v={assetVersion}");
-            await module.InvokeVoidAsync("closeModalDialog", dialog);
-            dialogShown = false;
-        }
+        // Escape closes the native dialog without a Blazor event; the bridge reports it as Cancel so Open state matches the page.
+        bridge ??= new ModalDialogBridge(() => Cancel.InvokeAsync());
+        await bridge.SyncAsync(JavaScript, dialog, Open);
     }
+
+    public void Dispose() => bridge?.Dispose();
 
     private Task Changed(string portId, bool isInput, ChangeEventArgs args) =>
         BindingChanged.InvokeAsync(new GraphTemplateBindingChange(portId, args.Value?.ToString() ?? "", isInput));
-
-    private Task Closed() => Cancel.InvokeAsync();
 }

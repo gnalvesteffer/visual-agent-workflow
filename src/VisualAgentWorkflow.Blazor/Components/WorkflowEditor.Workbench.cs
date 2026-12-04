@@ -694,6 +694,7 @@ public partial class WorkflowEditor
     private bool functionExtractionOpen;
     private bool functionExtractionBusy;
     private string? functionExtractionNotice;
+    private string? functionExtractionNoticeHash;
     private string functionExtractionName = "";
     private string functionExtractionDescription = "";
     private string? functionExtractionPreparationError;
@@ -766,6 +767,7 @@ public partial class WorkflowEditor
             await CommitEdit(plan.Definition, plan.Layout, plan.CallNodeId);
             functionExtractionOpen = false;
             functionExtractionPlan = null;
+            functionExtractionNoticeHash = WorkflowJson.ComputeDraftHash(plan.Definition);
             functionExtractionNotice = "Saved the immutable function revision and replaced the selected nodes. Save the workflow draft to persist the graph edit.";
         }
         catch (ArgumentException exception)
@@ -822,6 +824,7 @@ public partial class WorkflowEditor
     private bool childExtractionBusy;
     private bool childExtractionIdEdited;
     private string? childExtractionNotice;
+    private string? childExtractionNoticeHash;
     private string? childExtractionError;
     private string childExtractionName = "";
     private string childExtractionId = "";
@@ -829,6 +832,18 @@ public partial class WorkflowEditor
     private string? childExtractionDefinitionHash;
     private string? childExtractionLayoutHash;
     private WorkflowChildExtractionPreview? childExtractionPreview;
+
+    /// <summary>
+    /// A success notice describes one edit, so it is shown only while the document is the one that edit produced. Undo, redo or any
+    /// later definition change clears it, so it never claims a replacement the graph no longer shows.
+    /// </summary>
+    private void ClearStaleEditNotices()
+    {
+        if (childExtractionNotice is null && functionExtractionNotice is null) return;
+        var current = WorkflowJson.ComputeDraftHash(Definition);
+        if (childExtractionNotice is not null && childExtractionNoticeHash != current) childExtractionNotice = null;
+        if (functionExtractionNotice is not null && functionExtractionNoticeHash != current) functionExtractionNotice = null;
+    }
 
     private bool ShowsChildExtraction(string nodeId) =>
         IsUnifiedGraph && WorkflowChildExtractionFlow.FindForEachOwner(Definition, nodeId) is not null;
@@ -910,6 +925,7 @@ public partial class WorkflowEditor
             await CommitEdit(outcome.Definition!, outcome.Layout!, outcome.CallNodeId);
             childExtractionOpen = false;
             childExtractionPreview = null;
+            childExtractionNoticeHash = WorkflowJson.ComputeDraftHash(outcome.Definition!);
             childExtractionNotice = $"Created and published workflow {outcome.ChildWorkflowId} (version {outcome.Version}) and replaced the Sequence routes with a call to it. " +
                 $"Undo restores this graph; workflow {outcome.ChildWorkflowId} remains and can be deleted from Deleted workflows. Save the workflow draft to keep the change.";
             if (ChildWorkflowCreated.HasDelegate) await ChildWorkflowCreated.InvokeAsync(outcome.ChildWorkflowId!);

@@ -22,7 +22,7 @@ public partial class ChildExtractionDialog : IDisposable
     [Parameter] public EventCallback Cancel { get; set; }
 
     private ElementReference dialog;
-    private bool dialogShown;
+    private ModalDialogBridge? bridge;
 
     private ImmutableArray<WorkflowChildExtractionDiagnostic> Errors =>
         Preview is null ? [] : [.. Preview.Diagnostics.Where(diagnostic => diagnostic.Severity == "error")];
@@ -32,19 +32,10 @@ public partial class ChildExtractionDialog : IDisposable
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (Open == dialogShown) return;
-        var assetVersion = typeof(ChildExtractionDialog).Assembly.ManifestModule.ModuleVersionId.ToString("N");
-        await using var module = await JavaScript.InvokeAsync<IJSObjectReference>("import", $"./_content/VisualAgentWorkflow.Blazor/tabInteractions.js?v={assetVersion}");
-        if (Open) await module.InvokeVoidAsync("showModalDialogNotifyClose", dialog, self ??= DotNetObjectReference.Create(this));
-        else await module.InvokeVoidAsync("closeModalDialog", dialog);
-        dialogShown = Open;
+        // Escape closes the native dialog without a Blazor event; the bridge reports it as Cancel so Open state matches the page.
+        bridge ??= new ModalDialogBridge(() => Cancel.InvokeAsync());
+        await bridge.SyncAsync(JavaScript, dialog, Open);
     }
 
-    private DotNetObjectReference<ChildExtractionDialog>? self;
-
-    /// <summary>Escape closes the native dialog without a Blazor event; this tells the owner so its state matches.</summary>
-    [JSInvokable]
-    public Task NotifyClosed() => Open && dialogShown ? Cancel.InvokeAsync() : Task.CompletedTask;
-
-    public void Dispose() => self?.Dispose();
+    public void Dispose() => bridge?.Dispose();
 }
