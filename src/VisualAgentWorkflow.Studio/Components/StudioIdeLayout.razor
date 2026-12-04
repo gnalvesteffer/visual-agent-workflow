@@ -17,7 +17,7 @@
         <nav class="vaw-ide-title-actions" aria-label="Studio settings and theme">
             <details class="vaw-host-settings">
                 <summary aria-label="Studio settings">Studio settings</summary>
-                <div class="vaw-host-settings-menu" aria-label="User-specific connections">
+                <div class="vaw-host-settings-menu" role="group" aria-label="User-specific connections">
                     <a href="/mcp" aria-current="@(ActivePage == "mcp" ? "page" : null)" data-vaw-route-link>MCP connections</a>
                     <a href="/settings" aria-current="@(ActivePage == "models" ? "page" : null)" data-vaw-route-link>Model connections</a>
                     <button type="button" @onclick="ResetLayout">Reset editor layout</button>

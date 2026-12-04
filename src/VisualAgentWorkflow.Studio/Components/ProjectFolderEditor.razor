@@ -163,7 +163,7 @@
                         }
                     }
                     @if (string.IsNullOrWhiteSpace(projectTreeFilter) || "vaw.project.json".Contains(projectTreeFilter.Trim(), StringComparison.OrdinalIgnoreCase))
-                    { <li><span class="vaw-project-tree-file is-read-only" aria-label="Project manifest vaw.project.json, read only" title="Edit this file with your normal source-control tools"><StudioFileIcon Kind="file"/><span class="vaw-project-tree-file-name">vaw.project.json</span></span></li> }
+                    { <li><span class="vaw-project-tree-file is-read-only" role="group" aria-label="Project manifest vaw.project.json, read only" title="Edit this file with your normal source-control tools"><StudioFileIcon Kind="file"/><span class="vaw-project-tree-file-name">vaw.project.json</span></span></li> }
                     @if (!string.IsNullOrWhiteSpace(projectTreeFilter) && !fileTree.Any(MatchesProjectTreeFilter) && !"vaw.project.json".Contains(projectTreeFilter.Trim(), StringComparison.OrdinalIgnoreCase))
                     { <li><p class="vaw-empty-state" role="status">No files match “@projectTreeFilter”.</p></li> }
                 </ul>

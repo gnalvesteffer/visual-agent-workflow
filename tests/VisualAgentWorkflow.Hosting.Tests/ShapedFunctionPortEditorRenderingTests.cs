@@ -49,8 +49,8 @@ public sealed class ShapedFunctionPortEditorRenderingTests
     {
         var html = await Render(Passthrough(), "order", isInput: true);
         Assert.Contains("Object shape (2 of 32 fields)", html);
-        Assert.Contains("Display name for field quantity", html);
-        Assert.Contains("Field note is required", html);
+        Assert.Contains("Display name, field 1 Units", html);
+        Assert.Contains("Required, field 2 Note", html);
         Assert.Contains("data-shape-control=\"in:order:add\"", html);
         Assert.Contains("data-shape-control=\"in:order:remove:note\"", html);
         Assert.Contains("new content hash", html);

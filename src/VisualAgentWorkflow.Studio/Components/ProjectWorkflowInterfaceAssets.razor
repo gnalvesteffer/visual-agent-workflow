@@ -86,7 +86,7 @@
             <button type="button" class="vaw-primary" @onclick="SaveImplementation" disabled="@(busy || ReadOnly || !CanSaveImplementation)">Validate and save implementation revision</button>
             <p class="vaw-help">Every callable operation needs named input and output fields. Bind each operation to a saved workflow with a JSON input and output; a later workflow edit does not alter an existing implementation.</p>
         </div>
-        <div class="vaw-provider-form-section" aria-label="Workflow interface dependency audit">
+        <div class="vaw-provider-form-section" role="group" aria-label="Workflow interface dependency audit">
             <h3>Project dependency audit</h3>
             <p class="vaw-help">Check saved workflows and nested interface calls against the interface assets currently available in this project. Findings are advisory; calls continue to use their embedded revisions.</p>
             <button type="button" class="vaw-secondary" @onclick="AuditDependencies">Audit project dependencies</button>

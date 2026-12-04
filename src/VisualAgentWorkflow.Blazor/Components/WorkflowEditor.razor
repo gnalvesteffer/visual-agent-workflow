@@ -281,9 +281,9 @@
                                 <dt>Effect</dt><dd>Deterministic · no external capabilities</dd>
                                 <dt>Content hash</dt><dd><code>@function.ContentHash</code></dd>
                             </dl>
-                            <h5>Inputs</h5>
+                            <h4>Inputs</h4>
                             <ul>@foreach (var (portId, port) in function.Definition.Inputs) { <li>@port.DisplayName · <code>@portId</code> · @PortTypeLabel(port)@if (port.Shape is { Fields.IsDefault: false } inputShape) { <JsonObjectShapeSummary Fields="inputShape.Fields" Label="@($"Shape of input {port.DisplayName}")" /> }</li> }</ul>
-                            <h5>Outputs</h5>
+                            <h4>Outputs</h4>
                             <ul>@foreach (var (portId, port) in function.Definition.Outputs) { <li>@port.DisplayName · <code>@portId</code> · @PortTypeLabel(port)@if (port.Shape is { Fields.IsDefault: false } outputShape) { <JsonObjectShapeSummary Fields="outputShape.Fields" Label="@($"Shape of output {port.DisplayName}")" /> }</li> }</ul>
                             <p class="vaw-help">This call is a lazy data node, not an execution step. The exact function graph is embedded in this workflow revision.</p>
                             @if (function.Definition.Inputs.Values.Concat(function.Definition.Outputs.Values).Any(port => port.Shape is not null))
@@ -298,9 +298,9 @@
                             @if (TryResolveInterfaceOperation(interfaceCall) is { } operation)
                             {
                                 <dl><dt>Interface</dt><dd>@operation.Interface.Definition.DisplayName</dd><dt>Operation</dt><dd>@operation.Signature.DisplayName · <code>@operation.OperationId</code></dd><dt>Implementation</dt><dd>@operation.ImplementationId v@(operation.ImplementationVersion)</dd><dt>Workflow</dt><dd>@operation.Workflow.WorkflowId v@(operation.Workflow.Version)</dd><dt>Revision</dt><dd><code>@operation.Workflow.RevisionId</code></dd></dl>
-                                <h5>Inputs</h5>
+                                <h4>Inputs</h4>
                                 <ul>@foreach (var field in operation.Signature.Inputs ?? []) { <li>@field.DisplayName · <code>@field.FieldId</code> · @field.DataType</li> }</ul>
-                                <h5>Outputs</h5>
+                                <h4>Outputs</h4>
                                 <ul>@foreach (var field in operation.Signature.Outputs ?? []) { <li>@field.DisplayName · <code>@field.FieldId</code> · @field.DataType</li> }</ul>
                             }
                             else { <p class="vaw-error">The pinned interface operation cannot be resolved.</p> }
@@ -488,15 +488,15 @@
                                             <input aria-label="Label for Sequence output @sequenceOutput.Id" value="@sequenceOutput.Label" maxlength="@SequenceOutputLimits.MaximumLabelLength"
                                                    @onchange="args => Edit(() => GraphEditing.RenameSequenceOutput(Definition, id, sequenceOutput.Id, args.Value?.ToString() ?? string.Empty))" disabled="@Disabled" />
                                         </label>
-                                        <button type="button" aria-label="Move Sequence output @sequenceOutput.Id up" disabled="@(Disabled || outputIndex == 0)"
+                                        <button type="button" aria-label="Move up, Sequence output @sequenceOutput.Id" disabled="@(Disabled || outputIndex == 0)"
                                                 @onclick="() => Edit(() => GraphEditing.MoveSequenceOutput(Definition, id, sequenceOutput.Id, -1))">Move up</button>
-                                        <button type="button" aria-label="Move Sequence output @sequenceOutput.Id down" disabled="@(Disabled || outputIndex == sequenceConfiguration.Outputs.Length - 1)"
+                                        <button type="button" aria-label="Move down, Sequence output @sequenceOutput.Id" disabled="@(Disabled || outputIndex == sequenceConfiguration.Outputs.Length - 1)"
                                                 @onclick="() => Edit(() => GraphEditing.MoveSequenceOutput(Definition, id, sequenceOutput.Id, 1))">Move down</button>
-                                        <button type="button" aria-label="Remove Sequence output @sequenceOutput.Id" disabled="@(Disabled || sequenceConfiguration.Outputs.Length <= SequenceOutputLimits.MinimumOutputs)"
+                                        <button type="button" aria-label="Remove, Sequence output @sequenceOutput.Id" disabled="@(Disabled || sequenceConfiguration.Outputs.Length <= SequenceOutputLimits.MinimumOutputs)"
                                                 @onclick="() => Edit(() => GraphEditing.RemoveSequenceOutput(Definition, id, sequenceOutput.Id))">Remove</button>
                                     </div>
                                 }
-                                <button type="button" aria-label="Add Sequence output" disabled="@(Disabled || sequenceConfiguration.Outputs.Length >= SequenceOutputLimits.MaximumOutputs || Definition.Nodes.Count >= 256)"
+                                <button type="button" aria-label="Add output to Sequence" disabled="@(Disabled || sequenceConfiguration.Outputs.Length >= SequenceOutputLimits.MaximumOutputs || Definition.Nodes.Count >= 256)"
                                         @onclick="() => Edit(() => GraphEditing.AddSequenceOutput(Definition, id))">Add output</button>
                                 <p class="vaw-help">Each output must remain connected exactly once. In schema 1.43, each output may lead through one bounded, disjoint direct MCP path before reaching the workflow Output node.</p>
                             </fieldset>

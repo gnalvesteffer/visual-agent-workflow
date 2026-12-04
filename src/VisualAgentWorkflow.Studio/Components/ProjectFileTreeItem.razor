@@ -74,7 +74,7 @@ else if (Node.File is { Kind: "documentation" } documentFile)
 }
 else if (Node.File is { } readOnlyFile)
 {
-    <span class="vaw-project-tree-file is-read-only" aria-label="@($"{AssetLabel(readOnlyFile.Kind)} {Node.Name}, read only")"
+    <span class="vaw-project-tree-file is-read-only" role="group" aria-label="@($"{AssetLabel(readOnlyFile.Kind)} {Node.Name}, read only")"
           title="@ReadOnlyMessage(readOnlyFile.Kind)">
         <StudioFileIcon Kind="@IconKind(readOnlyFile.Kind)" />
         <span class="vaw-project-tree-file-name">@Node.Name</span>

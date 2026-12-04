@@ -64,12 +64,12 @@ public sealed class ShapedJsonEditorRenderingTests
     {
         var html = await RenderSelected(Definition(), "input");
         Assert.Contains("Object shape (2 of 32 fields)", html);
-        foreach (var label in new[] { "Display name for field name", "Type for field age", "Field age is required", "Move field name down", "Remove field age" })
+        foreach (var label in new[] { "Display name, field 1 Name", "Type, field 2 Age", "Required, field 2 Age", "Move down, field 1 Name", "Remove, field 2 Age" })
             Assert.Contains(label, html);
         Assert.Contains("<code>name</code>", html);
         Assert.Contains("Add field", html);
-        var firstUp = html[html.IndexOf("Move field name up", StringComparison.Ordinal)..];
-        Assert.StartsWith("Move field name up\" disabled", firstUp[..Math.Min(firstUp.Length, 40)]);
+        var firstUp = html[html.IndexOf("Move up, field 1 Name", StringComparison.Ordinal)..];
+        Assert.StartsWith("Move up, field 1 Name\" disabled", firstUp[..Math.Min(firstUp.Length, 40)]);
     }
 
     [Fact]
@@ -77,14 +77,14 @@ public sealed class ShapedJsonEditorRenderingTests
     {
         var html = await RenderSelected(Definition(shaped: false), "input");
         Assert.Contains("Declare object shape", html);
-        Assert.DoesNotContain("Display name for field", html);
+        Assert.DoesNotContain("Display name, field", html);
     }
 
     [Fact]
     public async Task A_read_only_editor_shows_the_shape_without_mutating_controls()
     {
         var html = await RenderSelected(Definition(), "input", readOnly: true);
-        Assert.DoesNotContain("Move field name", html);
+        Assert.DoesNotContain("Move up, field", html);
         Assert.DoesNotContain("Declare object shape", html);
         Assert.DoesNotContain(">Add field<", html);
     }
@@ -228,6 +228,36 @@ public sealed class ShapedJsonEditorRenderingTests
         Assert.Contains("Shape of output Order", html);
         Assert.Contains("<code>quantity</code>", html);
         Assert.Contains("read-only here", html);
-        Assert.DoesNotContain("Display name for field", html);
+        Assert.DoesNotContain("Display name, field", html);
+    }
+
+    [Fact]
+    public async Task The_function_call_inspector_headings_follow_the_node_title_without_skipping_a_level()
+    {
+        // The selected node's title is an h3: the Inputs/Outputs lists below it are h4, never h5 (WCAG 1.3.1 heading order, measured in the browser audit).
+        var html = await RenderSelected(FunctionCaller(ShapedFunctionPortEditorRenderingTests.Shape()), "call");
+        Assert.Contains("<h4>Inputs</h4>", html);
+        Assert.Contains("<h4>Outputs</h4>", html);
+        Assert.DoesNotContain("<h5", html);
+    }
+
+    [Fact]
+    public async Task The_sequence_output_buttons_are_named_with_their_visible_labels_first()
+    {
+        // WCAG 2.5.3: the accessible name contains the visible text ("Move up", "Remove"), then says which output it applies to.
+        var definition = new WorkflowDefinition(WorkflowSchemaVersions.UnifiedWorkflowGraph, "sequence", "input",
+            ImmutableSortedDictionary<string, NodeDefinition>.Empty
+                .Add("input", new(NodeTypes.Input, "1.0.0"))
+                .Add("sequence", new(NodeTypes.Sequence, "1.0.0") { Sequence = new([new("first", "First"), new("second", "Second")]) })
+                .Add("output", new(NodeTypes.Output, "1.0.0")),
+            ImmutableSortedDictionary<string, ConnectionDefinition>.Empty)
+        {
+            ExecutionConnections = ImmutableSortedDictionary<string, ConnectionDefinition>.Empty
+                .Add("a", new(new("input", "then"), new("sequence", "execute"), "execution"))
+                .Add("b", new(new("sequence", "then.first"), new("output", "execute"), "execution"))
+        };
+        var html = await RenderSelected(definition, "sequence");
+        foreach (var label in new[] { "Move up, Sequence output first", "Move down, Sequence output second", "Remove, Sequence output first", "Add output to Sequence" })
+            Assert.Contains($"aria-label=\"{label}\"", html);
     }
 }

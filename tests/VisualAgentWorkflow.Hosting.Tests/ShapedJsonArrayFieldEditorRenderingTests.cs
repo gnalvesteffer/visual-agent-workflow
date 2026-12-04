@@ -89,10 +89,10 @@ public sealed class ShapedJsonArrayFieldEditorRenderingTests
     public async Task The_shaped_input_editor_offers_a_list_kind_and_an_item_type_only_on_list_fields()
     {
         var html = (await Render(Pipeline(), "input")).Html;
-        Assert.Contains("aria-label=\"Type for field tags\"", html);
+        Assert.Contains("aria-label=\"Type, field 2 Tags\"", html);
         Assert.Matches("<option value=\"array\">List</option>", html);
-        Assert.Contains("aria-label=\"Item type for field tags\"", html);
-        Assert.DoesNotContain("Item type for field name", html);
+        Assert.Contains("aria-label=\"Item type, field 2 Tags\"", html);
+        Assert.DoesNotContain("Item type, field 1", html);
         foreach (var label in new[] { "Text", "Integer", "Number", "Boolean" }) Assert.Contains($">{label}</option>", html);
     }
 
@@ -137,7 +137,7 @@ public sealed class ShapedJsonArrayFieldEditorRenderingTests
         await rendered.Call("ChangeInputShapeFieldType", ["input", (field.Id, "array", (string?)"boolean")]);
         var edited = rendered.Edit()!.Definition.Nodes["input"].InputShape!.Fields[0];
         Assert.Equal(("array", "boolean"), (edited.Type, edited.Element));
-        Assert.Contains("Item type for field " + field.Id, (await Render(rendered.Edit()!.Definition, "input")).Html);
+        Assert.Contains("Item type, field 1", (await Render(rendered.Edit()!.Definition, "input")).Html);
 
         // Back to a scalar clears the element, and an element change on a list updates only the element.
         var element = rendered.Edit()!.Definition;
@@ -265,7 +265,7 @@ public sealed class ShapedJsonArrayFieldEditorRenderingTests
     public async Task A_function_input_port_shares_the_list_controls_with_port_scoped_focus_targets()
     {
         var html = await RenderPort(TagsFunction(), isInput: true);
-        Assert.Contains("aria-label=\"Item type for field tags\"", html);
+        Assert.Contains("aria-label=\"Item type, field 1 Tags\"", html);
         Assert.Contains("data-shape-control=\"in:order:remove:tags\"", html);
         Assert.Contains("data-shape-control=\"in:order:add\"", html);
         var output = await RenderPort(TagsFunction(), isInput: false);

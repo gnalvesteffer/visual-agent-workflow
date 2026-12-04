@@ -124,7 +124,9 @@
 :where(.vaw-studio, .vaw-designer, .vaw-viewer, .vaw-workflow-editor, .vaw-graph-editor) :where(summary) { cursor: pointer; color: var(--vaw-muted); font-size: 0.875rem; padding-block: var(--vaw-space-2); }
 .vaw-controls { display: flex; align-items: center; flex-wrap: wrap; gap: var(--vaw-space-3); margin-block: var(--vaw-space-4); }
 .vaw-controls :where(label) { display: flex; align-items: center; flex: 1 1 12rem; flex-wrap: wrap; gap: var(--vaw-space-2); min-inline-size: 0; max-inline-size: 100%; margin: 0; }
-.vaw-controls :where(input[type="range"]) { flex: 1 1 7rem; min-inline-size: 0; max-inline-size: 100%; }
+.vaw-controls :where(input[type="range"]) { flex: 1 1 7rem; min-inline-size: 0; max-inline-size: 100%; accent-color: var(--vaw-accent); }
+/* Placeholder text is not a substitute for a label, but where used it must meet 4.5:1 on the field. */
+:where(.vaw-studio, .vaw-designer, .vaw-viewer, .vaw-workflow-editor, .vaw-graph-editor) :is(input, textarea)::placeholder { color: var(--vaw-muted); opacity: 1; }
 .vaw-prompt-template-editor { min-inline-size: 0; }
 .vaw-prompt-template-editor > textarea { inline-size: 100%; font-family: var(--vaw-mono); }
 .vaw-prompt-picker { display: grid; gap: var(--vaw-space-2); max-block-size: 14rem; overflow-y: auto; border: 1px solid var(--vaw-border); border-radius: var(--vaw-control-radius); padding: var(--vaw-space-2); background: var(--vaw-surface); }
@@ -260,7 +262,7 @@
 .vaw-breakpoint-button { display: inline-grid; place-items: center; inline-size: 1.65rem; block-size: 1.65rem; flex: 0 0 1.65rem; padding: 0; border: 1px solid transparent; border-radius: 50%; color: var(--vaw-muted); background: transparent; font-size: .7rem; line-height: 1; }
 .vaw-breakpoint-button[aria-pressed="true"] { border-color: var(--vaw-error); color: var(--vaw-error); background: color-mix(in srgb, var(--vaw-error) 15%, transparent); }
 .vaw-breakpoint-button:hover, .vaw-breakpoint-button:focus-visible { border-color: currentColor; }
-.vaw-invocation-count-badge { display: inline-flex; align-items: center; justify-content: center; min-inline-size: 1.6rem; block-size: 1.4rem; padding: 0 .35rem; margin-inline-start: -.35rem; border: 1px solid var(--vaw-accent); border-radius: 999px; background: color-mix(in srgb, var(--vaw-accent) 22%, transparent); color: var(--vaw-accent); font-size: .68rem; font-weight: 700; line-height: 1.2; white-space: nowrap; }
+.vaw-invocation-count-badge { display: inline-flex; align-items: center; justify-content: center; min-inline-size: 1.6rem; block-size: 1.4rem; padding: 0 .35rem; margin-inline-start: -.35rem; border: 1px solid var(--vaw-accent); border-radius: 999px; background: color-mix(in srgb, var(--vaw-accent) 22%, transparent); color: var(--vaw-text); font-size: .68rem; font-weight: 700; line-height: 1.2; white-space: nowrap; }
 .vaw-node-cost-badge { display: inline-flex; align-items: center; justify-content: center; block-size: 1.4rem; padding: 0 .45rem; margin-inline-start: -.35rem; border: 1px solid var(--vaw-success); border-radius: 999px; background: color-mix(in srgb, var(--vaw-success) 22%, transparent); color: var(--vaw-success); font-size: .68rem; font-weight: 700; line-height: 1.2; white-space: nowrap; }
 .vaw-node-events-dialog { inline-size: min(76rem, calc(100vw - 2rem)); max-inline-size: calc(100vw - 2rem); max-block-size: min(80dvh, 48rem); margin: auto; padding: 0; border: 1px solid var(--vaw-border-strong); border-radius: var(--vaw-panel-radius); color: var(--vaw-text); background: var(--vaw-surface); box-shadow: 0 1.5rem 4rem rgb(0 0 0 / .35); }
 .vaw-node-events-dialog::backdrop { background: rgb(0 0 0 / .62); }
@@ -298,6 +300,8 @@
     .vaw-viewer table { min-inline-size: 58rem; }
 }
 .vaw-error { color: var(--vaw-error); }
+/* Persistent live region for edit status: keep it from adding space while empty. */
+.vaw-document-feedback:empty { margin: 0; padding: 0; }
 
 @media (prefers-reduced-motion: reduce) {
     :where(.vaw-studio, .vaw-designer, .vaw-viewer, .vaw-workflow-editor, .vaw-graph-editor) :where(*) {
@@ -606,7 +610,7 @@
 .vaw-bottom-tray > nav { display: flex; align-items: center; gap: var(--vaw-space-2); padding: var(--vaw-space-2) var(--vaw-space-3); border-block-end: 1px solid var(--vaw-border); }
 .vaw-bottom-tray > nav button { min-block-size: 2.5rem; border-color: transparent; background: transparent; }
 .vaw-bottom-tray > nav button[aria-pressed="true"] { color: var(--vaw-text); border-color: var(--vaw-border); background: var(--vaw-control); }
-.vaw-bottom-count { display: inline-grid; place-items: center; min-inline-size: 1.25rem; block-size: 1.25rem; border-radius: 50%; background: color-mix(in srgb, var(--vaw-error) 20%, var(--vaw-surface)); color: var(--vaw-error); font-size: .75rem; }
+.vaw-bottom-count { display: inline-grid; place-items: center; min-inline-size: 1.25rem; block-size: 1.25rem; border: 1px solid var(--vaw-error); border-radius: 50%; background: color-mix(in srgb, var(--vaw-error) 20%, var(--vaw-surface)); color: var(--vaw-text); font-size: .75rem; }
 .vaw-bottom-panel { max-block-size: 18rem; overflow: auto; padding: var(--vaw-space-3); }
 .vaw-bottom-panel[hidden] { display: none !important; }
 .vaw-bottom-panel > :first-child { margin-block-start: 0; }
@@ -644,9 +648,13 @@
 .vaw-canvas-workspace.vaw-with-library { grid-template-columns: var(--vaw-library-width, 14rem) .5rem minmax(0, 1fr); }
 .vaw-canvas-workspace.vaw-with-properties { grid-template-columns: minmax(0, 1fr) .5rem var(--vaw-inspector-width, 19rem); }
 .vaw-canvas-workspace.vaw-with-library.vaw-with-properties { grid-template-columns: var(--vaw-library-width, 14rem) .5rem minmax(0, 1fr) .5rem var(--vaw-inspector-width, 19rem); }
-.vaw-pane-resizer { display: block; z-index: 5; border: 0; border-radius: 999px; background: transparent; color: var(--vaw-muted); padding: 0; touch-action: none; }
+.vaw-pane-resizer { position: relative; display: block; z-index: 5; border: 0; border-radius: 999px; background: transparent; color: var(--vaw-muted); padding: 0; touch-action: none; }
 .vaw-pane-resizer:hover, .vaw-pane-resizer:focus-visible { background: color-mix(in srgb, var(--vaw-accent) 35%, transparent); outline: 2px solid var(--vaw-focus); outline-offset: -1px; }
 .vaw-pane-resizer-horizontal { inline-size: .5rem; min-inline-size: .5rem; cursor: col-resize; }
+/* WCAG 2.5.8: the 8px splitter keeps its look but its hit area is 24px, centred on it. */
+.vaw-pane-resizer::after { content: ""; position: absolute; }
+.vaw-pane-resizer-horizontal::after { inset-block: 0; inset-inline: calc(50% - 12px); }
+.vaw-pane-resizer-vertical::after { inset-inline: 0; inset-block: calc(50% - 12px); }
 .vaw-pane-resizer-vertical { block-size: .5rem; min-block-size: .5rem; margin-block-start: 0; cursor: row-resize; }
 .vaw-pane-resizer[role="separator"]:focus-visible { outline-offset: 1px; }
 .vaw-node-comment { position: relative; padding-inline-end: 1.45rem; max-block-size: 3.5rem; overflow: hidden; }

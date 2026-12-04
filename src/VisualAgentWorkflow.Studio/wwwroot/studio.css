@@ -15,7 +15,7 @@
     --vaw-color-text: #cccccc;
     --vaw-color-muted: #9da5ac;
     --vaw-color-border: #383838;
-    --vaw-color-control-border: #52585c;
+    --vaw-color-control-border: #70787e;
     --vaw-color-focus: #007fd4;
     --vaw-color-accent: #4fc1ff;
     --vaw-color-primary: #0e639c;
@@ -34,7 +34,7 @@
     --vaw-graph-color-text: #cccccc;
     --vaw-graph-color-muted: #9da5ac;
     --vaw-graph-color-border: #383838;
-    --vaw-graph-color-control-border: #52585c;
+    --vaw-graph-color-control-border: #70787e;
     --vaw-graph-color-focus: #007fd4;
     --vaw-graph-color-accent: #4fc1ff;
     --vaw-graph-color-primary: #0e639c;
@@ -63,13 +63,13 @@
     --vaw-color-text: #23272e;
     --vaw-color-muted: #59636e;
     --vaw-color-border: #d3d8de;
-    --vaw-color-control-border: #89939e;
+    --vaw-color-control-border: #7a848e;
     --vaw-color-focus: #0969da;
-    --vaw-color-accent: #0969da;
+    --vaw-color-accent: #0860c4;
     --vaw-color-primary: #0969da;
     --vaw-color-on-primary: #ffffff;
     --vaw-color-selected: #eaf2fc;
-    --vaw-color-success: #1a7f37;
+    --vaw-color-success: #177232;
     --vaw-color-error: #cf222e;
     --vaw-color-error-text: #7f1d1d;
     --vaw-color-warning: #8a5c00;
@@ -84,9 +84,9 @@
     --vaw-graph-color-border: #c8d2da;
     --vaw-graph-color-control-border: #82919d;
     --vaw-graph-color-focus: #0969da;
-    --vaw-graph-color-accent: #0969da;
+    --vaw-graph-color-accent: #0860c4;
     --vaw-graph-color-primary: #0969da;
-    --vaw-graph-color-success: #1a7f37;
+    --vaw-graph-color-success: #177232;
     --vaw-graph-color-error: #cf222e;
     --vaw-graph-color-warning: #8a5c00;
     --vaw-graph-color-grid: #52616d24;
@@ -561,7 +561,12 @@
 .vaw-project-create label { display: block; min-inline-size: 0; flex: 1 1 18rem; color: var(--vaw-color-text); font-size: .875rem; font-weight: 550; }
 .vaw-project-create input { display: block; inline-size: 100%; min-inline-size: 0; min-block-size: 2.8rem; margin-block-start: .4rem; border: 1px solid var(--vaw-color-control-border); border-radius: .3rem; padding: .55rem .75rem; background: var(--vaw-color-canvas); color: var(--vaw-color-text); font: inherit; font-weight: 400; }
 .vaw-project-create input:focus-visible { border-color: var(--vaw-color-focus); outline: 2px solid var(--vaw-color-focus); outline-offset: 1px; }
-.vaw-button-link { display: inline-flex; align-items: center; margin: .25rem .5rem .25rem 0; padding: .55rem .75rem; border: 1px solid var(--vaw-border-strong, #52606d); border-radius: .35rem; color: var(--vaw-text, #e6edf3); text-decoration: none; }
+.vaw-button-link { display: inline-flex; align-items: center; margin: .25rem .5rem .25rem 0; padding: .55rem .75rem; border: 1px solid var(--vaw-color-control-border); border-radius: .35rem; color: var(--vaw-color-text); text-decoration: none; }
+.vaw-button-link.vaw-primary { border-color: var(--vaw-color-primary); color: var(--vaw-color-on-primary); }
+/* Contrast audit: native placeholder grey is 3.9:1 on the dark canvas and 4.2:1 on the light one; use the muted text token (AA) instead. */
+.vaw-app :is(input, textarea)::placeholder { color: var(--vaw-color-muted); opacity: 1; }
+/* Target size (WCAG 2.5.8): form fields keep at least 24 CSS px of height even in compact cards. */
+.vaw-provider-settings :where(input:not([type="checkbox"]):not([type="radio"]), select, textarea) { min-block-size: 1.75rem; }
 .vaw-source-project { max-inline-size: 76rem; }
 .vaw-open-project-workspace { max-inline-size: none; }
 .vaw-project-open-panel { margin-block-end: .85rem; padding: .85rem 1rem; }

@@ -17,12 +17,12 @@
         <fieldset class="vaw-shape-field" @key="shapeField.Id" disabled="@Disabled">
             <legend>Field @(position + 1) · <code>@shapeField.Id</code></legend>
             <label>Display name
-                <input aria-label="Display name for field @shapeField.Id" value="@shapeField.Name" maxlength="@JsonObjectShapeLimits.MaximumNameCharacters"
+                <input aria-label="Display name, @FieldRef(position, shapeField)" value="@shapeField.Name" maxlength="@JsonObjectShapeLimits.MaximumNameCharacters"
                        @onchange="args => Rename.InvokeAsync((shapeField.Id, args.Value?.ToString() ?? string.Empty))" disabled="@(Disabled || ReadOnly)" />
             </label>
             <div class="vaw-shape-field-row">
                 <label>Type
-                    <select aria-label="Type for field @shapeField.Id" value="@shapeField.Type"
+                    <select aria-label="Type, @FieldRef(position, shapeField)" value="@shapeField.Type"
                             @onchange="args => ChangeKind(shapeField, args.Value?.ToString() ?? string.Empty)" disabled="@(Disabled || ReadOnly)">
                         <option value="string">Text</option><option value="integer">Integer</option><option value="number">Number</option><option value="boolean">Boolean</option>
                         <option value="@JsonObjectFieldKinds.List">List</option>
@@ -31,24 +31,24 @@
                 @if (shapeField.Type == JsonObjectFieldKinds.List)
                 {
                     <label>Item type
-                        <select aria-label="Item type for field @shapeField.Id" value="@shapeField.Element"
+                        <select aria-label="Item type, @FieldRef(position, shapeField)" value="@shapeField.Element"
                                 @onchange="args => ChangeElement(shapeField, args.Value?.ToString() ?? string.Empty)" disabled="@(Disabled || ReadOnly)">
                             @foreach (var (elementValue, elementLabel) in JsonObjectFieldKinds.ElementTypes)
                             { <option value="@elementValue">@elementLabel</option> }
                         </select>
                     </label>
                 }
-                <label class="vaw-check"><input type="checkbox" aria-label="Field @shapeField.Id is required" checked="@shapeField.Required"
+                <label class="vaw-check"><input type="checkbox" aria-label="Required, @FieldRef(position, shapeField)" checked="@shapeField.Required"
                        @onchange="args => ChangeRequired.InvokeAsync((shapeField.Id, args.Value is true))" disabled="@(Disabled || ReadOnly)" /> Required</label>
             </div>
             @if (!ReadOnly)
             {
                 <div class="vaw-controls">
-                    <button type="button" aria-label="Move field @shapeField.Id up" disabled="@(Disabled || position == 0)" data-shape-control="@UpKey(shapeField.Id)"
+                    <button type="button" aria-label="Move up, @FieldRef(position, shapeField)" disabled="@(Disabled || position == 0)" data-shape-control="@UpKey(shapeField.Id)"
                             @onclick="() => EditThenFocus(Move, (shapeField.Id, -1), position - 1 == 0 ? DownKey(shapeField.Id) : UpKey(shapeField.Id))">Move up</button>
-                    <button type="button" aria-label="Move field @shapeField.Id down" disabled="@(Disabled || position == Fields.Length - 1)" data-shape-control="@DownKey(shapeField.Id)"
+                    <button type="button" aria-label="Move down, @FieldRef(position, shapeField)" disabled="@(Disabled || position == Fields.Length - 1)" data-shape-control="@DownKey(shapeField.Id)"
                             @onclick="() => EditThenFocus(Move, (shapeField.Id, 1), position + 1 == Fields.Length - 1 ? UpKey(shapeField.Id) : DownKey(shapeField.Id))">Move down</button>
-                    <button type="button" aria-label="Remove field @shapeField.Id" disabled="@Disabled" data-shape-control="@RemoveKey(shapeField.Id)"
+                    <button type="button" aria-label="Remove, @FieldRef(position, shapeField)" disabled="@Disabled" data-shape-control="@RemoveKey(shapeField.Id)"
                             @onclick="() => EditThenFocus(Remove, shapeField.Id, position + 1 < Fields.Length ? RemoveKey(Fields[position + 1].Id) : position > 0 ? RemoveKey(Fields[position - 1].Id) : AddKey)">Remove</button>
                 </div>
             }
@@ -84,6 +84,10 @@
     /// <summary>A field's kind or list item type changed: the new <c>type</c> (a scalar or <c>array</c>) and, for a list, its scalar element.</summary>
     [Parameter] public EventCallback<(string FieldId, string Type, string? Element)> ChangeType { get; set; }
     [Parameter] public EventCallback<(string FieldId, bool Required)> ChangeRequired { get; set; }
+
+    /// <summary>Names a field for assistive technology by position and display name; the generated ID is wiring identity, not a label (WCAG 2.5.3 and 4.1.2 audit).</summary>
+    private static string FieldRef(int position, JsonObjectFieldShape field) =>
+        string.IsNullOrWhiteSpace(field.Name) ? $"field {position + 1}" : $"field {position + 1} {field.Name.Trim()}";
 
     internal Task ChangeKind(JsonObjectFieldShape field, string kind)
     {

@@ -514,7 +514,8 @@
     }
     @if (!IdeMode && mcpChoicesError is not null) { <p role="alert" class="vaw-error">@mcpChoicesError</p> }
     @if (!IdeMode && providerChoicesError is not null) { <p role="alert" class="vaw-error">@providerChoicesError</p> }
-    @if (message is not null) { <p role="status" class="vaw-document-feedback">@message</p> }
+    @* A persistent polite live region: assistive technology announces text changes inside an existing region more reliably than the insertion of a new one. *@
+    <p role="status" aria-live="polite" class="vaw-document-feedback">@message</p>
     @if (error is not null) { <p role="alert" class="vaw-error">@error</p> }
     </fieldset>
 </section>

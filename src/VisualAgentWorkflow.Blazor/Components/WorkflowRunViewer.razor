@@ -33,7 +33,7 @@
         </header>
         <WorkflowGraphCanvas @key="Snapshot.Header.RunId" Definition="Snapshot.Header.Definition" Layout="Presentation" ReadOnly="true" NodesLabel="@(WorkflowGraph.HasRouting(Snapshot.Header.Definition) ? "Workflow nodes in topological display order" : "Workflow nodes in execution order")" NodeClass="NodeStateClass" DeliveredConnections="Delivered" SelectedNodeId="@selectedNode" SelectedNodeIdChanged="SelectNode" InspectorTitle="Execution details">
             <ToolbarContent>
-        <div class="vaw-controls" aria-label="Playback controls">
+        <div class="vaw-controls" role="group" aria-label="Playback controls">
             @if (follow && !Snapshot.IsTerminal && RunControl is not null)
             {
                 @if (Snapshot.Status is "paused" or "pausing")
