@@ -33,7 +33,7 @@ public sealed class ForEachBodyLocalSequenceHardeningTests
     /// and, when <paramref name="agentOnSecondRoute"/> is set, of the second route too (Sequence → agent-b → Sequence
     /// Uppercase). Each Agent reads the pass item, so a scripted executor can hold, fail or release one pass's route.
     /// </summary>
-    private static WorkflowDefinition AgentRouteWorkflow(bool agentOnSecondRoute)
+    internal static WorkflowDefinition AgentRouteWorkflow(bool agentOnSecondRoute)
     {
         var definition = ForEachBodyLocalSequenceRunnerTests.ThreeItemBarrierWorkflow();
         definition = definition with
@@ -128,14 +128,14 @@ public sealed class ForEachBodyLocalSequenceHardeningTests
     }
 
     /// <summary>The scopes of every started Sequence invocation, in start order.</summary>
-    private static string[] StartedScopes(ExecutionEvent[] events) => events
+    internal static string[] StartedScopes(ExecutionEvent[] events) => events
         .Where(evt => evt.Kind == ExecutionEventKinds.SequenceStarted).Select(evt => evt.ScopeId ?? "<root>").ToArray();
 
     /// <summary>
     /// Asserts that every started Sequence invocation has exactly one terminal lifecycle event, as its last lifecycle
     /// event, with every lifecycle event in the invocation's own pass scope. Returns the terminal kind by pass scope.
     /// </summary>
-    private static Dictionary<string, string> AssertEveryInvocationTerminal(ExecutionEvent[] events, string trace)
+    internal static Dictionary<string, string> AssertEveryInvocationTerminal(ExecutionEvent[] events, string trace)
     {
         var terminals = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var started in events.Where(evt => evt.Kind == ExecutionEventKinds.SequenceStarted))
@@ -151,12 +151,12 @@ public sealed class ForEachBodyLocalSequenceHardeningTests
         return terminals;
     }
 
-    private static string? OutputTerminalKind(ExecutionEvent[] events, string scope, string connectionId) => events
+    internal static string? OutputTerminalKind(ExecutionEvent[] events, string scope, string connectionId) => events
         .LastOrDefault(evt => evt.ScopeId == scope && evt.ConnectionId == connectionId && evt.Kind is
             ExecutionEventKinds.SequenceOutputCompleted or ExecutionEventKinds.SequenceOutputFailed or
             ExecutionEventKinds.SequenceOutputCancelled or ExecutionEventKinds.SequenceOutputAbandoned)?.Kind;
 
-    private static bool HasIteration(ExecutionEvent[] events, string kind, string scope) =>
+    internal static bool HasIteration(ExecutionEvent[] events, string kind, string scope) =>
         events.Any(evt => evt.Kind == kind && evt.ScopeId == scope);
 
     [Fact]

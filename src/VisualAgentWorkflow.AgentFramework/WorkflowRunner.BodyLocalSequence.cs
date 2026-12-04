@@ -25,7 +25,7 @@ public sealed partial class WorkflowRunner
         return ExecuteCoreAsync(runId, revision, input, null, record, null, cancellationToken,
             workflowDispatchAdmissionObserver: onAdmitted, workflowDispatchAdmissionProbe: ownerProbe,
             frameOwnerProbe: frameOwnerProbe, proofMaximumLoopPasses: proofMaximumLoopPasses,
-            bodyLocalSequenceBarrierProof: true);
+            bodyLocalSequenceBarrierProof: true, allowOutcomeUnknown: true);
     }
 
     /// <summary>
