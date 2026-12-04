@@ -202,6 +202,33 @@ public sealed class ShapedJsonArrayOfObjectsRuntimeTests
     }
 
     [Fact]
+    public async Task A_malformed_item_cannot_reach_the_typed_item_read_through_the_runner_because_the_whole_list_is_validated_at_the_get_and_a_mismatched_item_shape_is_refused_at_admission()
+    {
+        // Why no run reaches the item-level typed-read failure: (1) the get that feeds For Each validates the WHOLE source value, items
+        // included, against the source field's element shape before it returns the list, so an item that violates the shape fails at
+        // that get (or earlier at the Input), never at the item read; (2) the one way the derived item shape could differ from what the
+        // list was validated against (the get's itemShape differing from the source field's element shape) is refused by the validator,
+        // and the runner re-validates every revision at admission, even one built without the revision check.
+        var lenient = new JsonObjectShape([Scalar("sku", "string"), Scalar("qty", "integer", false)]);
+        var strict = new JsonObjectShape([Scalar("sku", "string"), Scalar("qty", "integer")]);
+        var graph = Graph(inputShape: new([Scalar("title", "string"), new("items", "Items", "array", true) { ElementShape = lenient }]), itemShape: strict);
+        var agent = new RecordingAgent();
+        var events = new List<ExecutionEvent>();
+        var refusal = await Assert.ThrowsAsync<ArgumentException>(() => new WorkflowRunner(agents: agent).ExecuteWithOutcomeAsync(
+            Guid.NewGuid(), WorkflowRevision.CreateProofOnly(graph, "mismatch"), """{"title":"t","items":[{"sku":"a"}]}""", null,
+            evt => { lock (events) events.Add(evt); return ValueTask.CompletedTask; }).WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.Contains("object.get.source", refusal.Message, StringComparison.Ordinal);
+        Assert.Empty(agent.Inputs);
+        Assert.DoesNotContain(events, evt => evt.Kind == ExecutionEventKinds.NodeCompleted);
+
+        // With the shapes agreed, an item that is bad for that shape never gets past the list read.
+        var matched = Graph(inputShape: new([Scalar("title", "string"), new("items", "Items", "array", true) { ElementShape = strict }]), itemShape: strict);
+        var (_, _, matchedEvents) = await Run(matched, agent, """{"title":"t","items":[{"sku":"a","qty":1},{"sku":"b"}]}""");
+        Assert.DoesNotContain(matchedEvents, evt => evt.Kind == ExecutionEventKinds.DataEvaluated && evt.NodeId == "pick");
+        Assert.Empty(agent.Inputs);
+    }
+
+    [Fact]
     public async Task A_shaped_output_canonicalizes_every_item_of_the_list_with_ordinal_keys()
     {
         var nodes = Sorted<NodeDefinition>([
