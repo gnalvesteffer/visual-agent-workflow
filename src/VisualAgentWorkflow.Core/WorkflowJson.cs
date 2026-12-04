@@ -76,6 +76,9 @@ public static class WorkflowJson
         definition.SchemaVersion == WorkflowSchemaVersions.UnifiedWorkflowGraph &&
         (issue.Code.StartsWith("sequence.", StringComparison.Ordinal) ||
          issue.Code.StartsWith("loop.", StringComparison.Ordinal) ||
+         // Like loop.sequence.unsupported, an inline Sequence in a For Each is an editable, unpublishable draft state: it is the
+         // source shape of the Studio extract-to-child action (Decision 0070). Strict serialization, publication and execution refuse it.
+         issue.Code == "foreach.sequence.unsupported" ||
          issue.Code is "variable.reference" or "parameter.reference" or "sequence.configuration" or
              "workflowCall.configuration" or "workflowInterfaceCall.configuration" or "graphFunction.configuration" or "data.cycle" or
              "approval.target" or "approval.configuration" or "condition.configuration" or

@@ -119,6 +119,20 @@ public sealed class SequenceForEachRejectionTests
         Assert.Contains("nodes.each", failure.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void The_foreach_sequence_code_is_draftable_only_in_the_unified_schema()
+    {
+        // Decision 0070 draftability ruling: the exact code is admitted for unified schema 2.0 only. The same issue under the
+        // schema 1.57 control topology (the sole validation issue) must not be saveable as a draft.
+        var typed = ControlGraphWithIterator(WorkflowSchemaVersions.UnifiedWorkflowGraph, Iterator("typed-for-each"));
+        Assert.Contains(WorkflowValidator.Validate(typed), issue => issue.Code == "foreach.sequence.unsupported");
+
+        var legacy = ControlGraphWithIterator(WorkflowSchemaVersions.SequenceWorkflowCallJsonControlGraph, Iterator("untyped-for-each"));
+        Assert.Equal("foreach.sequence.unsupported", Assert.Single(WorkflowValidator.Validate(legacy)).Code);
+        var refusal = Assert.Throws<ArgumentException>(() => WorkflowJson.SerializeDraft(legacy));
+        Assert.Contains("Draft structure is invalid at nodes.each", refusal.Message, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(NodeTypes.ForEach, "For Each")]
     [InlineData(NodeTypes.Loop, "Loop")]

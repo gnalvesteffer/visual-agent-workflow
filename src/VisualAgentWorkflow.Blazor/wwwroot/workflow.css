@@ -20,6 +20,7 @@
     --vaw-space-2: 0.5rem;
     --vaw-space-3: 0.75rem;
     --vaw-space-4: 1rem;
+    --vaw-space-5: 1.25rem;
     --vaw-space-6: 1.5rem;
     --vaw-space-8: 2rem;
     box-sizing: border-box;
@@ -760,3 +761,16 @@
 .vaw-shape-field-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--vaw-space-3); align-items: end; }
 .vaw-shape-field-row .vaw-check { display: flex; align-items: center; gap: var(--vaw-space-2); white-space: nowrap; min-block-size: 2rem; }
 .vaw-inspector-fields { display: contents; }
+
+/* Extract to child workflow dialog (Decision 0070). */
+.vaw-child-extraction-refusal { display: grid; gap: var(--vaw-space-2); }
+.vaw-child-extraction-refusal p { margin: 0; }
+.vaw-child-extraction-refusal ul { display: grid; gap: var(--vaw-space-3); margin: 0; padding: 0; list-style: none; }
+.vaw-child-extraction-refusal li { display: grid; gap: var(--vaw-space-1); }
+.vaw-child-extraction-refusal li code { justify-self: start; color: var(--vaw-muted); font-family: var(--vaw-mono); font-size: .75rem; }
+.vaw-child-extraction-detail { color: var(--vaw-muted); overflow-wrap: anywhere; }
+.vaw-child-extraction-budget, .vaw-child-extraction-tools { margin: 0; padding: 0 var(--vaw-space-5) var(--vaw-space-3); overflow-wrap: anywhere; }
+.vaw-child-extraction-actions { align-items: center; }
+.vaw-child-extraction-consent { flex: 0 0 100%; max-inline-size: none; margin: 0; color: var(--vaw-text); overflow-wrap: anywhere; }
+.vaw-bottom-issues li .vaw-issue-action { grid-column: 2; justify-self: start; }
+.vaw-child-extraction-dialog :where(input, small) { font-weight: 400; }

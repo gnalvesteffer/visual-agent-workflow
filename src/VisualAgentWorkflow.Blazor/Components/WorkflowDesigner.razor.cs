@@ -514,6 +514,34 @@ public partial class WorkflowDesigner
         SetDesign(next.Definition, next.Layout); error = null; message = null; runValidationRequested = false;
     }
 
+    private WorkflowEditor? editor;
+    private WorkflowChildExtractionFlow? childExtractionFlow;
+    private IWorkflowDesignCatalog? childExtractionCatalog;
+    private WorkflowChildExtractionFlow? childExtraction
+    {
+        get
+        {
+            if (Catalog is not IWorkflowDesignCatalog designs) return null;
+            if (!ReferenceEquals(designs, childExtractionCatalog)) { childExtractionCatalog = designs; childExtractionFlow = new(designs); }
+            return childExtractionFlow;
+        }
+    }
+
+    private Task ChildWorkflowCreatedAsync(string childWorkflowId) => Perform(async current =>
+    {
+        var drafts = await current.Catalog.ListDraftsAsync().WaitAsync(current.Token);
+        if (!Current(current)) return;
+        workflows = drafts;
+        if (DraftSaved is not null) await DraftSaved();
+    });
+
+    private void ExtractIssueToChild(string issuePath)
+    {
+        var eachId = issuePath["nodes.".Length..].Split('.')[0];
+        if (editor is null || !editor.OpenChildExtractionForIterator(eachId))
+            error = "This For each does not have exactly one Sequence in its body. Right-click the Sequence in the graph and choose Extract to child workflow instead.";
+    }
+
     private void ChangedLayout(WorkflowLayout next)
     {
         if (definition is null || layout is null || WorkflowLayoutJson.ComputeHash(next, definition) == layoutHash) return;

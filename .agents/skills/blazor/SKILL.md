@@ -222,3 +222,9 @@ public void ComponentRendersCorrectly()
 - A `value="@x"` select or input with `@onchange` keeps the user's choice on screen when the handler rejects the edit and `x` is unchanged, because the render diff sees no change. `WorkflowEditor` recreates the inspector controls after a rejected edit (an `@key` on a `display: contents` wrapper bumped by `rejectedEdits`) and restores focus by `aria-label`; follow that when adding inspector editors.
 - Reordering or removing `@key`-ed rows moves or recreates their buttons and drops keyboard focus to the page. Mark controls with `data-shape-control`-style attributes and refocus in `OnAfterRenderAsync` through `tabInteractions.js`.
 - A browser pane can run a copy of Studio on its own port with `--WorkflowStudio:Port=<port>` (it is not `--urls`). Verify keyboard behavior with real key presses, not only DOM state; stop the server by the PID listening on that port.
+
+## Verified pitfalls (Studio, 2026-12-03)
+
+- A native `<dialog>` closed with Escape raises a non-bubbling `close` event that Blazor's `@onclose`/`@oncancel` do not receive, so the owner's state stays "open" and the dialog cannot be reopened. Subscribe in JavaScript and call back through `DotNetObjectReference` (see `ChildExtractionDialog` and `showModalDialogNotifyClose`); other dialogs still use the plain handlers.
+- `@key` values in rendered lists must be unique per sibling set. Validator issues repeat the same `(Path, Code)` pair, which throws on the second render and kills the circuit; include the index. A static first render does not show it; re-render in the test.
+- Use only defined `--vaw-space-*` tokens. An undefined custom property silently resolves to `0` padding (`--vaw-space-5` was missing until this date).

@@ -97,6 +97,11 @@
                 <button type="button" disabled="@(!CanCopyClipboardNode(contextNode))" @onclick="() => CopyClipboardSelection([contextNode], context)">Copy selected pure data nodes</button>
                 @if (CanExtractFunctionNode(contextNode))
                 { <button type="button" @onclick="() => OpenFunctionExtraction(context, contextNode)">Extract selected nodes to function…</button> }
+                @if (ShowsChildExtraction(contextNode))
+                {
+                    <button type="button" disabled="@(ChildExtraction is null || ReadOnly || Disabled)" aria-describedby="@(ChildExtraction is null ? "child-extraction-unavailable" : null)" @onclick="() => OpenChildExtraction(context, contextNode)">Extract to child workflow…</button>
+                    @if (ChildExtraction is null) { <p id="child-extraction-unavailable" class="vaw-help">@ChildExtractionText.FolderProjectUnavailable</p> }
+                }
                 <button type="button" disabled="@(!CanRemove(contextNode))" @onclick="() => RemoveSelected(contextNode, context)">@(Definition.Nodes[contextNode].Type == NodeTypes.ParallelRendezvous ? "Remove collaboration region…" : Definition.Nodes[contextNode].Type == NodeTypes.Merge ? "Remove merge and split paths" : Definition.Nodes[contextNode].Type is NodeTypes.ParallelFork or NodeTypes.ParallelBranch or NodeTypes.ParallelJoin ? "Remove parallel block…" : Definition.Nodes[contextNode].Type == NodeTypes.Loop ? "Remove loop (run body once)" : "Delete node")</button>
                 @if (Definition.Nodes[contextNode].Type == NodeTypes.Condition)
                 { <button type="button" disabled="@Disabled" @onclick="() => RequestBlockRemoval(contextNode, context)">Remove conditional block…</button> }
@@ -468,6 +473,12 @@
                     }
                     else if (node.Type == NodeTypes.Sequence)
                     {
+                        @if (ShowsChildExtraction(id))
+                        {
+                            <p class="vaw-help">This Sequence is inside a For each body, which a published workflow does not allow. Extract it to a pinned child workflow that the body calls.</p>
+                            <button type="button" disabled="@(ChildExtraction is null || ReadOnly || Disabled)" aria-describedby="@(ChildExtraction is null ? "child-extraction-unavailable-inspector" : null)" @onclick="() => OpenChildExtractionDialog(id)">Extract to child workflow…</button>
+                            @if (ChildExtraction is null) { <p id="child-extraction-unavailable-inspector" class="vaw-help">@ChildExtractionText.FolderProjectUnavailable</p> }
+                        }
                         @if (WorkflowWaitPlacement.RunsOutputsOneAtATime(Definition, id))
                         {
                             <SequenceOutputsNote Definition="Definition" NodeId="@id" Detailed="true" />
@@ -1066,6 +1077,14 @@
             NameChanged="value => functionExtractionName = value" DescriptionChanged="value => functionExtractionDescription = value"
             Apply="ApplyFunctionExtraction" Cancel="CancelFunctionExtraction" />
     }
+    @if (childExtractionOpen)
+    {
+        <ChildExtractionDialog Open="true" Preview="@childExtractionPreview" Definition="Definition" Layout="EffectiveLayout"
+            Name="@childExtractionName" ChildId="@childExtractionId" OperationError="@childExtractionError" OperationBusy="@childExtractionBusy"
+            NameChanged="ChildExtractionNameChanged" ChildIdChanged="ChildExtractionIdChanged"
+            Apply="ApplyChildExtraction" Cancel="CancelChildExtraction" />
+    }
+    @if (childExtractionNotice is not null) { <p role="status" class="vaw-function-extraction-status vaw-child-extraction-status">@childExtractionNotice</p> }
     @if (functionExtractionNotice is not null) { <p role="status" class="vaw-function-extraction-status">@functionExtractionNotice</p> }
     @if (error is not null) { <p role="alert" class="vaw-error">@error</p> }
 </section>
@@ -1113,6 +1132,10 @@
     [Parameter] public bool ProviderChoicesLoading { get; set; }
     [Parameter] public ISkillLibrary? SkillLibrary { get; set; }
     [Parameter] public IAgentProfileLibrary? AgentProfileLibrary { get; set; }
+    /// <summary>Creates and publishes child workflows for "Extract to child workflow". Null in hosts that do not publish (folder projects).</summary>
+    [Parameter] public WorkflowChildExtractionFlow? ChildExtraction { get; set; }
+    /// <summary>Raised with the new child's workflow ID after it is saved and published, so the host can refresh its workflow list.</summary>
+    [Parameter] public EventCallback<string> ChildWorkflowCreated { get; set; }
     [Parameter] public IGraphFunctionCatalog? FunctionCatalog { get; set; }
     [Parameter] public IGraphFunctionAuthoringCatalog? FunctionAuthoringCatalog { get; set; }
     [Parameter] public IGraphTemplateCatalog? TemplateCatalog { get; set; }

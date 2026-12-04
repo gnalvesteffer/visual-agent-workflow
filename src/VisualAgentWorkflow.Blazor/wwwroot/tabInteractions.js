@@ -11,6 +11,11 @@ export function showDiscardDialog(dialog) {
 }
 export function showModalDialog(dialog) { if (!dialog.open) dialog.showModal(); }
 export function closeModalDialog(dialog) { if (dialog.open) dialog.close(); }
+// Blazor does not receive a dialog's non-bubbling close event (Escape), so the component subscribes directly.
+export function showModalDialogNotifyClose(dialog, reference) {
+    if (!dialog.open) dialog.showModal();
+    dialog.addEventListener('close', () => { reference.invokeMethodAsync('NotifyClosed'); }, { once: true });
+}
 
 // Restores keyboard focus to a Studio inspector control after a keyed list edit re-created or moved it.
 export function focusShapeControl(key) {

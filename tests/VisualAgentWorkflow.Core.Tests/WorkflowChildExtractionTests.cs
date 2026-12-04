@@ -81,6 +81,22 @@ public sealed class WorkflowChildExtractionTests
     }
 
     [Fact]
+    public void The_inline_source_is_an_editable_draft_but_never_strictly_serializable_publishable_or_runnable()
+    {
+        var source = InlineSource();
+
+        // The Studio extract action starts from this shape, so editing and saving a draft must accept it.
+        var draft = WorkflowJson.DeserializeDraft(WorkflowJson.SerializeDraft(source));
+        Assert.Equal(WorkflowJson.ComputeDraftHash(source), WorkflowJson.ComputeDraftHash(draft));
+        // Strict serialization, revisions (publish, run) still refuse it.
+        Assert.Throws<ArgumentException>(() => WorkflowJson.Serialize(source));
+        Assert.Throws<ArgumentException>(() => WorkflowRevision.Create(source, "test"));
+        // Only that one rule was relaxed: a For Each in a graph with a Sequence still fails for any other structural error.
+        var broken = source with { Nodes = source.Nodes.SetItem("each", source.Nodes["each"] with { ArrayElementType = null }) };
+        Assert.Throws<ArgumentException>(() => WorkflowJson.SerializeDraft(broken with { Connections = broken.Connections.SetItem("result", Data("agent", "out", "agent", "in")) }));
+    }
+
+    [Fact]
     public void Prepare_returns_a_valid_child_draft_boundary_layout_and_budget_preview()
     {
         var plan = Prepare(InlineSource());

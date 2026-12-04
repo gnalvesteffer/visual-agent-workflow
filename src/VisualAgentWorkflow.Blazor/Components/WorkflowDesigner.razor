@@ -389,7 +389,7 @@
             </details>
         }
         @if (Catalog is not IWorkflowDesignCatalog) { <p class="vaw-help">This host does not save graph layout. Position and annotation editing are disabled.</p> }
-        <WorkflowEditor IdeMode="IdeMode" AllowIteratorAuthoring="AllowIteratorAuthoring" ShowWorkflowSettings="@(!IdeMode)" ProjectId="@ProjectId" HideNodeLibrary="IdeMode" Layout="@(preview is not null ? previewLayout ?? WorkflowLayout.Create(preview.Revision.Definition) : layout)" LayoutChanged="ChangedLayout" LayoutReadOnly="@(Catalog is not IWorkflowDesignCatalog)" Definition="@(preview?.Revision.Definition ?? definition)" DefinitionChanged="Changed" ReadOnly="@(preview is not null)" Disabled="@busy" Bindings="bindings" Providers="providers" ProviderChoicesLoading="providerChoicesLoading" SkillLibrary="SkillLibrary" AgentProfileLibrary="AgentProfileLibrary" FunctionCatalog="FunctionCatalog" FunctionAuthoringCatalog="@(FunctionCatalog as IGraphFunctionAuthoringCatalog)" TemplateCatalog="TemplateCatalog" InterfaceImplementations="InterfaceImplementations" GraphEdited="ChangedGraph">
+        <WorkflowEditor @ref="editor" ChildExtraction="childExtraction" ChildWorkflowCreated="ChildWorkflowCreatedAsync" IdeMode="IdeMode" AllowIteratorAuthoring="AllowIteratorAuthoring" ShowWorkflowSettings="@(!IdeMode)" ProjectId="@ProjectId" HideNodeLibrary="IdeMode" Layout="@(preview is not null ? previewLayout ?? WorkflowLayout.Create(preview.Revision.Definition) : layout)" LayoutChanged="ChangedLayout" LayoutReadOnly="@(Catalog is not IWorkflowDesignCatalog)" Definition="@(preview?.Revision.Definition ?? definition)" DefinitionChanged="Changed" ReadOnly="@(preview is not null)" Disabled="@busy" Bindings="bindings" Providers="providers" ProviderChoicesLoading="providerChoicesLoading" SkillLibrary="SkillLibrary" AgentProfileLibrary="AgentProfileLibrary" FunctionCatalog="FunctionCatalog" FunctionAuthoringCatalog="@(FunctionCatalog as IGraphFunctionAuthoringCatalog)" TemplateCatalog="TemplateCatalog" InterfaceImplementations="InterfaceImplementations" GraphEdited="ChangedGraph">
             <EditorActions>
                 @if (preview is null)
                 {
@@ -464,7 +464,9 @@
                 @if (providerChoicesError is not null) { <p class="vaw-error">@providerChoicesError</p> }
                 @if (WorkflowValidator.Validate(definition) is { Length: > 0 } issues)
                 {
-                    <ul class="vaw-bottom-issues">@foreach (var issue in issues) { <li @key="(issue.Path, issue.Code)"><strong title="@($"{issue.Code} · {issue.Path}")">@IssueLocation.Describe(definition, layout, issue.Path)</strong><span>@issue.Message</span></li> }</ul>
+                    <ul class="vaw-bottom-issues">@for (var issueIndex = 0; issueIndex < issues.Length; issueIndex++) { var issue = issues[issueIndex]; <li @key="(issue.Path, issue.Code, issueIndex)"><strong title="@($"{issue.Code} · {issue.Path}")">@IssueLocation.Describe(definition, layout, issue.Path)</strong><span>@issue.Message</span>
+                        @if (issue.Code == "foreach.sequence.unsupported" && childExtraction is not null && preview is null && issue.Path.StartsWith("nodes.", StringComparison.Ordinal))
+                        { <button type="button" class="vaw-issue-action" disabled="@busy" @onclick="() => ExtractIssueToChild(issue.Path)">Extract to child workflow…</button> }</li> }</ul>
                     <p class="vaw-help">Save this draft if needed; resolve every issue before running it.</p>
                 }
                 else { <p class="vaw-bottom-empty">No workflow issues. The current graph is valid for its schema.</p> }

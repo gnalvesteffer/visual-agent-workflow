@@ -818,6 +818,132 @@ public partial class WorkflowEditor
         return Task.CompletedTask;
     }
 
+    private bool childExtractionOpen;
+    private bool childExtractionBusy;
+    private bool childExtractionIdEdited;
+    private string? childExtractionNotice;
+    private string? childExtractionError;
+    private string childExtractionName = "";
+    private string childExtractionId = "";
+    private string childExtractionSequenceId = "";
+    private string? childExtractionDefinitionHash;
+    private string? childExtractionLayoutHash;
+    private WorkflowChildExtractionPreview? childExtractionPreview;
+
+    private bool ShowsChildExtraction(string nodeId) =>
+        IsUnifiedGraph && WorkflowChildExtractionFlow.FindForEachOwner(Definition, nodeId) is not null;
+
+    private async Task OpenChildExtraction(GraphContextRequest context, string sequenceNodeId)
+    {
+        await CloseMenu(context);
+        OpenChildExtractionDialog(sequenceNodeId);
+    }
+
+    /// <summary>Opens the extraction dialog for the single Sequence in a For each's body; used by the Problems row action.</summary>
+    public bool OpenChildExtractionForIterator(string forEachNodeId)
+    {
+        var sequences = Definition.Nodes.Where(pair => pair.Value.Type == NodeTypes.Sequence &&
+            WorkflowChildExtractionFlow.FindForEachOwner(Definition, pair.Key) == forEachNodeId).Select(pair => pair.Key).ToArray();
+        if (sequences.Length != 1 || ChildExtraction is null || ReadOnly || Disabled) return false;
+        OpenChildExtractionDialog(sequences[0]);
+        StateHasChanged();
+        return true;
+    }
+
+    private void OpenChildExtractionDialog(string sequenceNodeId)
+    {
+        if (ChildExtraction is null || ReadOnly || Disabled || !ShowsChildExtraction(sequenceNodeId)) return;
+        childExtractionSequenceId = sequenceNodeId;
+        var label = EffectiveLayout.Nodes.GetValueOrDefault(sequenceNodeId)?.Label;
+        childExtractionName = string.IsNullOrWhiteSpace(label) ? "Item workflow" : label.Trim();
+        childExtractionId = ChildWorkflowSlug(childExtractionName);
+        childExtractionIdEdited = false;
+        childExtractionError = null;
+        childExtractionNotice = null;
+        childExtractionDefinitionHash = WorkflowJson.ComputeDraftHash(Definition);
+        childExtractionLayoutHash = WorkflowLayoutJson.ComputeHash(EffectiveLayout, Definition);
+        RefreshChildExtractionPreview();
+        childExtractionOpen = true;
+    }
+
+    private void RefreshChildExtractionPreview() =>
+        childExtractionPreview = WorkflowChildExtractionFlow.Preview(Definition, EffectiveLayout, childExtractionSequenceId, childExtractionId.Trim());
+
+    private void ChildExtractionNameChanged(string value)
+    {
+        childExtractionName = value;
+        if (!childExtractionIdEdited) childExtractionId = ChildWorkflowSlug(value);
+        RefreshChildExtractionPreview();
+    }
+
+    private void ChildExtractionIdChanged(string value)
+    {
+        childExtractionId = value;
+        childExtractionIdEdited = true;
+        RefreshChildExtractionPreview();
+    }
+
+    private async Task ApplyChildExtraction()
+    {
+        if (!childExtractionOpen || childExtractionBusy || ChildExtraction is null || childExtractionPreview is not { CanExtract: true } ||
+            string.IsNullOrWhiteSpace(childExtractionName) || childExtractionDefinitionHash is null || childExtractionLayoutHash is null) return;
+        childExtractionBusy = true;
+        childExtractionError = null;
+        WorkflowChildExtractionOutcome? outcome = null;
+        try
+        {
+            outcome = await ChildExtraction.ExtractAsync(new(Definition, EffectiveLayout, childExtractionSequenceId,
+                childExtractionId.Trim(), childExtractionName.Trim(), childExtractionDefinitionHash, childExtractionLayoutHash));
+            if (!outcome.Succeeded)
+            {
+                childExtractionError = outcome.Message;
+                if (outcome.SuggestedChildId is { } suggestion)
+                {
+                    childExtractionId = suggestion;
+                    childExtractionIdEdited = true;
+                    childExtractionError += $" The ID '{suggestion}' is free and has been filled in; review it and try again.";
+                    RefreshChildExtractionPreview();
+                }
+                return;
+            }
+            // One edit, one undo step. The child stays in the catalog when the graph edit is undone.
+            await CommitEdit(outcome.Definition!, outcome.Layout!, outcome.CallNodeId);
+            childExtractionOpen = false;
+            childExtractionPreview = null;
+            childExtractionNotice = $"Created and published workflow {outcome.ChildWorkflowId} (version {outcome.Version}) and replaced the Sequence routes with a call to it. " +
+                $"Undo restores this graph; workflow {outcome.ChildWorkflowId} remains and can be deleted from Deleted workflows. Save the workflow draft to keep the change.";
+            if (ChildWorkflowCreated.HasDelegate) await ChildWorkflowCreated.InvokeAsync(outcome.ChildWorkflowId!);
+        }
+        catch (Exception exception)
+        {
+            childExtractionError = outcome is { Succeeded: true }
+                ? $"Workflow {outcome.ChildWorkflowId} version {outcome.Version} was published but your graph was not updated: {exception.Message}"
+                : $"The extraction failed: {exception.Message}";
+        }
+        finally
+        {
+            childExtractionBusy = false;
+        }
+    }
+
+    private Task CancelChildExtraction()
+    {
+        if (childExtractionBusy) return Task.CompletedTask;
+        childExtractionOpen = false;
+        childExtractionPreview = null;
+        childExtractionError = null;
+        return Task.CompletedTask;
+    }
+
+    private static string ChildWorkflowSlug(string displayName)
+    {
+        var slug = new string(displayName.Trim().ToLowerInvariant().Select(character => char.IsAsciiLetterOrDigit(character) ? character : '-').ToArray());
+        while (slug.Contains("--", StringComparison.Ordinal)) slug = slug.Replace("--", "-", StringComparison.Ordinal);
+        slug = slug.Trim('-');
+        if (slug.Length == 0) slug = "item-workflow";
+        return slug.Length > 120 ? slug[..120].TrimEnd('-') : slug;
+    }
+
     private async Task CopyClipboardSelection(string[] ids, GraphContextRequest? context)
     {
         var id = ids.FirstOrDefault() ?? context?.NodeId;

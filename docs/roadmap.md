@@ -369,11 +369,18 @@ anything persists them, finish increment 6, then design region-aware
 validation; production enablement waits for a versioned validation context
 and For Each's own public gate.
 
-**Extract Sequence to a pinned child (2026-12-03 review):** a Core-only pure planner,
-`WorkflowChildExtraction.Prepare` and its deferred `Bind`, builds the child draft and the
-call replacement for one Sequence plus its routes in a For Each body. There is no
-Studio action, no auto-publish and no unbound call; publish stays an explicit step.
-Studio waits for real friction evidence and a separate atomicity and undo review.
+**Extract Sequence to a pinned child (2026-12-03):** the Core planner
+`WorkflowChildExtraction.Prepare` and its deferred `Bind` build the child draft and the call
+replacement for one Sequence plus its routes in a For each body. Studio now has the one-step
+action ("Extract to child workflow…": context menu, inspector button and the Problems row for
+`foreach.sequence.unsupported`), implemented by `WorkflowChildExtractionFlow` in Core: stale-parent
+check, plan plus a dry-run bind before any write, child save with expected generation 0, publish,
+hash check, bind, then one editor edit (one undo step). Limitations: the child workflow remains
+after undo; unpublish and authorization semantics, nested or general collapse, a "wrap selection"
+entry and widening the planner (multi-input packing) are deferred; folder projects do not publish
+and do not get the action. The inline Sequence in a For each became an editable draft state
+(`foreach.sequence.unsupported` is draftable, like `loop.sequence.unsupported`); strict
+serialization, publish and run still refuse it.
 
 **Progress:** ordinary execution and the private iterator proof now share the
 same serialized event writer for event construction, accepted sequence

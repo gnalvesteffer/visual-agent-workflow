@@ -1,0 +1,78 @@
+@using VisualAgentWorkflow.Core
+
+<dialog @ref="dialog" class="vaw-function-extraction-dialog vaw-child-extraction-dialog" aria-labelledby="child-extraction-title" aria-describedby="child-extraction-description">
+    <header>
+        <div>
+            <h2 id="child-extraction-title">Extract to child workflow</h2>
+            <p id="child-extraction-description" class="vaw-help">The Sequence and its routes become a new published workflow, and this For each calls it once per item.</p>
+        </div>
+        <button type="button" class="vaw-dialog-close" aria-label="Close child workflow extraction" @onclick="Cancel">×</button>
+    </header>
+    @if (Preview is not null)
+    {
+        @if (Errors.Length > 0)
+        {
+            <section role="alert" class="vaw-error vaw-function-extraction-error vaw-child-extraction-refusal" aria-label="Why this cannot be extracted">
+                <p><strong>This cannot be extracted yet.</strong></p>
+                <ul>
+                    @foreach (var error in Errors)
+                    {
+                        <li @key="(error.Code, error.Path, error.Message)">
+                            <span>@ChildExtractionText.Plain(error)</span>
+                            @{ var detail = ChildExtractionText.Detail(error, Definition, Layout); }
+                            @if (detail != ChildExtractionText.Plain(error))
+                            { <small class="vaw-child-extraction-detail">@detail</small> }
+                            <code>@error.Code</code>
+                        </li>
+                    }
+                </ul>
+            </section>
+        }
+        <div class="vaw-function-extraction-fields">
+            <label>Child workflow name
+                <input aria-label="Child workflow name" autofocus value="@Name" maxlength="160" disabled="@OperationBusy" @oninput="args => NameChanged.InvokeAsync(args.Value?.ToString() ?? string.Empty)" />
+            </label>
+            <label>Child workflow ID
+                <input aria-label="Child workflow ID" value="@ChildId" maxlength="128" spellcheck="false" disabled="@OperationBusy" aria-describedby="child-extraction-id-help" @oninput="args => ChildIdChanged.InvokeAsync(args.Value?.ToString() ?? string.Empty)" />
+                <small id="child-extraction-id-help" class="vaw-help">The ID is created in this project next to this workflow. The name labels the call node.</small>
+            </label>
+        </div>
+        @if (Boundary is not null)
+        {
+            <section class="vaw-function-extraction-boundaries" aria-label="Child workflow boundary">
+                <div>
+                    <h3>Input and output</h3>
+                    <ul>
+                        <li><span>Input</span><code>@(Boundary.InputSource is null ? "none (text, unused)" : Boundary.InputDataType)</code></li>
+                        <li><span>Exit</span><code>@(Boundary.OutputSource is null ? "none (passes the input through)" : Boundary.OutputDataType)</code></li>
+                        <li><span>Replaces</span><small>@Preview.RegionNodeIds.Length nodes</small></li>
+                    </ul>
+                </div>
+                <div>
+                    <h3>Copied parameters</h3>
+                    @if (Boundary.ParameterIds.Length == 0)
+                    { <p class="vaw-help">None.</p> }
+                    else
+                    {
+                        <ul>
+                            @foreach (var parameter in Boundary.ParameterIds) { <li @key="parameter"><code>@parameter</code></li> }
+                        </ul>
+                    }
+                </div>
+            </section>
+            @if (Budget is not null)
+            { <p class="vaw-help vaw-child-extraction-budget">@Budget.Message</p> }
+            <p class="vaw-help vaw-child-extraction-tools">@ChildExtractionText.ToolPermissions</p>
+        }
+    }
+    @if (OperationError is not null)
+    {
+        <p role="alert" class="vaw-error vaw-function-extraction-error">@OperationError</p>
+    }
+    <footer class="vaw-function-extraction-actions vaw-child-extraction-actions">
+        @if (Preview is { CanExtract: true } && Boundary is not null)
+        { <p id="child-extraction-consent" class="vaw-help vaw-child-extraction-consent">@ChildExtractionText.Consent(ChildId, Preview.RegionNodeIds.Length)</p> }
+        <button type="button" @onclick="Cancel">Cancel</button>
+        <button type="button" class="vaw-primary" aria-describedby="@(Preview is { CanExtract: true } ? "child-extraction-consent" : null)" @onclick="Apply" disabled="@(Preview is not { CanExtract: true } || string.IsNullOrWhiteSpace(Name) || OperationBusy)">@(OperationBusy ? "Creating child workflow…" : "Create, publish and replace")</button>
+    </footer>
+</dialog>
