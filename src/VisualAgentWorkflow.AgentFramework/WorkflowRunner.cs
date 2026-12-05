@@ -3608,10 +3608,12 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                     {
                         ExecutingRevisionId = revision.RevisionId == rootRevision.RevisionId ? null : revision.RevisionId,
                         ExecutingWorkflowHash = revision.ContentHash == rootRevision.ContentHash ? null : revision.ContentHash,
-                        WorkflowPath = workflowPath.IsEmpty ? null : workflowPath
+                        WorkflowPath = workflowPath.IsEmpty ? null : workflowPath,
+                        // Decision 0075 (experimental): the runner, not the gate, generates the per-request salt and commitment.
+                        Protection = gate is IWorkflowApprovalPayloadPolicy { ProtectApprovalPayloads: true } ? ApprovalPayloadProtection.Create(message) : null
                     };
                     permit = await approvals.WaitForApprovalAsync(action, node.Approval!.Prompt, cancellationToken);
-                    if (permit.TargetInvocationId != action.TargetInvocationId || permit.ActionHash != action.ComputeHash() || permit.RequestId == Guid.Empty)
+                    if (permit.TargetInvocationId != action.TargetInvocationId || permit.ActionHash != action.ComputeBoundHash() || permit.RequestId == Guid.Empty)
                         throw new InvalidOperationException("The approval permit does not match the recorded action.");
                     if (revision.Definition.SchemaVersion == WorkflowSchemaVersions.UnifiedWorkflowGraph)
                     {

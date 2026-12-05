@@ -41,14 +41,25 @@ public static class WorkflowHostingExtensions
             provider.GetService<INodeToolBroker>(), provider.GetService<IAgentNodeExecutor>(),
             provider.GetRequiredService<ParallelCollaborationRuntimeOptions>(),
             provider.GetService<IWorkflowAdmissionSnapshotProvider>(),
-            provider.GetRequiredService<SequenceDrainOptions>()));
+            provider.GetRequiredService<SequenceDrainOptions>())
+        { ProtectApprovalPayloads = provider.GetService<ApprovalPayloadProtectionOptions>()?.ProtectApprovalPayloads == true });
         services.TryAddSingleton<IWorkflowClient>(provider => provider.GetRequiredService<LocalWorkflowRuntime>());
         services.TryAddSingleton<IWorkflowRunControl>(provider => provider.GetRequiredService<LocalWorkflowRuntime>());
         services.TryAddSingleton<IWorkflowDebugControl>(provider => provider.GetRequiredService<LocalWorkflowRuntime>());
         services.TryAddSingleton<IWorkflowApprovalClient>(provider => provider.GetRequiredService<LocalWorkflowRuntime>());
+        services.TryAddSingleton<IWorkflowApprovalPayloadReader>(provider => provider.GetRequiredService<LocalWorkflowRuntime>());
         services.AddHostedService(provider => provider.GetRequiredService<LocalWorkflowRuntime>());
         return services;
     }
 
     private sealed record Registration(string Directory);
+}
+
+/// <summary>
+/// EXPERIMENTAL host option (Decision 0075), default off. Register an instance before <c>AddLocalWorkflowRuntime</c> to record
+/// approval requests with a commitment instead of the exact input. The run input and upstream node evidence stay plaintext.
+/// </summary>
+public sealed class ApprovalPayloadProtectionOptions
+{
+    public bool ProtectApprovalPayloads { get; set; }
 }

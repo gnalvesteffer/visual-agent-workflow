@@ -126,6 +126,28 @@ public sealed class ApprovalSinkScanTests : IDisposable
             $"Observed: [{string.Join("; ", sinks.Keys.OrderBy(x => x, StringComparer.Ordinal))}]");
     }
 
+    /// <summary>
+    /// Decision 0075 write-side slice, gate 3. With the experimental <c>ProtectApprovalPayloads</c> option ON the pinned table changes
+    /// in exactly one way: the <c>approval.requested</c> sink disappears. Every other sink (the caller-owned run header input, the
+    /// Input and Approval nodes' node.started/node.completed, connection.received, data.evaluated, run.completed) stays plaintext,
+    /// which is the deliberate, documented diff. The flag-off table above is unchanged.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Scenarios))]
+    public async Task WithProtectionOnlyTheApprovalRequestedSinkDisappears(Variant variant, bool sqlite, bool approve)
+    {
+        var sinks = await RunAndScan(variant, sqlite, approve, protect: true);
+        var expected = ExpectedFor(variant, approve).Where(k => !k.StartsWith("event:approval.requested@", StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal);
+        var missing = expected.Except(sinks.Keys).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        var added = sinks.Keys.Except(expected).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        Assert.True(missing.Length == 0 && added.Length == 0,
+            $"Protected sink list changed ({variant}, {(sqlite ? "sqlite" : "file")}, {(approve ? "approve" : "reject")}). " +
+            $"Vanished: [{string.Join("; ", missing)}] New: [{string.Join("; ", added)}] Observed: [{string.Join("; ", sinks.Keys)}]");
+        Assert.DoesNotContain(sinks.Keys, k => k.StartsWith("event:approval.requested@", StringComparison.Ordinal));
+        // The caller-owned and upstream copies are still there: this is not a privacy claim for the whole history.
+        Assert.Contains(sinks.Keys, k => k.StartsWith("header:input", StringComparison.Ordinal));
+    }
+
     /// <summary>The Decision 0075 target, kept as a documented skip so the gap is visible and cannot be mistaken for shipped behaviour.</summary>
     [Fact(Skip = "Decision 0075 target, not shipped behaviour: today the approved input is also persisted in connection.received, node.started, " +
         "node.completed, run.completed (and data.evaluated in schema 2.0). Enable only when a reviewed protected-payload stage removes those copies.")]
@@ -139,13 +161,13 @@ public sealed class ApprovalSinkScanTests : IDisposable
 
     private static IReadOnlySet<string> ExpectedFor(Variant variant, bool approve) => ConfirmedSinks[(variant, approve)].ToHashSet(StringComparer.Ordinal);
 
-    private async Task<SortedDictionary<string, int>> RunAndScan(Variant variant, bool sqlite, bool approve)
+    private async Task<SortedDictionary<string, int>> RunAndScan(Variant variant, bool sqlite, bool approve, bool protect = false)
     {
         var path = Path.Combine(directory, sqlite ? "scan.db" : "journal");
         Directory.CreateDirectory(directory);
         IWorkflowRunStore store = sqlite ? new SqliteWorkflowRunStore(path) : new FileRunJournal(path);
         Guid runId;
-        using (var runtime = new LocalWorkflowRuntime(store, NullLogger<LocalWorkflowRuntime>.Instance, new Broker()))
+        using (var runtime = new LocalWorkflowRuntime(store, NullLogger<LocalWorkflowRuntime>.Instance, new Broker()) { ProtectApprovalPayloads = protect })
         {
             await runtime.StartAsync(CancellationToken.None);
             try

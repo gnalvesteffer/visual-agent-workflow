@@ -13,14 +13,38 @@
         <p>Tool: @pending.Action.Tool.BindingId · target node @pending.Action.TargetNodeId</p>
         <p>Contract: @pending.Action.Tool.ContractHash</p>
         <p>Action fingerprint: @pending.ActionHash</p>
-        <p>Input fingerprint: @pending.Action.InputHash</p>
-        <details><summary>Exact tool input</summary><pre>@pending.Action.Input</pre></details>
+        @if (pending.Payload is { } payload)
+        {
+            <p>Input commitment: @payload.Commitment</p>
+            <p>Input length: @payload.InputCharacters characters</p>
+            @if (input is not null)
+            {
+                <details open><summary>Exact tool input</summary><pre>@input</pre></details>
+            }
+            else if (!LiveReview)
+            {
+                <p class="vaw-help">The exact input is not stored in this history. Only the process that is waiting on the request holds it, and only until it is decided.</p>
+            }
+            else if (loading)
+            {
+                <p class="vaw-help" role="status">Loading the exact input from the process that holds it.</p>
+            }
+            else
+            {
+                <p class="vaw-help" role="status">The exact input is not available from this process: it may have restarted, the request may be decided, or no payload reader is configured. A decision cannot be made without it.</p>
+            }
+        }
+        else
+        {
+            <p>Input fingerprint: @pending.Action.InputHash</p>
+            <details><summary>Exact tool input</summary><pre>@pending.Action.Input</pre></details>
+        }
         @if (Client is not null && CanDecide)
         {
             @if (Snapshot?.Status == "paused") { <p class="vaw-help">This run is paused. Approving does not resume it.</p> }
             <div class="vaw-controls">
-                <button type="button" @onclick="() => Decide(true)" disabled="@(!interactive || busy)">Approve recorded action</button>
-                <button type="button" @onclick="() => Decide(false)" disabled="@(!interactive || busy)">Reject recorded action</button>
+                <button type="button" @onclick="() => Decide(true)" disabled="@(!interactive || busy || !InputReviewable)">Approve recorded action</button>
+                <button type="button" @onclick="() => Decide(false)" disabled="@(!interactive || busy || !InputReviewable)">Reject recorded action</button>
             </div>
         }
         else { <p class="vaw-help">Read-only approval evidence. Decisions require an authorized control connection and the latest live position.</p> }
@@ -31,10 +55,19 @@
 @code {
     [Parameter] public RunSnapshot? Snapshot { get; set; }
     [Parameter] public IWorkflowApprovalClient? Client { get; set; }
+    /// <summary>Optional. Fetches the exact input of a protected request on demand; without it the decision controls stay disabled for such a request.</summary>
+    [Parameter] public IWorkflowApprovalPayloadReader? PayloadReader { get; set; }
     [Parameter] public bool CanDecide { get; set; }
     [Parameter] public EventCallback OnDecision { get; set; }
     private WorkflowApprovalRequest? request;
+    private string? input;
+    private bool loading;
+    private bool LiveReview => Client is not null && CanDecide;
+    /// <summary>A legacy request already shows its input; a protected one needs the verified, fetched input before a decision.</summary>
+    private bool InputReviewable => request?.Payload is null || input is not null;
     private IWorkflowApprovalClient? boundClient;
+    private IWorkflowApprovalPayloadReader? boundReader;
+    private bool boundLive;
     private Guid? boundRequest;
     private long version;
     private bool interactive;
@@ -43,14 +76,32 @@
     private string? error;
     private CancellationTokenSource context = new();
 
-    protected override void OnParametersSet()
+    protected override async Task OnParametersSetAsync()
     {
         if (disposed) return;
         request = Snapshot is null ? null : WorkflowApprovalEvidence.Pending(Snapshot);
-        if (ReferenceEquals(boundClient, Client) && boundRequest == request?.RequestId) return;
+        var live = LiveReview;
+        if (ReferenceEquals(boundClient, Client) && ReferenceEquals(boundReader, PayloadReader) && boundRequest == request?.RequestId && boundLive == live) return;
         context.Cancel(); context.Dispose(); context = new();
-        boundClient = Client; boundRequest = request?.RequestId; version++;
-        busy = false; error = null;
+        boundClient = Client; boundReader = PayloadReader; boundRequest = request?.RequestId; boundLive = live; version++;
+        busy = false; error = null; input = null; loading = false;
+        if (request is { Payload: not null } protectedRequest && live && PayloadReader is { } reader) await LoadInput(protectedRequest, reader, version, context.Token);
+    }
+
+    private async Task LoadInput(WorkflowApprovalRequest pending, IWorkflowApprovalPayloadReader reader, long currentVersion, CancellationToken token)
+    {
+        loading = true;
+        try
+        {
+            var result = await reader.ReadApprovalPayloadAsync(pending.Action.RunId, pending.RequestId, token);
+            // Only the exact, still-live request this panel is showing may supply the input.
+            if (!disposed && version == currentVersion && result is { State: ApprovalPayloadState.Protected, Input: { } value } &&
+                result.RequestId == pending.RequestId && result.ActionHash == pending.ActionHash && result.Commitment == pending.Payload!.Commitment &&
+                value.Length == pending.Payload.InputCharacters) input = value;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch { /* Unavailable is shown; the reader's failure text is not echoed. */ }
+        finally { if (version == currentVersion) loading = false; }
     }
     protected override void OnAfterRender(bool firstRender)
     {
@@ -60,7 +111,7 @@
     }
     private async Task Decide(bool approve)
     {
-        if (!CanDecide || busy || Client is not { } client || request is not { } pending || Snapshot is null) return;
+        if (!CanDecide || busy || !InputReviewable || Client is not { } client || request is not { } pending || Snapshot is null) return;
         var currentVersion = version;
         var token = context.Token;
         busy = true; error = null;
@@ -79,7 +130,7 @@
     public ValueTask DisposeAsync()
     {
         if (disposed) return ValueTask.CompletedTask;
-        disposed = true; context.Cancel(); context.Dispose();
+        disposed = true; input = null; context.Cancel(); context.Dispose();
         return ValueTask.CompletedTask;
     }
 }
