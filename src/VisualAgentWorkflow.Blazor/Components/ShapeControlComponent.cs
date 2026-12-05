@@ -63,6 +63,17 @@ public abstract class ShapeControlComponent : ComponentBase
         catch (Exception exception) when (exception is JSException or InvalidOperationException or JSDisconnectedException) { }
     }
 
+    /// <summary>Moves keyboard focus to the first field editor of the shape editor that uses this component's <see cref="KeyPrefix"/>, so a whole-shape insert lands where the author edits next.</summary>
+    protected internal async Task FocusFirstField()
+    {
+        try
+        {
+            await using var module = await ImportInteractions();
+            if (module is not null) await module.InvokeAsync<bool>("focusFirstShapeField", KeyPrefix);
+        }
+        catch (Exception exception) when (exception is JSException or InvalidOperationException or JSDisconnectedException) { }
+    }
+
     /// <summary>True when the field editor carrying <c>data-shape-edit</c> <paramref name="key"/> holds keyboard focus now.</summary>
     protected internal async Task<bool> HasFocus(string key)
     {

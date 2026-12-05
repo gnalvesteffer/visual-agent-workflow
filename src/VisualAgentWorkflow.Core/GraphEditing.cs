@@ -1341,6 +1341,35 @@ public static partial class GraphEditing
         return ReplaceNode(definition, inputId, input with { InputShape = shape });
     }
 
+    /// <summary>
+    /// Gives a json Input a copy of a shape template: every field ID is regenerated (none is reused, including the IDs it replaces) and the copy
+    /// carries no link to the template, so the saved definition is exactly what the same shape authored by hand would be. Refused, with the
+    /// definition unchanged, when the copy breaks a shape limit, a Get object field still reads a field it would replace, or a connected call
+    /// requires its own field IDs (adopt that shape instead).
+    /// </summary>
+    public static WorkflowDefinition InsertInputShape(WorkflowDefinition definition, string inputId, JsonObjectShape template)
+    {
+        var (input, fields) = ShapeFields(definition, inputId);
+        foreach (var field in fields) RequireNoFieldReaders(definition, inputId, [field.Id], "replaced");
+        if (RequiredShapeFromSink(definition, inputId) is not null)
+            throw new ArgumentException("A connected call requires its own field IDs, which a template copy cannot match. Use the shape the connected call requires instead.", nameof(inputId));
+        return ReplaceNode(definition, inputId, input with { InputShape = ShapeTemplates.CopyForInsert(template, input.InputShape) });
+    }
+
+    /// <summary>
+    /// Gives a json Output a copy of a shape template with regenerated field IDs. Refused when a shaped source is wired to the Output, because
+    /// that source guarantees its own field IDs and the Output must copy them (<see cref="SetOutputShapeFromSource"/>).
+    /// </summary>
+    public static WorkflowDefinition InsertOutputShape(WorkflowDefinition definition, string outputId, JsonObjectShape template)
+    {
+        if (!definition.Nodes.TryGetValue(outputId, out var output) || output.Type != NodeTypes.Output || output.OutputDataType != WorkflowDataTypes.Json)
+            throw new ArgumentException("A JSON object shape belongs to a json Output node in a schema 2.0 workflow.", nameof(outputId));
+        var edge = definition.Connections.Values.FirstOrDefault(connection => connection.Target.NodeId == outputId && connection.Target.PortId == "in");
+        if (edge is not null && JsonObjectShapes.SourceShape(definition, edge.Source) is not null)
+            throw new ArgumentException("The connected source guarantees its own field IDs, which a template copy cannot match. Use the connected shape instead.", nameof(outputId));
+        return ReplaceNode(definition, outputId, output with { OutputShape = ShapeTemplates.CopyForInsert(template, output.OutputShape) });
+    }
+
     /// <summary>Removes one shape field; removing the last field removes the shape. Rejected while an object get node reads the field.</summary>
     public static WorkflowDefinition RemoveInputShapeField(WorkflowDefinition definition, string inputId, string fieldId) =>
         RemoveInputShapeField(definition, inputId, [fieldId]);

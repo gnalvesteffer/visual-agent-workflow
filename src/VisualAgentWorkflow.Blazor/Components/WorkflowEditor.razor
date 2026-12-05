@@ -161,6 +161,12 @@
                                                    ChangeType="change => ChangeInputShapeFieldType(id, change)"
                                                    ChangeToObjectList="path => ChangeInputShapeFieldToObjectList(id, path)"
                                                    ChangeRequired="change => Edit(() => GraphEditing.SetInputShapeFieldRequired(Definition, id, change.Path, change.Required))" />
+                            @if (!ReadOnly)
+                            {
+                                <ShapeTemplateControls Catalog="ShapeTemplates" Subject="the workflow Input" Disabled="Disabled"
+                                                       SaveFields="@(node.InputShape is { Fields.IsDefault: false } savedInputShape ? savedInputShape.Fields : [])"
+                                                       Insert="template => InsertShapeAsync(() => GraphEditing.InsertInputShape(Definition, id, template))" />
+                            }
                         }
                     }
                     else if (node.Type == NodeTypes.Input && !ReadOnly)
@@ -187,6 +193,12 @@
                             <JsonObjectOutputShapeEditor Fields="@(node.OutputShape is { Fields.IsDefault: false } declaredOutputShape ? declaredOutputShape.Fields : [])" HasConnectedShape="connectedShape is not null" Disabled="Disabled"
                                                          UseConnected="() => Edit(() => GraphEditing.SetOutputShapeFromSource(Definition, id))"
                                                          Remove="() => Edit(() => GraphEditing.RemoveOutputShape(Definition, id))" />
+                            @if (!ReadOnly)
+                            {
+                                <ShapeTemplateControls Catalog="ShapeTemplates" Subject="the workflow Output" Disabled="Disabled" FocusFirstFieldAfterInsert="false" KeyPrefix="out:"
+                                                       SaveFields="@(node.OutputShape is { Fields.IsDefault: false } savedOutputShape ? savedOutputShape.Fields : [])"
+                                                       Insert="template => InsertShapeAsync(() => GraphEditing.InsertOutputShape(Definition, id, template))" />
+                            }
                         }
                     }
                     else if (node.Type == NodeTypes.ObjectMake)
@@ -1213,6 +1225,8 @@
     [Parameter] public IGraphFunctionCatalog? FunctionCatalog { get; set; }
     [Parameter] public IGraphFunctionAuthoringCatalog? FunctionAuthoringCatalog { get; set; }
     [Parameter] public IGraphTemplateCatalog? TemplateCatalog { get; set; }
+    /// <summary>The project's shape-template library (a copy source, not a record type). Null hides the save and insert controls.</summary>
+    [Parameter] public IShapeTemplateCatalog? ShapeTemplates { get; set; }
     [Parameter] public IReadOnlyList<WorkflowInterfaceImplementationRevision> InterfaceImplementations { get; set; } = [];
     private string newType = NodeTypes.Uppercase;
     private System.Collections.Immutable.ImmutableSortedDictionary<string, WorkflowParameterDefinition> ParameterDefinitions =>
@@ -2276,6 +2290,19 @@
             error = $"The graph edit is invalid: {IssueLocation.Humanize(WithoutParameterSuffix(exception.Message), Definition, EffectiveLayout)}";
             await RefreshInspectorAfterRejection();
         }
+    }
+
+    /// <summary>
+    /// Applies a template insert as one undoable edit. The pure call runs once first: a refusal (over a limit, a reader or a shaped source in
+    /// the way) is returned for the template control to show beside itself and nothing is edited; an accepted insert then runs through the
+    /// normal edit path. Returns null when the insert was applied.
+    /// </summary>
+    private async Task<string?> InsertShapeAsync(Func<WorkflowDefinition> insert)
+    {
+        try { _ = insert(); }
+        catch (ArgumentException exception) { return IssueLocation.Humanize(WithoutParameterSuffix(exception.Message), Definition, EffectiveLayout); }
+        await Edit(insert);
+        return error;
     }
 
     private async Task CommitEdit(WorkflowDefinition next, WorkflowLayout nextLayout, string? selection = null)

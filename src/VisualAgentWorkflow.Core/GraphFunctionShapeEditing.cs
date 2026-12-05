@@ -12,10 +12,18 @@ internal static class JsonObjectShapeFieldEditing
     {
         if (fields.Length >= JsonObjectShapeLimits.MaximumFields)
             throw new ArgumentException($"A JSON object shape can declare at most {JsonObjectShapeLimits.MaximumFields} fields.", parameterName);
+        var fieldId = NewFieldId(fields.Select(field => field.Id));
+        return fields.Add(new(fieldId, $"Field {fields.Length + 1}", WorkflowDataTypes.String, true));
+    }
+
+    /// <summary>The one generator of field IDs: random, never typed, and never one of <paramref name="taken"/> (the siblings, and for a template insert the IDs it replaces).</summary>
+    public static string NewFieldId(IEnumerable<string> taken)
+    {
+        var avoid = taken as ISet<string> ?? taken.ToHashSet(StringComparer.Ordinal);
         string fieldId;
         do fieldId = "field-" + Guid.NewGuid().ToString("N")[..8];
-        while (fields.Any(field => field.Id == fieldId));
-        return fields.Add(new(fieldId, $"Field {fields.Length + 1}", WorkflowDataTypes.String, true));
+        while (avoid.Contains(fieldId));
+        return fieldId;
     }
 
     public static ImmutableArray<JsonObjectFieldShape> Remove(ImmutableArray<JsonObjectFieldShape> fields, string fieldId) =>
@@ -261,6 +269,22 @@ public static class GraphFunctionShapeEditing
         var shape = ConnectedShape(function, outputPortId)
             ?? throw new ArgumentException("Connect the Output directly from a shaped JSON Input first.", nameof(outputPortId));
         return WithPort(function, false, outputPortId, port with { Shape = shape });
+    }
+
+    /// <summary>
+    /// Gives a json input port a copy of a shape template: every field ID is regenerated (none is reused, including the IDs it replaces) and the
+    /// copy carries no link to the template. Refused, with the function unchanged, when the template breaks a shape limit, declares an array of
+    /// objects (a function port cannot), or a body Get object field still reads a field the copy would replace.
+    /// </summary>
+    public static GraphFunctionDefinition InsertShape(GraphFunctionDefinition function, string inputPortId, JsonObjectShape template)
+    {
+        var port = Port(function, true, inputPortId);
+        if (port.DataType != WorkflowDataTypes.Json) throw new ArgumentException("A shape belongs to a json input port.", nameof(inputPortId));
+        RequireNoElementShape(template, nameof(template));
+        foreach (var field in Fields(port)) RequireNoReaders(function, inputPortId, [field.Id], "replaced");
+        var copy = ShapeTemplates.CopyForInsert(template, port.Shape);
+        RequireNoElementShape(copy, nameof(template));
+        return WithPort(function, true, inputPortId, port with { Shape = copy });
     }
 
     public static GraphFunctionDefinition RemoveOutputShape(GraphFunctionDefinition function, string outputPortId) =>

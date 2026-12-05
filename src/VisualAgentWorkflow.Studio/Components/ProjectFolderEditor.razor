@@ -356,7 +356,7 @@
                     {
                         <ProjectGraphFunctionEditor @key="graphFunctionEditorGeneration" Source="graphFunctionCatalog"
                             ExpectedManifestHash="@sourceManifestHash" Asset="@openedGraphFunction" TargetDirectory="@(creatingNewGraphFunction ? creationDirectory : null)"
-                            Saved="OnGraphFunctionSaved" DirtyChanged="OnGraphFunctionDirtyChanged" Discarded="CancelGraphFunctionEdit" />
+                            Saved="OnGraphFunctionSaved" DirtyChanged="OnGraphFunctionDirtyChanged" Discarded="CancelGraphFunctionEdit" ShapeTemplates="shapeTemplates" />
                     }
                     else
                     {
@@ -389,7 +389,7 @@
                     }
                     <WorkflowEditor IdeMode="true" ShowWorkflowSettings="false" AllowIteratorAuthoring="EditorOptions.AllowIteratorAuthoring" @key="definition.WorkflowId" ProjectId="@ProjectId" Definition="definition" DefinitionChanged="DefinitionChanged" HideNodeLibrary="true"
                         Layout="layout" LayoutChanged="LayoutChanged" Bindings="bindings" Providers="providers" SkillLibrary="skillSource"
-                        AgentProfileLibrary="profileSource" FunctionCatalog="graphFunctionCatalog" FunctionAuthoringCatalog="graphFunctionCatalog" InterfaceImplementations="interfaceImplementations">
+                        AgentProfileLibrary="profileSource" FunctionCatalog="graphFunctionCatalog" FunctionAuthoringCatalog="graphFunctionCatalog" ShapeTemplates="shapeTemplates" InterfaceImplementations="interfaceImplementations">
                     </WorkflowEditor>
                     }
                     <section class="vaw-bottom-tray" aria-label="Workflow runs, output and problems">
@@ -504,6 +504,7 @@
     private StudioFolderSkillSource? skillSource;
     private StudioFolderAgentProfileSource? profileSource;
     private StudioFolderGraphFunctionCatalog? graphFunctionCatalog;
+    private StudioFolderShapeTemplateCatalog? shapeTemplates;
     private StudioFolderWorkflowInterfaceSource? interfaceSource;
     private IReadOnlyList<StudioFolderWorkflowInterface> folderInterfaces = [];
     private IReadOnlyList<StudioFolderWorkflowInterfaceImplementation> folderInterfaceAssets = [];
@@ -792,6 +793,7 @@
         skillSource = loadedSkillSource;
         profileSource = loadedProfileSource;
         graphFunctionCatalog = loadedGraphFunctionCatalog;
+        shapeTemplates = new StudioFolderShapeTemplateCatalog(canonicalDirectory);
         interfaceSource = loadedInterfaceSource;
         workflows = loadedWorkflows;
         folderInterfaces = loadedInterfaceSource.ListInterfaces();
@@ -1121,6 +1123,7 @@
         skillSource = null;
         profileSource = null;
         graphFunctionCatalog = null;
+        shapeTemplates = null;
         projectSkills = [];
         workflows = [];
         openedWorkflow = null;

@@ -1,0 +1,222 @@
+@inherits ShapeControlComponent
+@using VisualAgentWorkflow.Core
+
+@* Shape template library controls (Decision 0082, "Records first slice"): save a declared shape as a named template, or insert a copy of one.
+   A template is a copy source, not a type: the host applies the insert with a pure editing call that regenerates every field ID and refuses an
+   over-limit or port-forbidden shape, and nothing about the template is kept in the definition. Rendered only when the host supplies a catalog. *@
+@if (Catalog is not null)
+{
+    <fieldset class="vaw-shape-templates" disabled="@Disabled">
+        <legend>Shape templates</legend>
+        <p class="vaw-help">A template is a saved field list. Inserting copies it with new field IDs and keeps no link to it, so editing or deleting a template never changes a workflow that already holds a copy. A template is not a record type.</p>
+        @if (loadError is not null)
+        { <p role="alert" class="vaw-error">@loadError</p> }
+        @if (loadError is null && templates.Count == 0)
+        { <p class="vaw-help">No shape templates in this project yet.@(SaveFields is { IsDefaultOrEmpty: false } ? " Name this shape below to save it." : "")</p> }
+        @if (templates.Count > 0)
+        {
+            <div class="vaw-shape-template-row">
+                <label>Template
+                    <select aria-label="Shape template for @Subject" value="@selectedId" data-shape-control="@SelectKey"
+                            @onchange="args => { selectedId = args.Value?.ToString() ?? string.Empty; confirmingDelete = false; }">
+                        <option value="">Choose a template</option>
+                        @foreach (var template in templates)
+                        { <option value="@template.Id" selected="@(template.Id == selectedId)">@template.Name</option> }
+                    </select>
+                </label>
+                <button type="button" aria-label="Insert shape from the chosen template into @Subject" data-shape-control="@InsertKey"
+                        disabled="@(Disabled || ReadOnly || Selected is null)" @onclick="InsertAsync">Insert shape</button>
+                <button type="button" aria-label="Delete the chosen shape template" data-shape-control="@DeleteKey"
+                        disabled="@(Disabled || Selected is null)" @onclick="AskDelete">Delete template</button>
+            </div>
+            @if (Selected is { } chosen)
+            {
+                <p class="vaw-help">@chosen.Name has @Describe(chosen.Shape.Fields).@(SaveFields is { IsDefaultOrEmpty: false } && !ReadOnly ? " Inserting replaces the fields declared here." : "")</p>
+            }
+            @if (confirmingDelete && Selected is { } doomed)
+            {
+                <div class="vaw-shape-template-confirm" role="group" aria-label="Confirm deleting template @doomed.Name">
+                    <p class="vaw-help">Delete template “@doomed.Name”? Workflows that already hold a copy keep it.</p>
+                    <button type="button" data-shape-control="@KeepKey" @onclick="KeepTemplate">Keep template</button>
+                    <button type="button" aria-label="Confirm deleting template @doomed.Name" data-shape-control="@ConfirmKey" @onclick="ConfirmDelete">Delete template</button>
+                </div>
+            }
+        }
+        @if (SaveFields is { IsDefaultOrEmpty: false })
+        {
+            <div class="vaw-shape-template-row">
+                <label>Template name
+                    <input aria-label="Name for a new shape template from @Subject" maxlength="@ShapeTemplates.MaximumNameCharacters" value="@saveName"
+                           data-shape-control="@NameKey" @oninput="args => saveName = args.Value?.ToString() ?? string.Empty" @onkeydown="OnNameKey" />
+                </label>
+                <button type="button" aria-label="@(Replaces ? $"Replace template {saveName.Trim()} with the shape of {Subject}" : $"Save the shape of {Subject} as a template")"
+                        data-shape-control="@SaveKey" disabled="@(Disabled || string.IsNullOrWhiteSpace(saveName))" @onclick="SaveTemplate">@(Replaces ? "Replace template" : "Save as template")</button>
+            </div>
+            @if (Replaces)
+            { <p class="vaw-help">A template with this name exists; saving replaces it. Workflows that already hold a copy are not changed.</p> }
+        }
+        <p role="status" class="vaw-help">@status</p>
+        @if (actionError is not null)
+        { <p role="alert" class="vaw-error">@actionError</p> }
+    </fieldset>
+}
+
+@code {
+    [Parameter] public IShapeTemplateCatalog? Catalog { get; set; }
+    /// <summary>The fields of the shape this host currently declares, the source of Save as template; empty or default offers no save.</summary>
+    [Parameter] public System.Collections.Immutable.ImmutableArray<JsonObjectFieldShape> SaveFields { get; set; } = [];
+    /// <summary>Names the target for assistive technology and messages, for example "the workflow Input" or "input port order".</summary>
+    [Parameter] public string Subject { get; set; } = "this shape";
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public bool ReadOnly { get; set; }
+    /// <summary>
+    /// Applies a copy of the chosen template to the host's definition. Returns null when it was accepted, or the reason it was refused (an
+    /// over-limit or port-forbidden shape is refused with the definition unchanged); the refusal is shown here beside the control.
+    /// </summary>
+    [Parameter] public Func<JsonObjectShape, Task<string?>>? Insert { get; set; }
+    /// <summary>After an accepted insert, focus moves to the first field of the shape editor that shares this component's <c>KeyPrefix</c>; an Output has no field editor, so its host turns this off.</summary>
+    [Parameter] public bool FocusFirstFieldAfterInsert { get; set; } = true;
+
+    private IReadOnlyList<ShapeTemplate> templates = [];
+    private string selectedId = string.Empty;
+    private string saveName = string.Empty;
+    private string? loadError, actionError, status;
+    private bool confirmingDelete;
+    private string? pendingFocus;
+    private bool focusFirstField;
+    private bool awaitingInsert;
+    private System.Collections.Immutable.ImmutableArray<JsonObjectFieldShape> fieldsAtInsert;
+
+    private string SelectKey => KeyPrefix + "tpl-select";
+    private string InsertKey => KeyPrefix + "tpl-insert";
+    private string DeleteKey => KeyPrefix + "tpl-delete";
+    private string KeepKey => KeyPrefix + "tpl-keep";
+    private string ConfirmKey => KeyPrefix + "tpl-confirm";
+    private string NameKey => KeyPrefix + "tpl-name";
+    private string SaveKey => KeyPrefix + "tpl-save";
+
+    private ShapeTemplate? Selected => templates.FirstOrDefault(template => template.Id == selectedId);
+    private bool Replaces => templates.Any(template => string.Equals(template.Name, saveName.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    protected override void OnParametersSet()
+    {
+        Refresh();
+        if (awaitingInsert && fieldsAtInsert != SaveFields)
+        {
+            awaitingInsert = false;
+            focusFirstField = true;
+        }
+    }
+
+    private void Refresh()
+    {
+        if (Catalog is null) return;
+        try
+        {
+            templates = Catalog.List();
+            loadError = null;
+            if (selectedId.Length > 0 && Selected is null) selectedId = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+        {
+            templates = [];
+            loadError = $"The shape template library cannot be read: {ArgumentGuidance.WithoutParameterSuffix(exception.Message)} Existing workflows are not affected.";
+        }
+    }
+
+    private async Task InsertAsync()
+    {
+        actionError = null;
+        status = null;
+        if (Selected is not { } template || Insert is null) return;
+        // Remember the fields now: focus moves into the editor only once the host has rendered a different field list.
+        fieldsAtInsert = SaveFields;
+        awaitingInsert = true;
+        var refusal = await Insert(template.Shape);
+        if (refusal is null) status = $"Inserted a copy of {template.Name} with new field IDs.";
+        else
+        {
+            awaitingInsert = false;
+            actionError = $"Nothing was inserted: {CodePrefixPattern.Replace(refusal, "")}";
+        }
+    }
+
+    private void AskDelete()
+    {
+        confirmingDelete = true;
+        status = null;
+        actionError = null;
+        pendingFocus = KeepKey;
+    }
+
+    private void KeepTemplate()
+    {
+        confirmingDelete = false;
+        pendingFocus = DeleteKey;
+    }
+
+    private void ConfirmDelete()
+    {
+        if (Selected is not { } template || Catalog is null) return;
+        confirmingDelete = false;
+        try
+        {
+            Catalog.Delete(template.Id);
+            status = $"Deleted template {template.Name}. Workflows that already hold a copy are unchanged.";
+            selectedId = string.Empty;
+            Refresh();
+            pendingFocus = templates.Count > 0 ? SelectKey : NameKey;
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+        {
+            actionError = $"The template was not deleted: {ArgumentGuidance.WithoutParameterSuffix(exception.Message)}";
+            pendingFocus = DeleteKey;
+        }
+    }
+
+    private void SaveTemplate()
+    {
+        actionError = null;
+        status = null;
+        if (Catalog is null || SaveFields.IsDefaultOrEmpty) return;
+        try
+        {
+            var saved = Catalog.Save(saveName, new JsonObjectShape(SaveFields));
+            saveName = string.Empty;
+            selectedId = saved.Id;
+            Refresh();
+            status = $"Saved template {saved.Name}.";
+            pendingFocus = SelectKey;
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+        {
+            actionError = $"The template was not saved: {ArgumentGuidance.WithoutParameterSuffix(exception.Message)}";
+            pendingFocus = SaveKey;
+        }
+    }
+
+    private void OnNameKey(KeyboardEventArgs args)
+    {
+        if (args.Key == "Enter" && !string.IsNullOrWhiteSpace(saveName)) SaveTemplate();
+    }
+
+    /// <summary>A refusal may lead with its machine code (<c>object.shape.function.elements: </c>); authors read the sentence after it.</summary>
+    private static readonly System.Text.RegularExpressions.Regex CodePrefixPattern = new(@"^[a-z]+(\.[a-z-]+)+: ", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static string Describe(System.Collections.Immutable.ImmutableArray<JsonObjectFieldShape> fields) =>
+        fields.Length + (fields.Length == 1 ? " field: " : " fields: ") + string.Join(", ", fields.Select(field =>
+            $"{field.Name.Trim()} ({JsonObjectFieldKinds.Describe(field)})"));
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (focusFirstField && FocusFirstFieldAfterInsert)
+        {
+            focusFirstField = false;
+            await FocusFirstField();
+        }
+        else focusFirstField = false;
+        if (pendingFocus is not { } key) return;
+        pendingFocus = null;
+        await FocusControl(key);
+    }
+}

@@ -182,6 +182,8 @@ The folder editor's source save order keeps the manifest as the commit pointer. 
 
 Manual local restore points use the same validated ZIP contract inside ignored `.vaw/snapshots/`. They include one manifest and exactly its indexed assets, not an arbitrary recursive folder copy. Restore validates the point, adds only missing immutable asset files, checks the source manifest hash shown in the preview, then atomically switches the manifest pointer. Newer and unindexed files remain untouched. A restore point can also be loaded in memory and executed as a test without switching the active manifest. Missing or corrupt sidecar data affects restore/test history only; folder source and exports remain usable. Snapshot data is capped at 20 points and 256 MiB and is never silently pruned.
 
+A project folder may also hold `vaw.shape-templates.json`, the Studio shape-template library (a copy source for **Insert shape**; see the [user guide](user-guide.md#reuse-a-shape-with-shape-templates)). It is deliberately outside the manifest: an older Studio reads only manifest-listed files and would refuse a folder whose manifest names an unknown asset kind. It is therefore absent from archive exports and restore points, is read through `StudioFolderShapeTemplateCatalog` (bounded, strict, symlink-checked, atomic writes under the folder lock), and nothing in a workflow definition, hash or run refers to it.
+
 ```mermaid
 sequenceDiagram
     actor Author

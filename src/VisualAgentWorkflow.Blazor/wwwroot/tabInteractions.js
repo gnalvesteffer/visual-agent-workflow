@@ -61,6 +61,13 @@ export function focusShapeControl(key) {
     return true;
 }
 
+// After a whole-shape insert, focus lands on the first field's display name in the editor that shares the key prefix.
+export function focusFirstShapeField(prefix) {
+    const start = `${prefix}field:`;
+    [...document.querySelectorAll('[data-shape-edit]')].find(element => !element.disabled && element.getAttribute('data-shape-edit').startsWith(start))?.focus({ preventScroll: false });
+    return true;
+}
+
 // A field editor (select, checkbox or text box) is recreated after a refused edit so it shows the stored value; these two calls keep keyboard focus on it.
 export function shapeEditHasFocus(key) {
     return document.activeElement?.getAttribute?.('data-shape-edit') === key;

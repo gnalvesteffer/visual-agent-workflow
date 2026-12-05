@@ -771,6 +771,19 @@
 .vaw-shape-field-row .vaw-check { display: flex; align-items: center; gap: var(--vaw-space-2); white-space: nowrap; min-block-size: 2rem; }
 .vaw-inspector-fields { display: contents; }
 
+/* Shape template library controls (Decision 0082, copy-on-insert). Wrapping rows rather than a fixed grid keep them usable at 375px and in a narrow embedding container; borders and focus reuse the shape-field tokens, so light, dark and forced colors follow the editor. */
+.vaw-shape-templates { display: grid; gap: var(--vaw-space-2, .5rem); min-inline-size: 0; margin: 0; padding: var(--vaw-space-3, .75rem); border: 1px solid var(--vaw-border, var(--vaw-color-border, currentColor)); border-radius: var(--vaw-panel-radius, .35rem); }
+/* The inspector resets fieldsets to borderless, so restate the box where the same controls render inside it. */
+.vaw-properties .vaw-shape-templates { padding: var(--vaw-space-3); border: 1px solid var(--vaw-border); border-radius: var(--vaw-panel-radius); }
+.vaw-shape-templates > legend { padding-inline: var(--vaw-space-1, .25rem); font-weight: 650; }
+.vaw-shape-templates :where(p) { margin: 0; overflow-wrap: anywhere; }
+.vaw-shape-templates .vaw-error { margin: 0; }
+.vaw-shape-template-row { display: flex; flex-wrap: wrap; align-items: end; gap: var(--vaw-space-2, .5rem) var(--vaw-space-3, .75rem); min-inline-size: 0; }
+.vaw-shape-template-row > label { flex: 1 1 12rem; min-inline-size: 0; }
+.vaw-shape-template-row :where(input, select) { inline-size: 100%; min-inline-size: 0; }
+.vaw-shape-template-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vaw-space-2, .5rem) var(--vaw-space-3, .75rem); }
+.vaw-shape-template-confirm p { flex: 1 1 100%; }
+
 /* Extract to child workflow dialog (Decision 0070). */
 .vaw-child-extraction-refusal { display: grid; gap: var(--vaw-space-2); }
 .vaw-child-extraction-refusal p { margin: 0; }
