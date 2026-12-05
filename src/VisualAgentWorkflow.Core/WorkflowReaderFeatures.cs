@@ -53,7 +53,12 @@ public sealed class ReaderFeatureRegistry(IEnumerable<ReaderFeature> features)
         new("shaped-json-array-of-objects", "Arrays of objects in JSON object shapes and typed item reads", ["**.fields.elementShape", "**.objectGet.itemShape"]),
         // Type-value markers cannot fail a strict load (a node type is just a string); an older reader rejects them in
         // validation as node.unsupported, which names this feature through FeatureForNodeType.
-        new("for-each", "Typed For Each and Break nodes", [$"**.type={NodeTypes.ForEach}", $"**.type={NodeTypes.Break}"])
+        new("for-each", "Typed For Each and Break nodes", [$"**.type={NodeTypes.ForEach}", $"**.type={NodeTypes.Break}"]),
+        // Typed Make object: two rows, the node row first. A type value cannot fail a strict load, so an older reader that sees only the node
+        // type reports node.unsupported, which names this row through FeatureForNodeType. The member row names the strict-load failure on the
+        // `objectMake` member (the last path segment of a new node member, ahead of the shape's own members, so the shape rows never match first).
+        new("object-make-node", "Typed Make object node", [$"**.type={NodeTypes.ObjectMake}"]),
+        new("object-make-shape", "Typed Make object shape on a node", ["**.objectMake"])
     ]);
 
     /// <summary>The registry loaders consult: a scoped override (tests, hosts) or <see cref="Default"/>.</summary>

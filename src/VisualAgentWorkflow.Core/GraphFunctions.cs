@@ -182,6 +182,11 @@ public static class GraphFunctionJson
                 continue;
             }
             var currentNode = node;
+            if (currentNode.Type == NodeTypes.ObjectMake)
+            {
+                Error(JsonObjectShapes.MakeFunctionCode, $"graphFunction.definition.nodes.{id}", "A function body cannot make an object; core.object.make belongs to workflow graphs, and function ports declare shapes only through their ports.");
+                continue;
+            }
             var supportedNode = currentNode.Type is (NodeTypes.FunctionInput or NodeTypes.FunctionOutput or NodeTypes.StringConstant or
                 NodeTypes.TextConcat or NodeTypes.StringEquals or NodeTypes.BooleanConstant or NodeTypes.BooleanNot or NodeTypes.IntegerConstant or NodeTypes.IntegerAdd or NodeTypes.IntegerEquals);
             supportedNode |= allowNumber && (currentNode.Type == NodeTypes.NumberConstant || allowNumberAdd && currentNode.Type == NodeTypes.NumberAdd);
@@ -702,7 +707,7 @@ public static class GraphFunctionJson
             node.Condition is not null || node.Approval is not null || node.Termination is not null || node.ParameterId is not null ||
             node.JsonPropertySelection is not null ||
             node.JsonProjection is not null || node.TextTemplate is not null || node.Loop is not null || node.WorkflowCall is not null ||
-            node.GraphFunction is not null;
+            node.GraphFunction is not null || node.ObjectMake is not null;
         return hasCommonConfiguration || node.Type switch
         {
             NodeTypes.FunctionInput => node.StringConstant is not null || node.BooleanConstant is not null || node.IntegerConstant is not null || node.NumberConstant is not null || node.InputDataType is not null || node.ArrayLiteral is not null || node.ArrayElementType is not null,

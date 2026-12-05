@@ -125,6 +125,13 @@ public sealed record NodeDefinition(string Type, string TypeVersion,
     /// <summary>Bounded, duration-only configuration of a Wait node (Decision 0081). Never an absolute deadline.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WaitConfiguration? Wait { get; init; }
+    /// <summary>
+    /// The closed shape a <see cref="NodeTypes.ObjectMake"/> node assembles (Decision 0082, typed make): scalar and scalar-array fields only,
+    /// one dynamic input pin per field keyed by field ID. Declared last and omitted when null so every existing definition keeps its bytes and
+    /// hash; an older strict reader rejects the unknown member instead of ignoring it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonObjectShape? ObjectMake { get; init; }
 }
 
 /// <summary>Portable, normalized metadata for one direct MCP argument pin.</summary>
@@ -160,6 +167,7 @@ public static class NodeTypes
     public const string JsonMerge = "core.json.merge";
     public const string JsonToArray = "core.json.to-array";
     public const string ObjectGet = "core.object.get";
+    public const string ObjectMake = "core.object.make";
     public const string ArrayLength = "core.array.length";
     public const string ArrayGet = "core.array.get";
     public const string ArrayLiteral = "core.array.literal";

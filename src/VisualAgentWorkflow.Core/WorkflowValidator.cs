@@ -543,6 +543,21 @@ public static class WorkflowValidator
             }
             else if (node.ObjectGet is not null)
                 Error("object.get.unexpected", $"nodes.{id}.objectGet", "Only object get nodes may declare a field selection.");
+            if (node.Type == NodeTypes.ObjectMake)
+            {
+                if (definition.SchemaVersion != WorkflowSchemaVersions.UnifiedWorkflowGraph)
+                    Error("node.schema", $"nodes.{id}", "Object make nodes require schema 2.0.");
+                if (JsonObjectShapes.CheckMakeShape(node.ObjectMake) is { } makeProblem)
+                    Error(makeProblem.Code, $"nodes.{id}.objectMake", makeProblem.Message);
+                else
+                    // A pin the field requires but no wire feeds is a draft state, never publishable. Extra, mistyped and doubled pins are refused
+                    // by the connection checks (connection.port, data.degree) like any other node.
+                    foreach (var field in node.ObjectMake!.Fields.Where(field => field.Required))
+                        if (!definition.Connections.Values.Any(edge => edge?.Kind == "data" && edge.Target?.NodeId == id && edge.Target.PortId == field.Id))
+                            Error(JsonObjectShapes.MakeMissingPinCode, $"nodes.{id}.inputs.{field.Id}", $"The required field '{field.Id}' has no wire; connect a value to its pin or make the field optional.");
+            }
+            else if (node.ObjectMake is not null)
+                Error("object.make.unexpected", $"nodes.{id}.objectMake", "Only object make nodes may declare a make shape.");
             if (node.Type == NodeTypes.JsonMerge && definition.SchemaVersion is not (WorkflowSchemaVersions.UnifiedWorkflowGraph or WorkflowSchemaVersions.SequenceWorkflowCallJsonMergeGraph or WorkflowSchemaVersions.SequenceWorkflowCallJsonArrayGraph))
                 Error("node.schema", $"nodes.{id}", "JSON merge nodes require schema 1.55 or later.");
             if (node.Type is NodeTypes.ArrayAppend or NodeTypes.ArrayInsert or NodeTypes.ArrayReplace or NodeTypes.ArrayRemove or NodeTypes.ArrayConcatenate or NodeTypes.ArrayContains && definition.SchemaVersion != WorkflowSchemaVersions.UnifiedWorkflowGraph)

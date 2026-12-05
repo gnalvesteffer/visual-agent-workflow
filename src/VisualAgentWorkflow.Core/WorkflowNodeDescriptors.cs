@@ -681,14 +681,17 @@ public static class WorkflowNodeDescriptorResolver
             var mcpPort = effectiveNode.Type == NodeTypes.McpTool
                 ? mcpInputs?.FirstOrDefault(candidate => candidate is not null && candidate.Id == port.Id)
                 : null;
+            // A make pin is shown by its field's display name. Whether a pin must be wired depends on the field's required flag, which the make
+            // validator reports under its own draftable code (object.make.pin.missing), so no pin is marked required here.
+            var makeField = effectiveNode.Type == NodeTypes.ObjectMake ? JsonObjectShapes.Find(effectiveNode.ObjectMake, port.Id) : null;
             ports.Add(new WorkflowPortDescriptor(port.Id, WorkflowPortDirection.Input, WorkflowPortKind.Data, port.DataType,
-                DisplayName: interfaceField?.DisplayName ?? (mcpPort is not null ? WorkflowMcpInputPath.DisplayName(mcpPort) : null))
+                DisplayName: interfaceField?.DisplayName ?? makeField?.Name ?? (mcpPort is not null ? WorkflowMcpInputPath.DisplayName(mcpPort) : null))
             {
                 Description = effectiveNode.Type == NodeTypes.McpTool && discoveredMcpInputDescriptions is not null &&
                     discoveredMcpInputDescriptions.TryGetValue(port.Id, out var description) ? description : null,
-                Required = effectiveNode.Type is not (NodeTypes.Agent or NodeTypes.Loop or NodeTypes.LoopBody) &&
+                Required = effectiveNode.Type is not (NodeTypes.Agent or NodeTypes.Loop or NodeTypes.LoopBody or NodeTypes.ObjectMake) &&
                     (effectiveNode.Type != NodeTypes.McpTool || mcpInputs is not { } || mcpPort?.Required == true),
-                Cardinality = effectiveNode.Type is NodeTypes.McpTool or NodeTypes.Loop or NodeTypes.LoopBody
+                Cardinality = effectiveNode.Type is NodeTypes.McpTool or NodeTypes.Loop or NodeTypes.LoopBody or NodeTypes.ObjectMake
                     ? WorkflowPortCardinality.AtMostOne
                     : WorkflowPortCardinality.ExactlyOne,
                 SupportsStaticValue = effectiveNode.Type == NodeTypes.McpTool
@@ -778,6 +781,7 @@ public static class WorkflowNodeDescriptorResolver
         NodeTypes.VariableSet => "variable-set",
         NodeTypes.ForEach or NodeTypes.ArrayLiteral or NodeTypes.ArrayLength or NodeTypes.ArrayGet or NodeTypes.ArrayAppend or NodeTypes.ArrayInsert or NodeTypes.ArrayReplace or NodeTypes.ArrayRemove or NodeTypes.ArrayConcatenate or NodeTypes.ArrayContains => "array",
         NodeTypes.ObjectGet => "object-get",
+        NodeTypes.ObjectMake => "object-make",
         NodeTypes.FunctionCall => "graph-function-call",
         NodeTypes.ParallelFork or NodeTypes.ParallelBranch or NodeTypes.ParallelJoin or NodeTypes.ParallelRendezvous => "parallel",
         NodeTypes.Sequence => "sequence",

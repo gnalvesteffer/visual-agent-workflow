@@ -43,6 +43,8 @@ The remaining alignment work is primarily contract and authoring work. The curre
 
 **Implemented 2026-11-30: Shaped JSON boundary extension.** The same closed-object shape on a schema 2.0 `json` Output, exact field-ID/type compatibility between a shaped source and a shaped Output or a pinned shaped child input, typed field reads across a workflow-call boundary (`core.object.get` over a call with a shaped child Output), and canonical Output text through the shared encoder ([Decision 0082](decisions/0082-immutable-record-type.md#shaped-json-boundary-extension-2026-11-30)). Records, shape propagation through other nodes, function-port shapes and the adversarial review remain open; the Studio Output-shape controls were verified by server-side render only, not in a browser.
 
+**Implemented 2026-12-03: typed `core.object.make` in Core and the runner.** A schema 2.0 make node (inline `objectMake` shape of scalar and scalar-array fields, one typed input pin per field, a `json` output that is a shape source, a draftable never-publishable `object.make.pin.missing`, canonical output equal to what `core.object.get` reads back) is runnable, persisted and guarded by edit helpers and reader rows. It is not authorable in Studio yet (Decision 0082, gate 7), has no nested-object or array-of-object pins, and is refused in function bodies. See [graph values](graph-values.md).
+
 ## Active phase: Consolidate current workflow authoring schema
 
 **Status: Active (2026-10-29).** The reviewed schema-consolidation decision is

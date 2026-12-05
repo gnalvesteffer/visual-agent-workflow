@@ -116,7 +116,8 @@ public static class GraphFunctionExtraction
             if (!WorkflowNodeContractCatalog.TryGet(node.Type, out var contract) ||
                 !contract.IsPure || contract.Effects != WorkflowNodeEffectFlags.None ||
                 contract.State != WorkflowNodeStateKind.Stateless || contract.HasDynamicPins || contract.HasExecutionPins)
-                throw new ArgumentException($"Node '{id}' is not a supported stateless pure data node.", nameof(selected));
+                throw new ArgumentException($"Node '{id}' is not a supported stateless pure data node." +
+                    (contract?.HasDynamicPins == true ? " Nodes whose pins come from their configuration (such as Make object) cannot be extracted." : string.Empty), nameof(selected));
         }
 
         if ((source.ExecutionConnections?.Values ?? []).Any(edge => selected.Contains(edge.Source.NodeId) || selected.Contains(edge.Target.NodeId)))

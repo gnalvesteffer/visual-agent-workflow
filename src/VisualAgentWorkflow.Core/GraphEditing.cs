@@ -729,7 +729,7 @@ public static partial class GraphEditing
         {
             NodeTypes.Condition => "condition", NodeTypes.Terminate => "terminate", NodeTypes.Merge => "merge",
             NodeTypes.Agent => "agent", NodeTypes.McpTool => "mcp", NodeTypes.StringConstant => "constant", NodeTypes.TextConcat => "concat",
-            NodeTypes.StringEquals => "equals", NodeTypes.BooleanBranch => "branch",
+            NodeTypes.StringEquals => "equals", NodeTypes.BooleanBranch => "branch", NodeTypes.ObjectMake => "object-make",
             NodeTypes.BooleanConstant => "boolean", NodeTypes.BooleanNot => "not", NodeTypes.IntegerConstant => "integer", NodeTypes.NumberConstant => "number",
             NodeTypes.IntegerAdd => "add", NodeTypes.NumberAdd => "number-add", NodeTypes.IntegerEquals => "integer-equals", NodeTypes.Sequence => "sequence", NodeTypes.SequenceUppercase or NodeTypes.SequenceReverse => "transform", _ => node.Type
         };
@@ -803,7 +803,7 @@ public static partial class GraphEditing
             !string.Equals(node.TypeVersion, contract.TypeVersion, StringComparison.Ordinal) ||
             !contract.IsPure || contract.Effects != WorkflowNodeEffectFlags.None ||
             contract.Activation != WorkflowNodeActivationKind.DataEvaluation || contract.HasDynamicPins)
-            throw new ArgumentException("Only current, static, pure data nodes can be inserted.", nameof(node));
+            throw new ArgumentException("Only current, static, pure data nodes can be inserted; a node whose pins come from its configuration (such as Make object) cannot be dropped onto a wire.", nameof(node));
 
         var candidatePorts = WorkflowPorts.Explicit(node);
         var candidateInputs = candidatePorts.Where(port => port.Direction == WorkflowPortDirection.Input && port.Kind == WorkflowPortKind.Data).ToArray();
@@ -1157,7 +1157,7 @@ public static partial class GraphEditing
         if (existing.Type == node.Type && existing.Type == NodeTypes.Output &&
             existing with { OutputDataType = node.OutputDataType, OutputShape = node.OutputShape } == node)
             return WorkflowDraftEditing.ValidateEdit(definition with { Nodes = definition.Nodes.SetItem(id, node) });
-        if (existing.Type == node.Type && existing.Type is NodeTypes.Wait or NodeTypes.ObjectGet or NodeTypes.Condition or NodeTypes.Approval or NodeTypes.Loop or NodeTypes.ForEach or NodeTypes.StringConstant or NodeTypes.BooleanConstant or NodeTypes.IntegerConstant or NodeTypes.NumberConstant or NodeTypes.ArrayLiteral)
+        if (existing.Type == node.Type && existing.Type is NodeTypes.Wait or NodeTypes.ObjectGet or NodeTypes.ObjectMake or NodeTypes.Condition or NodeTypes.Approval or NodeTypes.Loop or NodeTypes.ForEach or NodeTypes.StringConstant or NodeTypes.BooleanConstant or NodeTypes.IntegerConstant or NodeTypes.NumberConstant or NodeTypes.ArrayLiteral)
             return WorkflowDraftEditing.ValidateEdit(definition with { Nodes = definition.Nodes.SetItem(id, node) });
         RequireProcessing(existing.Type);
         RequireProcessing(node.Type);

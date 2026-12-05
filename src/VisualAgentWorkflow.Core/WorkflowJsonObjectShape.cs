@@ -99,6 +99,50 @@ public static class JsonObjectShapes
     /// <summary>A graph-function port shape declared an element shape; function ports refuse arrays of objects in this version.</summary>
     public const string FunctionElementsCode = "object.shape.function.elements";
 
+    /// <summary>Named validator codes for a typed <c>core.object.make</c> (Decision 0082, typed make).</summary>
+    public const string MakeConfigurationCode = "object.make.configuration";
+    /// <summary>A make declared an object field (or a field with a nested shape); a make assembles scalar and scalar-array fields only.</summary>
+    public const string MakeNestedCode = "object.make.shape.nested";
+    /// <summary>A make declared an array-of-objects field (an element shape).</summary>
+    public const string MakeElementsCode = "object.make.shape.elements";
+    /// <summary>A required field's input pin has no wire; a draftable state that is never publishable.</summary>
+    public const string MakeMissingPinCode = "object.make.pin.missing";
+    /// <summary>A function body declared a make node; make is a workflow-graph node.</summary>
+    public const string MakeFunctionCode = "function.object.make.unsupported";
+
+    /// <summary>
+    /// The wire type of the input pin a make node exposes for <paramref name="field"/>: the scalar type, or <c>array&lt;T&gt;</c> for a
+    /// scalar-array field. Null for a field a make cannot assemble (an object field, an array of objects or a malformed field).
+    /// </summary>
+    public static string? MakeWireType(JsonObjectFieldShape? field) =>
+        field is null || field.Shape is not null || field.ElementShape is not null ? null :
+        IsFieldType(field.Type) && field.Element is null ? field.Type :
+        IsArrayField(field) ? WorkflowDataTypes.ArrayOf(field.Element!) : null;
+
+    /// <summary>The input pins of a make node: one per field the make can assemble, keyed by field ID, in declaration order. Empty without a shape.</summary>
+    public static ImmutableArray<WorkflowPort> MakePins(JsonObjectShape? shape) =>
+        shape is { Fields.IsDefault: false }
+            ? [.. shape.Fields.Where(field => field is { Id.Length: > 0 }).GroupBy(field => field.Id, StringComparer.Ordinal).Select(group => group.First())
+                .Select(field => (field.Id, Wire: MakeWireType(field))).Where(pair => pair.Wire is not null).Select(pair => new WorkflowPort(pair.Id, pair.Wire!))]
+            : [];
+
+    /// <summary>
+    /// The first problem that keeps <paramref name="shape"/> from being the shape of a make node: an object field and an array of objects
+    /// (named codes), or any generic structural problem of the shape. Null when a make can assemble every field.
+    /// </summary>
+    public static ShapeProblem? CheckMakeShape(JsonObjectShape? shape)
+    {
+        if (shape is null || shape.Fields.IsDefault) return new(MakeConfigurationCode, "Declare the fields this make assembles; a make requires 1 to 32 scalar or scalar-array fields.");
+        foreach (var field in shape.Fields.Where(field => field is not null))
+        {
+            if (field.ElementShape is not null)
+                return new(MakeElementsCode, $"Field '{Safe(field.Id ?? string.Empty)}' is an array of objects; a make assembles scalar and scalar-array fields only.");
+            if (field.Type == ObjectFieldType || field.Shape is not null)
+                return new(MakeNestedCode, $"Field '{Safe(field.Id ?? string.Empty)}' is a nested object; a make assembles scalar and scalar-array fields only.");
+        }
+        return ValidateIssue(shape);
+    }
+
     /// <summary>A structural problem with a shape and the named code that reports it.</summary>
     public readonly record struct ShapeProblem(string Code, string Message);
 
@@ -285,6 +329,87 @@ public static class JsonObjectShapes
         field.Type == ArrayFieldType ? (field.ElementShape is not null ? "an array of objects" : $"an array of {field.Element}") : field.Type == ObjectFieldType ? "an object" : field.Type;
 
     /// <summary>
+    /// Assembles the value of a make node: <paramref name="values"/> holds the typed value of every wired pin keyed by field ID (string, long,
+    /// double, bool, or a <see cref="JsonElement"/> array), and a field with no entry is absent. The object is written once and then goes through
+    /// <see cref="TryCanonicalize"/>, so keys are ordinal, scalars use the shared encoder and the 16 KiB cap applies to the canonical text;
+    /// a null value, a value of the wrong type, a required field without a value and an undeclared key are refused.
+    /// </summary>
+    public static bool TryMake(JsonObjectShape shape, IReadOnlyDictionary<string, object?> values, out string canonical, out string? error)
+    {
+        canonical = string.Empty;
+        if (CheckMakeShape(shape) is { } shapeProblem) { error = shapeProblem.Message; return false; }
+        foreach (var key in values.Keys)
+            if (Find(shape, key) is null) { error = $"Field '{Safe(key)}' is not declared by the shape."; return false; }
+        using var stream = new MemoryStream();
+        try
+        {
+            using (var writer = new Utf8JsonWriter(stream))
+            {
+                writer.WriteStartObject();
+                foreach (var field in shape.Fields)
+                {
+                    if (!values.TryGetValue(field.Id, out var value))
+                    {
+                        if (!field.Required) continue;
+                        error = $"Required field '{field.Id}' is missing.";
+                        return false;
+                    }
+                    writer.WritePropertyName(field.Id);
+                    if (!TryWriteMakeValue(writer, field, value, out error)) return false;
+                }
+                writer.WriteEndObject();
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            error = "The value contains text that is not valid Unicode (an unpaired surrogate escape).";
+            return false;
+        }
+        catch (ArgumentException)
+        {
+            error = "The value contains text that is not valid Unicode (an unpaired surrogate escape).";
+            return false;
+        }
+        return TryCanonicalize(shape, System.Text.Encoding.UTF8.GetString(stream.ToArray()), out canonical, out error);
+    }
+
+    private static bool IsWellFormedUtf16(string text)
+    {
+        for (var index = 0; index < text.Length; index++)
+        {
+            if (char.IsHighSurrogate(text[index]) && index + 1 < text.Length && char.IsLowSurrogate(text[index + 1])) index++;
+            else if (char.IsSurrogate(text[index])) return false;
+        }
+        return true;
+    }
+
+    private static bool TryWriteMakeValue(Utf8JsonWriter writer, JsonObjectFieldShape field, object? value, out string? error)
+    {
+        error = null;
+        switch (value)
+        {
+            case null:
+                error = $"Field '{field.Id}' has no value; a make never writes null.";
+                return false;
+            case string text when field.Type == WorkflowDataTypes.String:
+                // The writer would silently replace an unpaired surrogate; a make refuses it, as reading one back from a document does.
+                if (!IsWellFormedUtf16(text)) { error = "The value contains text that is not valid Unicode (an unpaired surrogate escape)."; return false; }
+                writer.WriteStringValue(text);
+                return true;
+            case long integer when field.Type == WorkflowDataTypes.Integer: writer.WriteNumberValue(integer); return true;
+            case double number when field.Type == WorkflowDataTypes.Number:
+                if (!double.IsFinite(number)) { error = $"Field '{field.Id}' must be a finite number."; return false; }
+                writer.WriteNumberValue(number);
+                return true;
+            case bool flag when field.Type == WorkflowDataTypes.Boolean: writer.WriteBooleanValue(flag); return true;
+            case JsonElement { ValueKind: JsonValueKind.Array } items when field.Type == ArrayFieldType: items.WriteTo(writer); return true;
+            default:
+                error = $"Field '{field.Id}' must be {(field.Type == ArrayFieldType ? Describe(field) : $"{Article(field.Type)} {field.Type} value")}.";
+                return false;
+        }
+    }
+
+    /// <summary>
     /// Validates a value against a shape and writes it in canonical form: keys ordered by ordinal field ID, scalars spelled by
     /// <see cref="WorkflowCanonicalValueEncoding"/>, no insignificant whitespace. The 16 KiB cap applies to the canonical text.
     /// </summary>
@@ -315,8 +440,8 @@ public static class JsonObjectShapes
     }
 
     /// <summary>
-    /// The well-formed object shape a data source guarantees on its <c>out</c> pin: a shaped Input's <c>inputShape</c>, or the
-    /// <c>outputShape</c> of the single Output of a pinned schema 2.0 child behind a workflow call. Other nodes, including pure
+    /// The well-formed object shape a data source guarantees on its <c>out</c> pin: a shaped Input's <c>inputShape</c>, the
+    /// <c>objectMake</c> shape of a make node, or the <c>outputShape</c> of the single Output of a pinned schema 2.0 child behind a workflow call. Other nodes, including pure
     /// JSON transforms, guarantee no shape. Null when the source declares none.
     /// </summary>
     public static JsonObjectShape? SourceShape(WorkflowDefinition definition, PortReference source)
@@ -331,6 +456,8 @@ public static class JsonObjectShapes
             NodeTypes.Input => node.InputShape,
             NodeTypes.WorkflowCall when node.WorkflowCall?.Definition is { SchemaVersion: WorkflowSchemaVersions.UnifiedWorkflowGraph, Nodes: { } childNodes } =>
                 SingleJsonOutputShape(childNodes.Values),
+            // A make guarantees exactly the shape it declares, provided it is one a make can assemble (scalar and scalar-array fields only).
+            NodeTypes.ObjectMake when CheckMakeShape(node.ObjectMake) is null => node.ObjectMake,
             _ => null
         };
         return shape is not null && Validate(shape) is null ? shape : null;

@@ -2159,6 +2159,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                             ResolveJsonInput(nodeId, "right", evaluated, cache, active))),
                     NodeTypes.JsonToArray when outputPort == "out" => ConvertJsonToArray(nodeId, evaluated, cache, active),
                     NodeTypes.ObjectGet when outputPort == "out" => GetObjectField(nodeId, node, evaluated, cache, active),
+                    NodeTypes.ObjectMake when outputPort == "out" => MakeObject(nodeId, evaluated, cache, active),
                     NodeTypes.ArrayLiteral when outputPort == "out" => CreateArrayLiteral(nodeId),
                     NodeTypes.ArrayLength when outputPort == "out" => new ExplicitGraphValue(WorkflowDataTypes.Integer,
                         (long)ResolveArrayInput(nodeId, "in", node.ArrayElementType ?? WorkflowDataTypes.Json, evaluated, cache, active).GetArrayLength()),
@@ -2407,6 +2408,42 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 throw new GraphDataEvaluationException(nodeId, $"Object get could not read field '{JsonObjectShapes.GetLabel(configuration)}': {error}",
                     new InvalidOperationException(error));
             return new ExplicitGraphValue(configuration.DataType, value!);
+        }
+
+        /// <summary>
+        /// Assembles the object of a make node from the typed value on each wired pin and canonicalizes it through the shared shape path, so the
+        /// output is exactly the text <c>core.object.get</c> validates and reads back (ordinal keys, absent optional fields omitted, 16 KiB cap).
+        /// </summary>
+        private ExplicitGraphValue MakeObject(string nodeId,
+            ImmutableArray<EvaluatedDataValue>.Builder evaluated,
+            Dictionary<(string NodeId, string PortId), ExplicitGraphValue> cache,
+            HashSet<(string NodeId, string PortId)> active)
+        {
+            var shape = JsonObjectShapes.SourceShape(definition, new PortReference(nodeId, "out"))
+                ?? throw new GraphDataEvaluationException(nodeId, "Object make requires a shape of scalar and scalar-array fields.",
+                    new InvalidOperationException("The make declares no assemblable shape."));
+            var values = new Dictionary<string, object?>(StringComparer.Ordinal);
+            foreach (var field in shape.Fields)
+            {
+                var wire = definition.Connections.FirstOrDefault(connection => connection.Value.Kind == "data" &&
+                    connection.Value.Target.NodeId == nodeId && connection.Value.Target.PortId == field.Id);
+                if (wire.Value is null)
+                {
+                    if (field.Required)
+                        throw new GraphDataEvaluationException(nodeId, $"Object make has no wire for required field '{field.Id}'.",
+                            new InvalidOperationException("A required make pin is not connected."));
+                    continue;
+                }
+                var value = ResolveOutput(wire.Value.Source.NodeId, wire.Value.Source.PortId, wire.Key, evaluated, cache, active);
+                if (value.DataType != JsonObjectShapes.MakeWireType(field))
+                    throw new GraphDataEvaluationException(nodeId, $"Object make field '{field.Id}' requires a {JsonObjectShapes.MakeWireType(field)} value.",
+                        new InvalidOperationException("The pin value has an incompatible type."));
+                values[field.Id] = value.Value;
+            }
+            if (!JsonObjectShapes.TryMake(shape, values, out var canonical, out var error))
+                throw new GraphDataEvaluationException(nodeId, $"Object make could not assemble the object: {error}", new InvalidOperationException(error));
+            return new ExplicitGraphValue(WorkflowDataTypes.Json,
+                JsonDocument.Parse(canonical, new JsonDocumentOptions { MaxDepth = JsonObjectShapeLimits.MaximumDepth }).RootElement.Clone());
         }
 
         private ExplicitGraphValue ConvertJsonToArray(string nodeId,
