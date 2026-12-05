@@ -276,6 +276,11 @@ public sealed class WaitNodeTests
         });
         Assert.Equal(["wait"], WorkflowWaitPlacement.NodesInsideRegions(inFork).ToArray());
         Assert.Contains(WorkflowValidator.Validate(inFork), issue => issue.Code == "wait.placement");
+        // The message names the way out (Decision 0081, 2026-12-05): the text only, codes and paths are unchanged.
+        var forkMessage = Assert.Single(WorkflowValidator.Validate(inFork), issue => issue.Code == "wait.placement").Message;
+        Assert.Contains("before the Sequence or Fork", forkMessage, StringComparison.Ordinal);
+        Assert.Contains("pinned child workflow", forkMessage, StringComparison.Ordinal);
+        Assert.Contains("inside a Fork branch is also rejected", forkMessage, StringComparison.Ordinal);
 
         var inSequence = Skeleton((nodes, execution, _) =>
         {

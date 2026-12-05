@@ -846,12 +846,12 @@ public static class WorkflowValidator
 
         foreach (var waitId in WorkflowWaitPlacement.NodesInsideRegions(definition))
             Error("wait.placement", $"nodes.{waitId}",
-                "A wait is legal only on a top-level execution path, a sequential Loop or For Each body, or a linear Sequence output path (whose Sequence then runs its outputs one at a time); not inside a Fork/Join branch or a region nested in a Sequence output.");
+                "A wait is legal only on a top-level execution path, a sequential Loop or For Each body, or a linear Sequence output path (whose Sequence then runs its outputs one at a time); not inside a Fork/Join branch or a region nested in a Sequence output. Put the wait before the Sequence or Fork, or put the waiting work in a pinned child workflow that a top-level path calls (a waiting call inside a Fork branch is also rejected).");
 
         // A call whose pinned child (at any depth) contains a Wait holds a wait slot while the call runs, so it follows the Wait rule.
         foreach (var callId in WorkflowWaitPlacement.WaitingCallsInsideRegions(definition))
             Error("wait.placement", $"nodes.{callId}",
-                "A call whose sub-workflow contains a wait is legal only on a top-level execution path: not inside a Sequence output or Fork/Join branch (a sequential Loop or For Each body is allowed).");
+                "A call whose sub-workflow contains a wait is legal only on a top-level execution path: not inside a Sequence output or Fork/Join branch (a sequential Loop or For Each body is allowed). Put the call before the Sequence or Fork, on a top-level path.");
 
         foreach (var approvalId in WorkflowWaitPlacement.NodesInsideConcurrentSequenceOutputs(definition))
             Error("approval.placement", $"nodes.{approvalId}",

@@ -715,3 +715,43 @@ Three-role review (proponent, opponent, adjudicator as separate clean-context ag
 - Next effort: finish the Sequence-in-For-Each production-path gates, then function-port shapes (builds on shipped shaped JSON), then close the Decision 0082 prerequisites for records, then events (Decision 0080).
 
 **Studio verification of the serial note (2026-12-03).** In the real Studio, a Wait connected to a Sequence output through the canvas shows "Outputs currently run one at a time · an output contains a Wait" on the node, the longer wording in the Sequence inspector, and the same note in the run viewer; the graph validated, saved and ran to completion. A layout defect (the output label input was about 29 px wide beside the Move and Remove buttons) was fixed in `workflow.css`.
+
+## Latent Wait: deferral design note (2026-12-05)
+
+A further three-role review (proponent, opponent, adjudicator as separate clean-context agents) considered building a latent (non-blocking) Wait and Fork-branch Waits after the spike.
+
+**Ruling: defer latent Wait and Fork-branch Waits; ship one small slice.** The slice is this note, three more spike tests, and a clearer `wait.placement` message (text only; codes, paths and hashes are unchanged).
+
+### The design to use if reopened: c1, halt then send
+
+- Timers only signal the runner. The runner sends a `RequestPort` response only after it has read a halt, never while a stream is open, so every halt it reads is quiescent (nothing running, sent equals consumed).
+- Each response is claimed exactly once under the gate lock before it is sent, with stop, Break and frame cancel claiming first. The request id is unique per Wait activation (the spike now pins that two requests with one id fault the run).
+- Sequence outputs only, runner mode entered only when a Wait exists, no child-run Waits, byte-identical regression suites for linear Waits and approvals. The mid-run counter (c2) is not a production default.
+- The prerequisite is a **yield-and-resume primitive**: a Wait that ends its handler and resumes through a later message, with the runner driving a multi-segment halt loop in place of today's single `await foreach` over `WatchStreamAsync`.
+
+### Reopen preconditions (any one)
+
+1. A concrete scenario where output 2 must start during output 1's Wait, or where pause-acknowledgement latency matters.
+2. A run-loop refactor that segments streams for another reason, for example a durable Wait.
+3. A framework API that makes halt quiescence observable, which would remove the halt-versus-counter trade-off.
+
+### Why defer
+
+- **Hot-path rewrite.** The single stream is followed by invariants that assume one stream (abandon by grace, `BreakDrainFailure`, output selection, `EnsureQuiescent`, termination and ledger checks). Latent Wait changes that for every run.
+- **Durability is unsolved.** A parked Wait has no persisted form. Delay parity needs a durable-Wait design first so that both share one run-loop segmentation. Doing the latent Wait alone would be redone.
+- **Small benefit.** Supersteps are barriers, so a 1 s Wait beside a 5-minute agent call still resumes after the call. c1 is not Delay parity: a resume waits for all sibling work to halt.
+- **Join gap.** A Join drains activation-wide, so a Wait's resume can still be held by an unrelated branch.
+- **Alternatives exist today:** put the Wait before the Sequence or Fork, use a pinned child workflow that a top-level path calls, or schedule the later work from the host.
+- **The parity-override precedent did not transfer.** Earlier overrides of Unreal parity were additive type-system slices; this one is a run-loop change with a hot-path blast radius.
+
+### Spike gap tests added
+
+[`LatentWaitMafSpikeTests`](../../tests/VisualAgentWorkflow.AgentFramework.Tests/LatentWaitMafSpikeTests.cs) now has 15 tests (were 12). They pin Agent Framework 1.26.0 behaviour, add no runtime code, and are deterministic (gates and signals, no clock or sleeps, so no fake `TimeProvider` was needed); they passed 5 consecutive runs.
+
+- **Duplicate request id.** Two waits posting one id fault the run at registration (`An item with the same key has already been added`, wrapped in `Error invoking handler ...`); the continuation never runs.
+- **A count that never returns to zero.** A response nothing consumes (the continuation edge rejects it) leaves the run `Idle` with no handler active but the stream-evidence counter above zero, so a quiescence rule based on the count alone never fires. The design needs a fault path for an unconsumed send.
+- **A Wait in a loop.** With a fresh id per iteration and sends only after a halt, each iteration parks, resumes once and re-parks; no error.
+
+### Placement message
+
+`wait.placement` now names the alternatives: put the wait before the Sequence or Fork, or put the waiting work in a pinned child workflow that a top-level path calls, and notes that a waiting call inside a Fork branch is rejected too. The call variant says to put the call before the Sequence or Fork, on a top-level path.

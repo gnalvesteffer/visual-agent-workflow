@@ -384,7 +384,9 @@ public sealed class SubWorkflowWaitTests
         Assert.True(WorkflowWaitOptions.ContainsWait(parent));
         Assert.DoesNotContain(WorkflowValidator.Validate(parent), issue => issue.Code.StartsWith("wait.", StringComparison.Ordinal));
         var inFork = ForkWith("fork-parent", InterfaceCall(WaitChild("impl-child")));
-        Assert.Contains(WorkflowValidator.Validate(inFork), issue => issue.Code == "wait.placement" && issue.Path == "nodes.call");
+        var callMessage = Assert.Single(WorkflowValidator.Validate(inFork), issue => issue.Code == "wait.placement" && issue.Path == "nodes.call").Message;
+        Assert.Contains("before the Sequence or Fork", callMessage, StringComparison.Ordinal);
+        Assert.Contains("top-level path", callMessage, StringComparison.Ordinal);
         var inSequence = SequenceWith("seq-parent", InterfaceCall(WaitChild("impl-child")));
         Assert.Contains(WorkflowValidator.Validate(inSequence), issue => issue.Code == "wait.placement" && issue.Path == "nodes.call");
     }
