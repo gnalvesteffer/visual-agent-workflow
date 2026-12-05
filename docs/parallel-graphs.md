@@ -50,8 +50,12 @@ adding/reordering branches and removing empty branches through the matching
 Join. At runtime, a duplicate or otherwise failed arrival latches that Join
 activation as failed, so already-queued later arrivals cannot complete it; a
 focused state regression covers duplicate-then-final ordering, and file/SQLite
-runner proofs cover duplicate arrivals after a completed Join. A scheduler-level
-proof of concurrent duplicate/final-arrival dispatch remains open. The accepted
+runner proofs cover duplicate arrivals after a completed Join. A 2026-12-05 review
+found no publicly valid topology that delivers a second message for an accepted
+branch (the validator allows one pin, one outgoing edge per step and one owner),
+and gate-driven public-runner tests pin one Join completion per activation;
+duplicate delivery from a fault outside the validator's model, and a
+scheduler-level proof for it, remain unverified. The accepted
 end contract has no separate schema, capability, or fixed-depth gate.
 See [Decision 0076](decisions/0076-nested-fork-join-composition.md).
 
