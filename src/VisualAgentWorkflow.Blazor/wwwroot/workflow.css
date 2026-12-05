@@ -451,6 +451,10 @@
 .vaw-input-ports, .vaw-output-ports { display: flex; flex-direction: column; gap: var(--vaw-space-3); }
 .vaw-output-ports { margin-inline-start: auto; align-items: end; }
 .vaw-socket-label { position: relative; }
+/* Per-pin keyboard focus (decision 0082): the ring wraps the pin label and the socket lights up so the focused pin is unmistakable on a dense node. */
+.vaw-socket-label[data-pin-item] { border-radius: var(--vaw-control-radius); }
+.vaw-socket-label[data-pin-item]:focus-visible { outline: 3px solid var(--vaw-focus); outline-offset: 3px; }
+.vaw-socket-label[data-pin-item]:focus-visible .vaw-socket { box-shadow: 0 0 0 3px var(--vaw-focus); }
 .vaw-edit-node[data-node-type="core.condition"] .vaw-node-kind { color: var(--vaw-warning); }
 .vaw-input-ports .vaw-socket { left: calc(-9px - var(--vaw-space-3)); }
 .vaw-output-ports .vaw-socket { right: calc(-9px - var(--vaw-space-3)); }
@@ -801,6 +805,8 @@
     .vaw-socket-drop-target { border-color: Highlight !important; outline: 2px solid Highlight; }
     .vaw-selection-box { border-color: Highlight; background: transparent; }
     .vaw-canvas-viewport:focus-visible, .vaw-pane-resizer:focus-visible { outline-color: Highlight; }
+    .vaw-socket-label[data-pin-item]:focus-visible { outline-color: Highlight; }
+    .vaw-socket-label[data-pin-item]:focus-visible .vaw-socket { box-shadow: none; outline: 3px solid Highlight; outline-offset: 2px; }
     .vaw-pane-resizer { outline: 1px solid ButtonText; outline-offset: -1px; }
     .vaw-pane-resizer:focus-visible { outline: 2px solid Highlight; }
 }

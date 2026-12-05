@@ -80,19 +80,21 @@
                         var node = Definition.Nodes[id];
                         var presentation = Layout.Nodes[id];
                         var ports = Ports(node);
+                        var firstPin = ports.FirstOrDefault(port => port.Direction == WorkflowPortDirection.Input) ?? ports.FirstOrDefault();
                         <li @key="id" class="vaw-node vaw-edit-node @(NodeClass?.Invoke(id))" data-node-id="@id" data-node-type="@node.Type" data-x="@Number(presentation.Position.X)" data-y="@Number(presentation.Position.Y)" style="@PositionStyle(presentation.Position)">
                             <article>
                                 <button type="button" class="vaw-node-drag" data-drag-node="@id" title="Drag to move, or use arrow keys. Hold Shift for larger steps." aria-label="@(ReadOnly ? $"Inspect node {id}" : $"Move node {id}")" @onclick="() => SelectNode(id)" aria-pressed="@(CurrentSelection == id ? "true" : "false")" @onkeydown="args => NodeKey(id, args)">
                                     <span class="vaw-node-heading-icon" aria-hidden="true">@((MarkupString)NodeIcon(node.Type))</span><strong>@Title(id)</strong>@if (Title(id) != Kind(node)) { <span class="vaw-node-kind">@Kind(node)</span> }
                                 </button>
-                                <div class="vaw-socket-row">
+                                <div class="vaw-socket-row" @attributes="PinGroupAttributes(id, ports)">
+                                    @if (PinsFocusable && ports.Length > 0) { <span id="@PinHelpId(id)" class="vaw-visually-hidden">@PinHelpText</span> }
                                     <div class="vaw-input-ports">
                                 @foreach (var port in ports.Where(port => port.Direction == WorkflowPortDirection.Input))
-                                { <span class="vaw-socket-label vaw-socket-input"><span class="vaw-socket @(port.Kind == WorkflowPortKind.Execution ? "vaw-socket-execution" : "")" data-socket="@port.Id" data-socket-kind="@port.Kind.ToString().ToLowerInvariant()" data-socket-type="@(port.DataType ?? "execution")" title="@($"{port.DisplayName ?? port.Id} · {port.DataType ?? "execution"} input")" aria-hidden="true"></span>@(port.DisplayName ?? port.Id) · @(port.DataType ?? "execution")</span> }
+                                { <span class="vaw-socket-label vaw-socket-input" @attributes="PinAttributes(id, port, firstPin)"><span class="vaw-socket @(port.Kind == WorkflowPortKind.Execution ? "vaw-socket-execution" : "")" data-socket="@port.Id" data-socket-kind="@port.Kind.ToString().ToLowerInvariant()" data-socket-type="@(port.DataType ?? "execution")" title="@($"{port.DisplayName ?? port.Id} · {port.DataType ?? "execution"} input")" aria-hidden="true"></span>@(port.DisplayName ?? port.Id) · @(port.DataType ?? "execution")</span> }
                                     </div>
                                     <div class="vaw-output-ports">
                                 @foreach (var port in ports.Where(port => port.Direction == WorkflowPortDirection.Output))
-                                { <span class="vaw-socket-label vaw-socket-output">@(port.DisplayName ?? port.Id) · @(port.DataType ?? "execution")<span class="vaw-socket @(port.Kind == WorkflowPortKind.Execution ? "vaw-socket-execution" : "")" data-socket="@port.Id" data-socket-kind="@port.Kind.ToString().ToLowerInvariant()" data-socket-type="@(port.DataType ?? "execution")" title="@($"{port.DisplayName ?? port.Id} · {port.DataType ?? "execution"} output")" aria-hidden="true"></span></span> }
+                                { <span class="vaw-socket-label vaw-socket-output" @attributes="PinAttributes(id, port, firstPin)">@(port.DisplayName ?? port.Id) · @(port.DataType ?? "execution")<span class="vaw-socket @(port.Kind == WorkflowPortKind.Execution ? "vaw-socket-execution" : "")" data-socket="@port.Id" data-socket-kind="@port.Kind.ToString().ToLowerInvariant()" data-socket-type="@(port.DataType ?? "execution")" title="@($"{port.DisplayName ?? port.Id} · {port.DataType ?? "execution"} output")" aria-hidden="true"></span></span> }
                                     </div>
                                 </div>
                                 @if (!string.IsNullOrWhiteSpace(presentation.Comment))

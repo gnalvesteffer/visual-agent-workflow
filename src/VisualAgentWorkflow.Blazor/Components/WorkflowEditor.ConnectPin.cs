@@ -17,6 +17,8 @@ public partial class WorkflowEditor
     private WorkflowDefinition? lastCommitted;
     private (WorkflowDefinition Before, WorkflowDefinition After)? lastConnection;
     private bool announceConnectionUndo;
+    private GraphPinReference? connectPinOpenedFrom;
+    private GraphPinReference? pendingPinFocus;
 
     private async Task OpenConnectPin(GraphContextRequest context, string nodeId)
     {
@@ -27,6 +29,23 @@ public partial class WorkflowEditor
         connectPinTarget = -1;
         connectPinError = null;
         connectPinBusy = false;
+        connectPinOpenedFrom = null;
+    }
+
+    /// <summary>Enter or Space on a focused pin: the same dialog as the node menu, with that pin already chosen and focus returning to it on close.</summary>
+    private Task OpenConnectPinAt(GraphPinReference pin)
+    {
+        if (ReadOnly || Disabled || !Definition.Nodes.ContainsKey(pin.NodeId)) return Task.CompletedTask;
+        var pins = ConnectPinOptions(pin.NodeId);
+        var index = pins.ToList().FindIndex(option => option.PortId == pin.PortId && option.Direction == pin.Direction);
+        if (index < 0) return Task.CompletedTask;
+        connectPinNodeId = pin.NodeId;
+        connectPinSource = index;
+        connectPinTarget = -1;
+        connectPinError = null;
+        connectPinBusy = false;
+        connectPinOpenedFrom = pin;
+        return Task.CompletedTask;
     }
 
     private string ConnectPinNodeLabel(string nodeId) =>
@@ -51,7 +70,9 @@ public partial class WorkflowEditor
 
     private void CloseConnectPin()
     {
-        pendingNodeFocus = connectPinNodeId;
+        pendingPinFocus = connectPinOpenedFrom;
+        pendingNodeFocus = connectPinOpenedFrom is null ? connectPinNodeId : null;
+        connectPinOpenedFrom = null;
         connectPinNodeId = null;
         connectPinError = null;
         connectPinBusy = false;
@@ -137,6 +158,11 @@ public partial class WorkflowEditor
         {
             announceConnectionUndo = false;
             await AnnounceConnection("Undid connection.", failure: false);
+        }
+        if (pendingPinFocus is { } pin && connectPinNodeId is null)
+        {
+            pendingPinFocus = null;
+            await InteractionModuleCall<bool>("focusPin", pin.NodeId, pin.PortId, pin.Direction == WorkflowPortDirection.Input ? "input" : "output");
         }
         if (pendingNodeFocus is { } nodeId && connectPinNodeId is null)
         {
