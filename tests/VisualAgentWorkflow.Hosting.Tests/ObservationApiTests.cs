@@ -118,6 +118,25 @@ public sealed class ObservationApiTests
         Assert.Equal("paused", (await fixture.Runtime.GetRunAsync(run.Header.RunId))!.Status);
     }
 
+    [Fact]
+    public async Task StartContextIsExposedReadOnlyAndTolerated_ByObserverListingAndStrictList()
+    {
+        await using var fixture = await Consumer.StartAsync();
+        var context = new WorkflowStartContext(WorkflowStartContext.CurrentSchema, "sample.api", Guid.NewGuid(), Guid.NewGuid(), "echo")
+        { RequestId = "req-7", Actor = "alice" };
+        var started = await fixture.Runtime.StartRevisionWithStartContextAsync(
+            WorkflowRevision.Create(WorkflowTemplates.Create("uppercase"), "test"), "in", null, context, startPaused: true);
+        var ordinary = await fixture.StartPausedAsync();
+        fixture.Http.DefaultRequestHeaders.Add("X-Test-Actor", "observer");
+        var observer = new HttpWorkflowRunObserver(fixture.Http);
+        Assert.Equal(context, (await observer.GetRunAsync(started.Header.RunId))!.Header.StartContext);
+        Assert.Null((await observer.GetRunAsync(ordinary.Header.RunId))!.Header.StartContext);
+        Assert.Equal(2, (await observer.ListRunsAsync()).Count);
+        var journal = fixture.Runtime.GetRunAsync(started.Header.RunId);
+        Assert.Equal(context, (await journal)!.Header.StartContext);
+        Assert.Equal(2, (await fixture.Runtime.ListRunsAsync()).Count);
+    }
+
     private sealed class SnapshotOnlyObserver(IWorkflowRunObserver inner) : IWorkflowRunObserver
     {
         public Task<IReadOnlyList<RunSummary>> ListRunsAsync(CancellationToken cancellationToken = default) => inner.ListRunsAsync(cancellationToken);

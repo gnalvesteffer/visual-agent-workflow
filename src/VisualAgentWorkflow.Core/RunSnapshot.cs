@@ -14,6 +14,10 @@ public sealed record RunHeader(Guid RunId, Guid RevisionId, Guid? ParentRevision
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WorkflowRunProvenance? SourceProvenance { get; init; }
+
+    /// <summary>Host-asserted, unauthenticated operation-start provenance. Absent for ordinary starts; never hashed.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WorkflowStartContext? StartContext { get; init; }
 }
 
 /// <summary>Host-owned identity for the immutable project source captured when a run was admitted.</summary>

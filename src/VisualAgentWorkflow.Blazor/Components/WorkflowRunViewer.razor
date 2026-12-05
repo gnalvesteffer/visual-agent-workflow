@@ -24,6 +24,10 @@
             }
             <p class="vaw-help">State at recorded position: @VisibleStatus</p>
             <small>Run @Snapshot.Header.RunId · revision @Snapshot.Header.RevisionId</small>
+            @if (Snapshot.Header.StartContext is { } startContext)
+            {
+                <small class="vaw-run-start-context">Start context (host-asserted): operation @startContext.OperationId of @startContext.InterfaceId@(startContext.RequestId is null ? "" : $" · request {startContext.RequestId}")@(startContext.Actor is null ? "" : $" · actor {startContext.Actor}")</small>
+            }
             @if (Snapshot.Header.Parameters is { Count: > 0 } parameters)
             {
                 <details class="vaw-run-parameters"><summary>Recorded workflow parameters (@parameters.Count)</summary>

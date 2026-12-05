@@ -6,7 +6,7 @@ using VisualAgentWorkflow.Core;
 namespace VisualAgentWorkflow.Hosting;
 
 /// <summary>Transactional local run evidence. Concurrent appends use expected sequences; runtime ownership is still exclusive.</summary>
-public sealed partial class SqliteWorkflowRunStore : IWorkflowCheckpointHostStore, IParameterizedWorkflowRunStore, IReadableWorkflowRunStore, IWorkflowRunReconciliationStore, IWorkflowRunReconciliationDecisionStore
+public sealed partial class SqliteWorkflowRunStore : IWorkflowCheckpointHostStore, IStartContextWorkflowRunStore, IReadableWorkflowRunStore, IWorkflowRunReconciliationStore, IWorkflowRunReconciliationDecisionStore
 {
     private const int ApplicationId = 0x56415752;
     private readonly string connectionString;
@@ -69,8 +69,12 @@ public sealed partial class SqliteWorkflowRunStore : IWorkflowCheckpointHostStor
         => Create(revision, input, null);
 
     public RunSnapshot Create(WorkflowRevision revision, string input, ImmutableSortedDictionary<string, string>? parameters)
+        => Create(revision, input, parameters, null);
+
+    public RunSnapshot Create(WorkflowRevision revision, string input, ImmutableSortedDictionary<string, string>? parameters,
+        WorkflowStartContext? startContext)
     {
-        var snapshot = RunStoreRecords.Create(revision, input, parameters);
+        var snapshot = RunStoreRecords.Create(revision, input, parameters, startContext);
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         Execute(connection, transaction, "INSERT INTO runs(run_id,header_json,sequence,status) VALUES($id,$header,0,'queued');",

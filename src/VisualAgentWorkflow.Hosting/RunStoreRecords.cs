@@ -9,17 +9,23 @@ internal static class RunStoreRecords
 
     public static RunSnapshot Create(WorkflowRevision revision, string input,
         System.Collections.Immutable.ImmutableSortedDictionary<string, string>? parameters)
+        => Create(revision, input, parameters, null);
+
+    public static RunSnapshot Create(WorkflowRevision revision, string input,
+        System.Collections.Immutable.ImmutableSortedDictionary<string, string>? parameters, WorkflowStartContext? startContext)
     {
         ArgumentNullException.ThrowIfNull(revision);
         ArgumentNullException.ThrowIfNull(input);
         if (input.Length > 16_384) throw new ArgumentException("Run input exceeds 16,384 characters.", nameof(input));
+        if (startContext?.Check() is { } startContextError) throw new ArgumentException(startContextError, nameof(startContext));
         parameters ??= WorkflowParameters.Resolve(revision.Definition, null);
         var header = new RunHeader(Guid.NewGuid(), revision.RevisionId, revision.ParentRevisionId, revision.Author,
             revision.CreatedAt, revision.ContentHash, revision.Definition, input)
         {
             Parameters = parameters,
             Layout = revision.Layout,
-            SourceProvenance = revision.SourceProvenance
+            SourceProvenance = revision.SourceProvenance,
+            StartContext = startContext
         };
         var snapshot = new RunSnapshot(header, []);
         Validate(snapshot, header.RunId);
@@ -80,6 +86,8 @@ internal static class RunStoreRecords
         // This is immutable historical evidence. Do not reapply today's workflow validator to a
         // definition that was captured when the run was accepted; new runs are strictly validated
         // through WorkflowRevision.Create before they reach the store.
+        if (snapshot.Header.StartContext?.Check() is not null)
+            throw new InvalidDataException("Run start context is out of bounds.");
         var resolvedParameters = WorkflowParameters.Resolve(snapshot.Header.Definition, snapshot.Header.Parameters);
         if (resolvedParameters is null != (snapshot.Header.Parameters is null) ||
             resolvedParameters is not null && !resolvedParameters.SequenceEqual(snapshot.Header.Parameters!))

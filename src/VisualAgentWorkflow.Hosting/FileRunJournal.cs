@@ -6,7 +6,7 @@ using VisualAgentWorkflow.Core;
 namespace VisualAgentWorkflow.Hosting;
 
 /// <summary>Single-owner local development store. Atomic snapshot replacement, not a multi-worker production store.</summary>
-public sealed class FileRunJournal : IParameterizedWorkflowRunStore, IReadableWorkflowRunStore, ILocalRuntimeOwnershipStore
+public sealed class FileRunJournal : IStartContextWorkflowRunStore, IReadableWorkflowRunStore, ILocalRuntimeOwnershipStore
 {
     private static readonly ConcurrentDictionary<string, object> DirectoryGates = new(
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -28,8 +28,12 @@ public sealed class FileRunJournal : IParameterizedWorkflowRunStore, IReadableWo
         => Create(revision, input, null);
 
     public RunSnapshot Create(WorkflowRevision revision, string input, ImmutableSortedDictionary<string, string>? parameters)
+        => Create(revision, input, parameters, null);
+
+    public RunSnapshot Create(WorkflowRevision revision, string input, ImmutableSortedDictionary<string, string>? parameters,
+        WorkflowStartContext? startContext)
     {
-        var snapshot = RunStoreRecords.Create(revision, input, parameters);
+        var snapshot = RunStoreRecords.Create(revision, input, parameters, startContext);
         lock (gate) Publish(snapshot, overwrite: false);
         return snapshot;
     }

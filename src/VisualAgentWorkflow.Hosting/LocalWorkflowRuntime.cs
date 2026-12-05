@@ -128,8 +128,17 @@ public sealed class LocalWorkflowRuntime(IWorkflowRunStore journal, ILogger<Loca
     public Task<RunSnapshot> StartRevisionPausedAsync(WorkflowRevision revision, string input) =>
         StartRevisionWithParametersAsync(revision, input, null, startPaused: true);
 
-    public async Task<RunSnapshot> StartRevisionWithParametersAsync(WorkflowRevision revision, string input,
-        IReadOnlyDictionary<string, string>? parameters, bool startPaused = false)
+    public Task<RunSnapshot> StartRevisionWithParametersAsync(WorkflowRevision revision, string input,
+        IReadOnlyDictionary<string, string>? parameters, bool startPaused = false) =>
+        StartRevisionWithStartContextAsync(revision, input, parameters, null, startPaused);
+
+    /// <summary>
+    /// Starts a revision recording host-asserted operation-start provenance in the run header (Decision 0080).
+    /// A non-null <paramref name="startContext"/> requires a store implementing <see cref="IStartContextWorkflowRunStore"/>;
+    /// otherwise <see cref="NotSupportedException"/> is thrown before anything is admitted or written.
+    /// </summary>
+    public async Task<RunSnapshot> StartRevisionWithStartContextAsync(WorkflowRevision revision, string input,
+        IReadOnlyDictionary<string, string>? parameters, WorkflowStartContext? startContext, bool startPaused = false)
     {
         ArgumentNullException.ThrowIfNull(revision);
         ArgumentNullException.ThrowIfNull(input);
@@ -140,8 +149,14 @@ public sealed class LocalWorkflowRuntime(IWorkflowRunStore journal, ILogger<Loca
             throw new WorkflowWaitAdmissionException(waitIssues);
         if (resolved is not null && journal is not IParameterizedWorkflowRunStore)
             throw new NotSupportedException("The configured run store cannot persist workflow parameter evidence.");
+        if (startContext is not null)
+        {
+            if (journal is not IStartContextWorkflowRunStore)
+                throw new NotSupportedException("The configured run store cannot persist operation start context.");
+            if (startContext.Check() is { } startContextError) throw new ArgumentException(startContextError, nameof(startContext));
+        }
         await AdmitAsync(revision);
-        return StartRevision(revision, input, resolved, startPaused);
+        return StartRevision(revision, input, resolved, startPaused, startContext);
     }
 
     private async Task AdmitAsync(WorkflowRevision revision)
@@ -165,15 +180,18 @@ public sealed class LocalWorkflowRuntime(IWorkflowRunStore journal, ILogger<Loca
     }
 
     private RunSnapshot StartRevision(WorkflowRevision revision, string input,
-        System.Collections.Immutable.ImmutableSortedDictionary<string, string>? parameters, bool startPaused)
+        System.Collections.Immutable.ImmutableSortedDictionary<string, string>? parameters, bool startPaused,
+        WorkflowStartContext? startContext = null)
     {
         ArgumentNullException.ThrowIfNull(revision);
         ArgumentNullException.ThrowIfNull(input);
         lock (admission)
         {
-            var snapshot = parameters is null
-                ? journal.Create(revision, input)
-                : ((IParameterizedWorkflowRunStore)journal).Create(revision, input, parameters);
+            var snapshot = startContext is not null
+                ? ((IStartContextWorkflowRunStore)journal).Create(revision, input, parameters, startContext)
+                : parameters is null
+                    ? journal.Create(revision, input)
+                    : ((IParameterizedWorkflowRunStore)journal).Create(revision, input, parameters);
             var holdsWait = WorkflowWaitOptions.ContainsWait(revision.Definition);
             // Wait-capable runs are capped well below the admission limit so waiting cannot starve other work.
             var waitCapacityFull = holdsWait && ownedRuns.Values.Count(run => run.HoldsWaitCapacity) >= waitOptions.MaximumWaitingRuns;

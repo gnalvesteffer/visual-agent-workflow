@@ -25,7 +25,7 @@ public sealed class WorkflowOperationStartTests : IDisposable
             { ["input-output"] = new(new("input", "then"), new("output", "execute"), "execution") }.ToImmutableSortedDictionary(StringComparer.Ordinal)
         };
 
-    private static WorkflowInterfaceImplementationRevision Implementation()
+    internal static WorkflowInterfaceImplementationRevision Implementation()
     {
         var contract = WorkflowInterfaceRevision.Create(new WorkflowInterfaceDefinition("sample.api", "Sample", "Proof.",
             ImmutableSortedDictionary<string, WorkflowInterfaceOperation>.Empty
@@ -54,7 +54,7 @@ public sealed class WorkflowOperationStartTests : IDisposable
         }
     }
 
-    private static WorkflowStartRequest Request(WorkflowInterfaceImplementationRevision impl, string op, string fields) =>
+    internal static WorkflowStartRequest Request(WorkflowInterfaceImplementationRevision impl, string op, string fields) =>
         new(op, "sample.api", impl.Definition.Interface.RevisionId, fields);
 
     [Fact]
@@ -80,7 +80,10 @@ public sealed class WorkflowOperationStartTests : IDisposable
             Assert.Equal(pinRevision(impl, "echo"), a.Header.RevisionId);
             Assert.Equal(b.Events[^1].Data, a.Events[^1].Data);
             Assert.Equal(b.Events.Select(e => e.Kind), a.Events.Select(e => e.Kind));
-            Assert.DoesNotContain("alice", JsonSerializer.Serialize(a));
+            // The actor is a host-asserted header label (Decision 0080): in the header, never in events.
+            Assert.Equal("alice", a.Header.StartContext!.Actor);
+            Assert.Null(b.Header.StartContext);
+            Assert.DoesNotContain("alice", JsonSerializer.Serialize(a.Events));
         }
         finally { await runtime.StopAsync(CancellationToken.None); }
     }
