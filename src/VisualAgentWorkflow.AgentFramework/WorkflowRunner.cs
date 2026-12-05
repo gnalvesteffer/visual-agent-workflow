@@ -759,10 +759,10 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
     internal int SegmentedRunLoopEntries => Volatile.Read(ref segmentedRunLoopEntries);
 
     /// <summary>
-    /// Whether the definition holds a latent Wait. TODO(Decision 0081 increment 1): derive from <c>WaitConfiguration.Mode == "latent"</c>
-    /// once that member exists; until then no definition can author one, so the segmented loop is unreachable in production.
+    /// Whether the definition, or a pinned child it calls, holds a latent Wait (<c>WaitConfiguration.Mode == "latent"</c>, Decision 0081).
+    /// Validation refuses a latent Wait until increment 3, so in production the segmented loop is still unreachable.
     /// </summary>
-    internal static bool HasLatentWait(WorkflowDefinition definition) => false;
+    internal static bool HasLatentWait(WorkflowDefinition definition) => WorkflowLatentWaits.Contains(definition);
 
     /// <summary>
     /// Consumes the run's event stream as segments. With nothing parked there is exactly one segment, so this is the same
