@@ -163,11 +163,13 @@ public sealed class LatentWaitContractTests
     // ---- Gate: validator --------------------------------------------------------------------------------------------
 
     [Fact]
-    public void A_latent_wait_on_an_eligible_path_is_rejected_only_as_unavailable()
+    public void A_latent_wait_on_an_eligible_path_validates_and_no_unavailable_code_exists_any_more()
     {
-        Assert.Equal(["wait.mode.unavailable"], WaitCodes(Latent()));
-        var issue = Assert.Single(Issues(Latent()), candidate => candidate.Code == "wait.mode.unavailable");
-        Assert.Equal("nodes.wait.wait.mode", issue.Path);
+        // Increment 3 removed the inert rejection: an authored latent Wait on a linear Sequence output path is a valid definition.
+        Assert.Empty(WaitCodes(Latent()));
+        Assert.Empty(Issues(Latent()));
+        Assert.DoesNotContain(typeof(WorkflowLatentWaitCodes).GetFields(), field => field.GetRawConstantValue() as string == "wait.mode.unavailable");
+        Assert.Equal("wait.mode.unsupported", WorkflowLatentWaitCodes.Unsupported);
     }
 
     [Theory]
@@ -175,7 +177,7 @@ public sealed class LatentWaitContractTests
     [InlineData("Latent")]
     [InlineData("")]
     [InlineData(" latent")]
-    public void An_unknown_mode_value_is_rejected_with_the_invalid_code_and_is_not_unavailable(string mode)
+    public void An_unknown_mode_value_is_rejected_with_the_invalid_code(string mode)
     {
         var definition = Sequence(["wait", "t1"], ["t2"], mode);
         Assert.Equal(["wait.mode.invalid"], WaitCodes(definition));
@@ -191,28 +193,32 @@ public sealed class LatentWaitContractTests
     }
 
     [Fact]
-    public void A_latent_wait_is_never_strictly_serializable_publishable_or_packageable()
+    public void A_latent_wait_on_an_eligible_path_is_strictly_serializable_publishable_and_packageable_and_round_trips()
     {
         var latent = Latent();
-        Assert.Throws<ArgumentException>(() => WorkflowJson.Serialize(latent));
-        Assert.Throws<ArgumentException>(() => WorkflowJson.ComputeHash(latent));
-        Assert.Throws<ArgumentException>(() => WorkflowRevision.Create(latent, "author"));
-        Assert.Throws<ArgumentException>(() => WorkflowPackageJson.Serialize(latent, WorkflowLayout.Create(latent)));
-        var draft = WorkflowJson.SerializeDraft(latent);
-        Assert.Throws<ArgumentException>(() => WorkflowJson.Deserialize(draft));
+        var text = WorkflowJson.Serialize(latent);
+        Assert.Contains("\"mode\": \"latent\"", text, StringComparison.Ordinal);
+        Assert.Equal(WorkflowWaitModes.Latent, WorkflowJson.Deserialize(text).Nodes["wait"].Wait!.Mode);
+        Assert.Equal(WorkflowJson.ComputeHash(latent), WorkflowJson.ComputeHash(WorkflowJson.Deserialize(text)));
+        Assert.NotNull(WorkflowRevision.Create(latent, "author"));
+        var package = WorkflowPackageJson.Deserialize(WorkflowPackageJson.Serialize(latent, WorkflowLayout.Create(latent)));
+        Assert.Equal(WorkflowWaitModes.Latent, package.Definition.Nodes["wait"].Wait!.Mode);
+        // The strict form differs from the draft golden only by the strict envelope; the member itself is unchanged.
+        Assert.Equal(LatentDraftHash, WorkflowJson.ComputeDraftHash(latent));
     }
 
     [Fact]
-    public void Only_the_unavailable_code_is_draftable_and_invalid_modes_and_placements_are_not()
+    public void An_ineligible_or_invalid_latent_wait_is_still_refused_everywhere_and_is_not_draftable()
     {
-        Assert.True(WorkflowDraftEditing.HasOnlyDraftableIssues(Latent()));
-        Assert.NotNull(WorkflowJson.SerializeDraft(Latent()));
         var invalid = Sequence(["wait", "t1"], ["t2"], "eager");
         Assert.False(WorkflowDraftEditing.HasOnlyDraftableIssues(invalid));
         Assert.Throws<ArgumentException>(() => WorkflowJson.SerializeDraft(invalid));
+        Assert.Throws<ArgumentException>(() => WorkflowJson.Serialize(invalid));
         var topLevel = TopLevel(WorkflowWaitModes.Latent);
         Assert.False(WorkflowDraftEditing.HasOnlyDraftableIssues(topLevel));
         Assert.Throws<ArgumentException>(() => WorkflowJson.SerializeDraft(topLevel));
+        Assert.Throws<ArgumentException>(() => WorkflowRevision.Create(topLevel, "author"));
+        Assert.Throws<ArgumentException>(() => WorkflowPackageJson.Serialize(topLevel, WorkflowLayout.Create(topLevel)));
     }
 
     // ---- Gate: placement predicate ----------------------------------------------------------------------------------
@@ -291,7 +297,13 @@ public sealed class LatentWaitContractTests
 
     private sealed class LatentGate : IWorkflowLatentWaitGate
     {
+        private readonly InertLatentGate inner = new();
         public int MaximumConcurrentWaits => 4;
+        public Guid RegisterLatentWait(WorkflowWaitRequest request, CancellationToken cancellationToken) => inner.RegisterLatentWait(request, cancellationToken);
+        public WorkflowLatentHalt ReadQuiescentHalt() => inner.ReadQuiescentHalt();
+        public Task WhenLatentSignalAsync(CancellationToken cancellationToken) => inner.WhenLatentSignalAsync(cancellationToken);
+        public ValueTask ResumeLatentWaitAsync(Guid waitId, CancellationToken cancellationToken) => inner.ResumeLatentWaitAsync(waitId, cancellationToken);
+        public void SettleLatentWaits(WorkflowLatentSettlement reason) => inner.SettleLatentWaits(reason);
     }
 
     [Fact]
@@ -325,6 +337,43 @@ public sealed class LatentWaitContractTests
         };
         Assert.True(WorkflowLatentWaits.Contains(parent));
         Assert.False(WorkflowLatentWaits.CanRun(parent, new SerialOnlyGate()));
-        Assert.Contains(Issues(parent), issue => issue.Code == "wait.mode.unavailable" && issue.Path == "nodes.call.workflowCall.definition.nodes.wait.wait.mode");
+        Assert.Contains(Issues(parent), issue => issue.Code == WorkflowLatentWaitCodes.NotInSequence && issue.Path == "nodes.call.workflowCall.definition.nodes.wait.wait.mode");
+    }
+
+    // ---- Gate: the journal vocabulary is unchanged and older readers ignore the additive payload members ---------------------
+
+    [Fact]
+    public void The_latent_wait_adds_no_event_kind_and_no_unresolved_work_kind()
+    {
+        var waitKinds = typeof(ExecutionEventKinds).GetFields().Where(field => field.IsLiteral && field.GetRawConstantValue() is string value &&
+            value.StartsWith("wait.", StringComparison.Ordinal)).Select(field => (string)field.GetRawConstantValue()!).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(["wait.cancelled", "wait.elapsed", "wait.interrupted", "wait.requested"], waitKinds);
+        Assert.Equal(new[] { "Node", "Model", "Tool", "Approval" }, Enum.GetNames<UnresolvedWorkKind>());
+    }
+
+    [Fact]
+    public void An_older_reader_that_knows_only_the_wait_id_ignores_unknown_wait_payload_members_in_every_wait_event()
+    {
+        var waitId = Guid.NewGuid();
+        var invocation = Guid.NewGuid();
+        var definition = Latent();
+        var header = new RunHeader(Guid.NewGuid(), Guid.NewGuid(), null, "x", DateTimeOffset.UtcNow, WorkflowJson.ComputeHash(definition), definition, "in");
+        ExecutionEvent Event(long sequence, string kind, string? data = null) =>
+            new(header.RunId, header.RevisionId, sequence, DateTimeOffset.UtcNow, kind, "wait", invocation, Data: data);
+        var extra = "\"mode\":\"latent\",\"reason\":\"a sibling output failed\",\"someFutureMember\":{\"nested\":[1,2,3]}";
+        var started = Event(1, ExecutionEventKinds.NodeStarted);
+        var requested = Event(2, ExecutionEventKinds.WaitRequested, $"{{\"waitId\":\"{waitId}\",{extra}}}");
+
+        var unsettled = WorkflowWorkEvidence.Read(new RunSnapshot(header, [started, requested]));
+        Assert.Equal(2, unsettled.TotalUnresolvedWork);
+        Assert.Contains(unsettled.UnresolvedWork, work => work.CallId == waitId && work.NodeId == "wait" && work.State == UnresolvedWorkState.AwaitingOutcome);
+        Assert.False(unsettled.HasIncompleteCorrelation);
+        foreach (var settlement in new[] { ExecutionEventKinds.WaitElapsed, ExecutionEventKinds.WaitCancelled, ExecutionEventKinds.WaitInterrupted })
+        {
+            var settled = WorkflowWorkEvidence.Read(new RunSnapshot(header,
+                [started, requested, Event(3, settlement, $"{{\"waitId\":\"{waitId}\",{extra}}}"), Event(4, ExecutionEventKinds.NodeCompleted)]));
+            Assert.Equal(0, settled.TotalUnresolvedWork);
+            Assert.False(settled.HasIncompleteCorrelation);
+        }
     }
 }

@@ -1,21 +1,36 @@
 @namespace VisualAgentWorkflow.Blazor.Components
-@* Decision 0081 (2026-12-03): shown on a Sequence named by the shared Core predicate WorkflowWaitPlacement.SequencesWithWaitingOutputs.
-   Worded as current behaviour, not a permanent contract: a non-blocking Wait is under investigation. *@
-@if (Applies)
+@* Decision 0081 (2026-12-03, 2026-12-05): shown on a Sequence named by the shared Core predicates. WorkflowWaitPlacement.SequencesWithWaitingOutputs (a serial
+   Wait or a waiting call) says its outputs currently run one at a time; WorkflowWaitPlacement.SequencesWithLatentWaitingOutputs (only latent Waits) says its
+   outputs start together and a Wait yields. Neither is a permanent contract, and a latent Wait is not Delay parity. *@
+@if (Mode == SequenceOutputsMode.OneAtATime)
 {
     <p class="vaw-sequence-serial @(Detailed ? "is-detailed" : null)" role="note" data-sequence-outputs="one-at-a-time">
         <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 3h10M3 8h10M3 13h10" /><path d="m11 1.5 2 1.5-2 1.5M11 6.5l2 1.5-2 1.5M11 11.5l2 1.5-2 1.5" /></svg>
         <span><strong>Outputs currently run one at a time</strong>@(Detailed
-            ? " because an output contains a Wait. Each output starts after the previous one finishes. A non-blocking Wait that lets later outputs start sooner is under investigation."
+            ? " because an output contains a serial Wait. Each output starts after the previous one finishes. Set the Wait's mode to Latent to let sibling outputs run during the wait."
             : " · an output contains a Wait")</span>
+    </p>
+}
+else if (Mode == SequenceOutputsMode.Together)
+{
+    <p class="vaw-sequence-serial is-latent @(Detailed ? "is-detailed" : null)" role="note" data-sequence-outputs="together">
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2 4h5M2 8h5M2 12h5" /><path d="m9 2.5 4 1.5-4 1.5M9 6.5l4 1.5-4 1.5M9 10.5l4 1.5-4 1.5" /></svg>
+        <span><strong>Outputs start together; a Wait yields</strong>@(Detailed
+            ? ". A latent Wait lets sibling outputs run during the wait. The Wait resumes after sibling work halts; this is not Delay parity."
+            : " · an output contains a latent Wait")</span>
     </p>
 }
 
 @code {
+    private enum SequenceOutputsMode { None, OneAtATime, Together }
+
     [Parameter, EditorRequired] public WorkflowDefinition Definition { get; set; } = default!;
     [Parameter, EditorRequired] public string NodeId { get; set; } = default!;
     [Parameter] public bool Detailed { get; set; }
 
-    private bool Applies => Definition.Nodes.GetValueOrDefault(NodeId)?.Type == NodeTypes.Sequence &&
-        WorkflowWaitPlacement.RunsOutputsOneAtATime(Definition, NodeId);
+    private SequenceOutputsMode Mode =>
+        Definition.Nodes.GetValueOrDefault(NodeId)?.Type != NodeTypes.Sequence ? SequenceOutputsMode.None
+        : WorkflowWaitPlacement.RunsOutputsOneAtATime(Definition, NodeId) ? SequenceOutputsMode.OneAtATime
+        : WorkflowWaitPlacement.StartsOutputsTogetherWithYieldingWait(Definition, NodeId) ? SequenceOutputsMode.Together
+        : SequenceOutputsMode.None;
 }

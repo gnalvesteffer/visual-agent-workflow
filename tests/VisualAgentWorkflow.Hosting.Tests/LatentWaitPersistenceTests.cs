@@ -6,9 +6,10 @@ using Xunit;
 namespace VisualAgentWorkflow.Hosting.Tests;
 
 /// <summary>
-/// Decision 0081, 2026-12-05, latent Wait increment 1 (inert contract): a serial Wait definition keeps its content hash through the package,
-/// revision, file journal and SQLite paths with no <c>mode</c> member and no <c>latent-wait</c> reader row, and the latent form has a stable
-/// draft golden but can never reach a package, a revision or either store, because the validator rejects it with <c>wait.mode.unavailable</c>.
+/// Decision 0081, 2026-12-05, latent Wait increments 1 and 3: a serial Wait definition keeps its content hash through the package, revision, file
+/// journal and SQLite paths with no <c>mode</c> member and no <c>latent-wait</c> reader row. The latent form (which increment 3 made a valid,
+/// runnable definition) has a stable draft golden and a stable strict golden, and round-trips through the package, the file journal and SQLite with
+/// its <c>latent-wait</c> reader row, so the stored copy of a run hashes to what the author published.
 /// </summary>
 public sealed class LatentWaitPersistenceTests
 {
@@ -77,28 +78,63 @@ public sealed class LatentWaitPersistenceTests
         }
     }
 
+    private const string LatentStrictHash = "8127e348301dc25211db46132cb2bb3573fe51ce007bd7e3cdd973fe34740bc1"; // equals the draft golden: a valid draft and its strict form serialize identically
+
     [Fact]
-    public void The_latent_form_has_a_draft_golden_and_cannot_reach_a_package_a_revision_or_either_store()
+    public void The_latent_form_has_draft_and_strict_goldens_and_round_trips_through_package_file_journal_and_sqlite()
     {
         var latent = Graph(WorkflowWaitModes.Latent);
+        WorkflowValidator.ThrowIfInvalid(latent);
         Assert.Equal(LatentDraftHash, WorkflowJson.ComputeDraftHash(latent));
         var draft = WorkflowJson.SerializeDraft(latent);
         Assert.Contains("\"mode\": \"latent\"", draft, StringComparison.Ordinal);
         Assert.Equal(WorkflowWaitModes.Latent, WorkflowJson.DeserializeDraft(draft).Nodes["wait"].Wait!.Mode);
         Assert.Contains("latent-wait", WorkflowRequiredFeatures.Of(latent));
-        Assert.Contains(WorkflowValidator.Validate(latent), issue => issue.Code == WorkflowLatentWaitCodes.Unavailable);
+        Assert.Equal(LatentStrictHash, WorkflowJson.ComputeHash(latent));
+        // The latent and serial forms differ, so the member is part of the content identity.
+        Assert.NotEqual(SerialSequenceHash, WorkflowJson.ComputeHash(latent));
 
-        // No strict path accepts it, so no revision exists to hand to a journal or a store.
-        Assert.Throws<ArgumentException>(() => WorkflowRevision.Create(latent, "latent"));
-        Assert.Throws<ArgumentException>(() => WorkflowPackageJson.Serialize(latent, WorkflowLayout.Create(latent)));
-        Assert.Throws<ArgumentException>(() => WorkflowJson.Deserialize(draft));
+        var package = WorkflowPackageJson.Deserialize(WorkflowPackageJson.Serialize(latent, WorkflowLayout.Create(latent)));
+        Assert.Equal(LatentStrictHash, WorkflowJson.ComputeHash(package.Definition));
+        Assert.Equal(WorkflowWaitModes.Latent, package.Definition.Nodes["wait"].Wait!.Mode);
+        Assert.Contains("latent-wait", WorkflowRequiredFeatures.Of(package));
 
-        // A package written by a future build that carries the member is refused on load, not accepted.
+        var directory = Path.Combine(Path.GetTempPath(), "vaw-latent-wait-" + Guid.NewGuid());
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var revision = WorkflowRevision.Create(latent, "latent wait");
+            Assert.Equal(LatentStrictHash, revision.ContentHash);
+            var fileJournal = new FileRunJournal(Path.Combine(directory, "runs"));
+            var fileId = fileJournal.Create(revision, "{}").Header.RunId;
+            var fromFile = new FileRunJournal(Path.Combine(directory, "runs")).Get(fileId)!.Header.Definition;
+            Assert.Equal(LatentStrictHash, WorkflowJson.ComputeHash(fromFile));
+            Assert.Equal(WorkflowWaitModes.Latent, fromFile.Nodes["wait"].Wait!.Mode);
+            var sqlitePath = Path.Combine(directory, "runs.sqlite3");
+            var sqliteId = new SqliteWorkflowRunStore(sqlitePath).Create(revision, "{}").Header.RunId;
+            var fromSqlite = new SqliteWorkflowRunStore(sqlitePath).Get(sqliteId)!.Header.Definition;
+            Assert.Equal(LatentStrictHash, WorkflowJson.ComputeHash(fromSqlite));
+            Assert.Equal(WorkflowWaitModes.Latent, fromSqlite.Nodes["wait"].Wait!.Mode);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(directory, true);
+        }
+    }
+
+    [Fact]
+    public void An_unknown_mode_value_in_a_package_is_refused_on_load_and_a_non_sequence_latent_wait_is_never_publishable()
+    {
+        // A package carrying a mode this build does not know is refused, not accepted.
         var serial = Graph();
-        var packageText = WorkflowPackageJson.Serialize(serial, WorkflowLayout.Create(serial));
-        var tamperedNode = System.Text.Json.Nodes.JsonNode.Parse(packageText)!;
-        tamperedNode["definition"]!["nodes"]!["wait"]!["wait"]!["mode"] = "latent";
-        var tampered = tamperedNode.ToJsonString();
-        Assert.Contains("wait.mode.unavailable", Assert.ThrowsAny<ArgumentException>(() => WorkflowPackageJson.Deserialize(tampered)).Message, StringComparison.Ordinal);
+        var tamperedNode = System.Text.Json.Nodes.JsonNode.Parse(WorkflowPackageJson.Serialize(serial, WorkflowLayout.Create(serial)))!;
+        tamperedNode["definition"]!["nodes"]!["wait"]!["wait"]!["mode"] = "eager";
+        Assert.Contains("wait.mode.invalid", Assert.ThrowsAny<ArgumentException>(() => WorkflowPackageJson.Deserialize(tamperedNode.ToJsonString())).Message, StringComparison.Ordinal);
+        // A latent Wait off a Sequence output path has no valid form.
+        var misplaced = Graph(WorkflowWaitModes.Latent);
+        misplaced = misplaced with { ExecutionConnections = misplaced.ExecutionConnections!.Remove("sequence-wait").Remove("wait-t1")
+            .Add("sequence-t1", Exec("sequence", SequenceOutputLimits.PinId("first"), "t1", "execute")) };
+        Assert.Throws<ArgumentException>(() => WorkflowRevision.Create(misplaced, "misplaced"));
     }
 }

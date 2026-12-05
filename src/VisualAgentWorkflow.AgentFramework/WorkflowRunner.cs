@@ -411,6 +411,10 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         // Decision 0081: a Wait needs a host timer. Refuse before any event or side effect rather than failing mid-run.
         if (gate is not IWorkflowWaitGate && WorkflowWaitOptions.ContainsWait(revision.Definition))
             throw new InvalidOperationException(WaitUnsupportedMessage);
+        // Decision 0081, increment 3: a latent Wait needs a host that implements the latent coordinator, or the run is refused with a named code
+        // before any event or side effect. (A child definition is validated and run through this same entry with the same gate.)
+        if (gate is not IWorkflowLatentWaitGate && WorkflowLatentWaits.Contains(revision.Definition))
+            throw new InvalidOperationException(LatentWaitUnsupportedMessage);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(proofMaximumLoopPasses ?? 1);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(proofMaximumLoopEvidenceEvents ?? 1);
         // One run-level budget: the root creates it, child runs and the Sequence runtime inherit the same instance.
@@ -525,6 +529,15 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
             catch (ObjectDisposedException) { }
         }
 
+        // Decision 0081 increment 3: latent Waits exist only on the production Sequence route; anywhere else a latent Wait fails closed.
+        LatentWaitRuntime? latentRuntime = null;
+        if (LatentWaitNodeIds(revision.Definition) is { IsDefaultOrEmpty: false } latentNodeIds)
+        {
+            if (gate is not IWorkflowLatentWaitGate latentGate) throw new InvalidOperationException(LatentWaitUnsupportedMessage);
+            if (sequencePlan is null || rootCoordinatorProof is not null || bodyLocalSequenceBarrier is not null)
+                throw new InvalidOperationException($"{WorkflowLatentWaitCodes.NotInSequence}: a latent Wait runs only on a linear Sequence output path of the production Sequence runtime.");
+            latentRuntime = new LatentWaitRuntime(latentGate, latentNodeIds);
+        }
         var workflow = rootCoordinatorProof is not null ? null : sequencePlan is null
             ? BuildWorkflow(runId, revision, input, resolvedParameters, Emit, gate, rootRevision, workflowPath,
                 collaborationRuntime, variableStore, afterNodeStarted: afterNodeStarted,
@@ -540,7 +553,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 callScopeCancellation, afterNodeStarted, sequenceDispatchSession, dispatchAdmissionOwner,
                 abandon => abandonUnsettledSequenceOutputs = abandon, StartAbandonGrace,
                 abandonAfter => abandonSequenceOutputsAfterGrace = abandonAfter, sharedRunBudget,
-                activationFrameOwner, sequencePassScopeId);
+                activationFrameOwner, sequencePassScopeId, latentRuntime);
 
         if (emitRunLifecycle) await Emit(ExecutionEventKinds.Started);
         try
@@ -586,7 +599,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
             // Decision 0081 increment 2b: decided ONCE, before the run is registered and started. A definition the closure cannot fully inspect
             // fails closed to the segmented loop; a malformed one throws here, inside the run's try, with nothing started or registered.
 #pragma warning disable CS0618 // the runner itself is the one production reader of its seam
-            var useSegmentedRunLoop = ForceSegmentedRunLoop || latentWaitScan.MayContain(revision.Definition);
+            var useSegmentedRunLoop = ForceSegmentedRunLoop || latentRuntime is not null || latentWaitScan.MayContain(revision.Definition);
 #pragma warning restore CS0618
             var run = await execution.RunStreamingAsync(workflow!,
                 new GraphMessage(input, null, null, DataType: inputType,
@@ -614,7 +627,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
             if (useSegmentedRunLoop)
                 // Decision 0081 increment 2: a SEPARATE segment loop, selected only by a latent Wait (or the test seam). The
                 // post-loop invariants below stay one shared copy that runs once after the final segment.
-                (output, activationBreakOutput) = await ConsumeSegmentsAsync(run, observationCts.Token, cancellationToken);
+                (output, activationBreakOutput) = await ConsumeSegmentsAsync(run, observationCts.Token, cancellationToken, latentRuntime);
             else
             await foreach (var evt in run.WatchStreamAsync(observationCts.Token))
             {
@@ -821,21 +834,27 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
     /// selected outputs and leaves every post-stream invariant to the caller, which runs them once after the final segment.
     /// </summary>
     private async Task<(GraphMessage? Output, GraphMessage? ActivationBreakOutput)> ConsumeSegmentsAsync(
-        StreamingRun run, CancellationToken observationToken, CancellationToken cancellationToken)
+        StreamingRun run, CancellationToken observationToken, CancellationToken cancellationToken, LatentWaitRuntime? latent = null)
     {
         Interlocked.Increment(ref segmentedRunLoopEntries);
+        if (latent is not null)
+            // Decision 0081 increment 3 (c1 halt-then-send): one stream per halt; the loop claims due waits and sends only after a quiescent halt.
+            return await ConsumeLatentSegmentsAsync(latent,
+                () => run.WatchStreamAsync(blockOnPendingRequest: false, observationToken),
+                async () => await run.GetStatusAsync(), response => run.SendResponseAsync(response), observationToken, cancellationToken);
         return await ConsumeSegmentEventsAsync(run.WatchStreamAsync(observationToken), cancellationToken);
     }
 
     /// <summary>The segment loop's event handling over any event source. Internal so tests can drive it with a scripted stream.</summary>
     internal static async Task<(GraphMessage? Output, GraphMessage? ActivationBreakOutput)> ConsumeSegmentEventsAsync(
-        IAsyncEnumerable<WorkflowEvent> events, CancellationToken cancellationToken)
+        IAsyncEnumerable<WorkflowEvent> events, CancellationToken cancellationToken, Action<WorkflowEvent>? observe = null)
     {
         GraphMessage? output = null;
         GraphMessage? activationBreakOutput = null;
         await foreach (var evt in events)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            observe?.Invoke(evt);
             if (evt is WorkflowErrorEvent error)
                 throw new InvalidOperationException("Agent Framework execution failed.", error.Exception);
             if (evt is ExecutorFailedEvent failed)
@@ -2836,7 +2855,8 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         string? waitScopePrefix = null,
         Guid? waitCallInvocationId = null,
         LoopFeedbackSequenceBarrierProof? bodyLocalSequenceBarrier = null,
-        LatentWaitScan? latentWaitScan = null)
+        LatentWaitScan? latentWaitScan = null,
+        LatentWaitRuntime? latentWaits = null)
         // BuildWorkflow creates a fresh executor set for each run; these instances may process branch messages concurrently within that run.
         : Executor<GraphMessage, GraphMessage>(id, declareCrossRunShareable: true)
     {
@@ -3084,7 +3104,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 }
 
                 var completed = await HandleCoreAsync(received, Dispatch, cancellationToken,
-                    deferUnifiedJoinCommitToReceiverBatch: true);
+                    deferUnifiedJoinCommitToReceiverBatch: true, workflowContext: context);
                 if (dispatchAdmissionOwner is not null && ResolveContinuationTargets(completed) is { Count: > 0 } targets)
                     completed = completed with { DispatchTicketId = dispatchAdmissionOwner.Admit(targets, completed.ActivationFrame?.ScopeId ?? admissionScopeFallback) };
                 return completed;
@@ -3157,7 +3177,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
             CancellationToken cancellationToken,
             Func<WorkflowCallConfiguration, string, IReadOnlyDictionary<string, string>?, string?,
                 CancellationToken, Task<WorkflowExecutionResult>>? structuredProofWorkflowCall = null,
-            bool deferUnifiedJoinCommitToReceiverBatch = false)
+            bool deferUnifiedJoinCommitToReceiverBatch = false, IWorkflowContext? workflowContext = null)
         {
             var activeCollaborationRuntime = received.CollaborationRuntime ?? collaborationRuntime;
             using var activationScope = dataEvaluator?.EnterActivation(received.ActivationFrame);
@@ -3584,18 +3604,22 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 }
                 if (node.Type == NodeTypes.Wait)
                 {
-                    if (gate is not IWorkflowWaitGate waits) throw new InvalidOperationException(WaitUnsupportedMessage);
+                    var latentWait = latentWaits is not null && string.Equals(node.Wait?.Mode, WorkflowWaitModes.Latent, StringComparison.Ordinal);
+                    if (!latentWait && gate is not IWorkflowWaitGate) throw new InvalidOperationException(WaitUnsupportedMessage);
                     // Inside a Loop or For Each body only: the iteration and the same evidence scope the node's own events use. A child
                     // runner prefixes that with the scope of its call (Decision 0081, "Sub-workflow Wait"), exactly as the parent's recorder
                     // prefixes the child's own events, and names its call path so the host can find the owning definition.
                     var frameScope = received.ActivationFrame is null ? null : activeActivationFrame.Value?.ScopeId ?? scopeId;
-                    await waits.WaitAsync(new WorkflowWaitRequest(Id, invocation,
+                    var waitRequest = new WorkflowWaitRequest(Id, invocation,
                         TimeSpan.FromMilliseconds(node.Wait?.DurationMilliseconds ?? throw new InvalidOperationException("A Wait node requires a configured duration.")),
                         LoopIteration: received.ActivationFrame is null ? null : received.LoopIteration,
                         ScopeId: JoinScope(waitScopePrefix, frameScope),
                         WorkflowPath: workflowPath.IsEmpty ? null : workflowPath,
-                        CallInvocationId: workflowPath.IsEmpty ? null : waitCallInvocationId),
-                        cancellationToken);
+                        CallInvocationId: workflowPath.IsEmpty ? null : waitCallInvocationId);
+                    // Decision 0081 increment 3: a latent Wait parks and ends this handler; its continuation completes the node later.
+                    if (latentWait)
+                        return await ParkLatentWaitAsync(received, invocation, waitRequest, workflowContext, cancellationToken);
+                    await ((IWorkflowWaitGate)gate!).WaitAsync(waitRequest, cancellationToken);
                 }
                 var resultAvailable = received.HasValue;
                 if (node.Type is NodeTypes.WorkflowCall or NodeTypes.WorkflowInterfaceCall)
@@ -4109,6 +4133,70 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                             JsonSerializer.Serialize(new { reason = "The agent did not complete successfully." }));
                 }
                 await Emit(ExecutionEventKinds.NodeFailed, Id, invocation, null, "Node execution failed.");
+                throw;
+            }
+        }
+
+        private sealed record ParkedLatentWait(Guid WaitId, GraphMessage Received, Guid Invocation);
+
+        private readonly ConcurrentDictionary<string, ParkedLatentWait> parkedLatentWaits = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Decision 0081 increment 3 (c1): registers the wait with the host (which records <c>wait.requested</c> and starts a signal-only timer),
+        /// posts a wrapped request to this node's port and ends the handler. The node's completion is not recorded here. The returned message matches
+        /// no execution edge, so nothing is dispatched and no admission ticket is taken for a continuation.
+        /// </summary>
+        private async ValueTask<GraphMessage> ParkLatentWaitAsync(GraphMessage received, Guid invocation, WorkflowWaitRequest request,
+            IWorkflowContext? workflowContext, CancellationToken cancellationToken)
+        {
+            var runtime = latentWaits ?? throw new InvalidOperationException(LatentWaitUnsupportedMessage);
+            if (workflowContext is null) throw new InvalidOperationException("A latent Wait needs the workflow context of its handler.");
+            var waitId = runtime.Gate.RegisterLatentWait(request, cancellationToken);
+            var key = waitId.ToString("N");
+            runtime.RegisterParked(key, Id);
+            parkedLatentWaits[key] = new(waitId, received, invocation);
+            await workflowContext.SendMessageAsync(ExternalRequest.Create(runtime.PortFor(Id), new LatentWaitPortRequest(key), key), cancellationToken);
+            return new GraphMessage(string.Empty, Id, "latent.parked", HasValue: false, ActivationFrame: received.ActivationFrame,
+                SequenceLineage: received.SequenceLineage);
+        }
+
+        /// <summary>
+        /// The continuation behind a latent Wait's response edge: reacquires execution ownership (honouring pause and stop), records the node's
+        /// completion exactly as a serial Wait does, and returns the message that continues along the Wait's outgoing edges.
+        /// </summary>
+        internal async ValueTask<GraphMessage> ContinueLatentWaitAsync(ExternalResponse response, CancellationToken cancellationToken)
+        {
+            var runtime = latentWaits ?? throw new InvalidOperationException(LatentWaitUnsupportedMessage);
+            if (!parkedLatentWaits.TryRemove(response.RequestId, out var parked))
+                throw new InvalidOperationException("A latent wait response arrived that this Wait did not park.");
+            runtime.Consume(response.RequestId);
+            var received = parked.Received;
+            try
+            {
+                await runtime.Gate.ResumeLatentWaitAsync(parked.WaitId, cancellationToken);
+                using var activationScope = dataEvaluator?.EnterActivation(received.ActivationFrame);
+                using var eventActivationScope = EnterActivationFrame(received.ActivationFrame);
+                await Emit(ExecutionEventKinds.NodeCompleted, Id, parked.Invocation, null, received.Text);
+                var completed = new GraphMessage(received.Text, Id, "then", null, "string", received.LoopIteration,
+                    received.TerminationSignal, received.FailureSignal, received.ParallelActivationId, received.ParallelBranchId,
+                    received.ParallelForkNodeId, ParallelForkLineage: received.ParallelForkLineage, SequenceLineage: received.SequenceLineage,
+                    HasValue: received.HasValue, ActivationFrame: received.ActivationFrame, CollaborationRuntime: received.CollaborationRuntime);
+                if (dispatchAdmissionOwner is not null && ResolveContinuationTargets(completed) is { Count: > 0 } targets)
+                    completed = completed with { DispatchTicketId = dispatchAdmissionOwner.Admit(targets, completed.ActivationFrame?.ScopeId ?? admissionScopeFallback) };
+                return completed;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                if (recordSequenceTerminal is not null && received.SequenceLineage is { } lineage)
+                    await recordSequenceTerminal(lineage, SequenceTerminalState.Cancelled);
+                await Emit(ExecutionEventKinds.NodeCancelled, Id, parked.Invocation, null, "Node execution cancelled.");
+                throw;
+            }
+            catch
+            {
+                if (recordSequenceTerminal is not null && received.SequenceLineage is { } lineage)
+                    await recordSequenceTerminal(lineage, SequenceTerminalState.Failed);
+                await Emit(ExecutionEventKinds.NodeFailed, Id, parked.Invocation, null, "Node execution failed.");
                 throw;
             }
         }

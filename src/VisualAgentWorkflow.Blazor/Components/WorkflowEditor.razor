@@ -462,14 +462,23 @@
                     }
                     else if (node.Type == NodeTypes.Wait)
                     {
-                        <p>Holds the run for a fixed duration measured by the host on a monotonic clock, then continues. The run releases its execution slot while waiting. A restart or stop ends the wait and is never resumed. Legal on top-level paths, in a Loop or For Each body, in a sub-workflow, and on a straight Sequence output path of the root workflow (that Sequence's outputs then currently run one at a time); not in a Fork branch or a region nested in a Sequence output. The host rejects, and never shortens, a duration above its maximum.</p>
+                        <p>Holds the run for a fixed duration measured by the host on a monotonic clock, then continues. The run releases its execution slot while waiting. A restart or stop ends the wait and is never resumed. Legal on top-level paths, in a Loop or For Each body, in a sub-workflow, and on a straight Sequence output path of the root workflow; not in a Fork branch or a region nested in a Sequence output. A serial Wait makes that Sequence's outputs currently run one at a time. The host rejects, and never shortens, a duration above its maximum.</p>
                         @if (!ReadOnly)
                         {
                             <label>Duration (milliseconds, 1 to @WorkflowWaitLimits.MaximumDurationMilliseconds)
                                 <input type="number" inputmode="numeric" step="1" min="@WorkflowWaitLimits.MinimumDurationMilliseconds" max="@WorkflowWaitLimits.MaximumDurationMilliseconds" aria-label="Wait duration in milliseconds for @id" value="@(node.Wait?.DurationMilliseconds)" @onchange="args => WaitDuration(id, args)" disabled="@Disabled" />
                             </label>
+                            <label>Mode
+                                <select aria-label="Wait mode for @id" aria-describedby="wait-mode-help-@id" @onchange="args => WaitMode(id, args)" disabled="@Disabled">
+                                    <option value="serial" selected="@(node.Wait?.Mode is null)">Serial</option>
+                                    <option value="latent" selected="@(node.Wait?.Mode == WorkflowWaitModes.Latent)">Latent</option>
+                                </select>
+                            </label>
                         }
-                        else { <p>Duration: @(node.Wait?.DurationMilliseconds) ms</p> }
+                        else { <p>Duration: @(node.Wait?.DurationMilliseconds) ms · Mode: @(node.Wait?.Mode is null ? "Serial" : "Latent")</p> }
+                        <p id="wait-mode-help-@id" class="vaw-help" data-wait-mode-help="@(node.Wait?.Mode is null ? "serial" : "latent")">@(node.Wait?.Mode is null
+                            ? "Serial Wait holds the run's one-at-a-time outputs until it finishes. Latent Wait lets sibling outputs run during the wait. Resume waits for sibling work to halt; this is not Delay parity."
+                            : "Latent Wait lets sibling outputs run during the wait. Resume waits for sibling work to halt; this is not Delay parity. It runs in this process only: a restart or stop ends it, and it has no durable or checkpoint form.")</p>
                     }
                     else if (node.Type == NodeTypes.ParallelFork)
                     {
@@ -533,7 +542,7 @@
                             <button type="button" disabled="@(ChildExtraction is null || ReadOnly || Disabled)" aria-describedby="@(ChildExtraction is null ? "child-extraction-unavailable-inspector" : null)" @onclick="() => OpenChildExtractionDialog(id)">Extract to child workflow…</button>
                             @if (ChildExtraction is null) { <p id="child-extraction-unavailable-inspector" class="vaw-help">@ChildExtractionText.FolderProjectUnavailable</p> }
                         }
-                        @if (WorkflowWaitPlacement.RunsOutputsOneAtATime(Definition, id))
+                        @if (WorkflowWaitPlacement.RunsOutputsOneAtATime(Definition, id) || WorkflowWaitPlacement.StartsOutputsTogetherWithYieldingWait(Definition, id))
                         {
                             <SequenceOutputsNote Definition="Definition" NodeId="@id" Detailed="true" />
                         }
@@ -1536,7 +1545,14 @@
             error = "Enter a whole number of milliseconds.";
             return Task.CompletedTask;
         }
-        return Edit(() => GraphEditing.ReplaceNode(Definition, id, Definition.Nodes[id] with { Wait = new(milliseconds) }));
+        return Edit(() => GraphEditing.ReplaceNode(Definition, id, Definition.Nodes[id] with { Wait = (Definition.Nodes[id].Wait ?? new(milliseconds)) with { DurationMilliseconds = milliseconds } }));
+    }
+    private Task WaitMode(string id, ChangeEventArgs args)
+    {
+        // Serial is the absence of the member, so a serial Wait serializes exactly as it did before the mode existed.
+        var latent = string.Equals(args.Value?.ToString(), "latent", StringComparison.Ordinal);
+        var current = Definition.Nodes[id].Wait ?? new(1_000);
+        return Edit(() => GraphEditing.ReplaceNode(Definition, id, Definition.Nodes[id] with { Wait = current with { Mode = latent ? WorkflowWaitModes.Latent : null } }));
     }
     private Task ApprovalPrompt(string id, ChangeEventArgs args) => Edit(() => GraphEditing.ReplaceNode(Definition, id,
         Definition.Nodes[id] with { Approval = new(args.Value?.ToString() ?? "") }));

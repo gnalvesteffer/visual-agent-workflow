@@ -7,7 +7,7 @@ namespace VisualAgentWorkflow.Hosting;
 /// <summary>One process-owned continuation and sequenced journal writer. The framework still executes the graph.</summary>
 internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header, SemaphoreSlim executionSlot,
     TimeProvider? timeProvider = null, WorkflowWaitOptions? waitOptions = null, bool protectApprovalPayloads = false)
-    : IWorkflowFrameExecutionGate, IWorkflowApprovalGate, IWorkflowApprovalPayloadPolicy, IWorkflowWaitGate, IDisposable
+    : IWorkflowFrameExecutionGate, IWorkflowApprovalGate, IWorkflowApprovalPayloadPolicy, IWorkflowWaitGate, IWorkflowLatentWaitGate, IDisposable
 {
     /// <summary>Decision 0075 (experimental, default off): record approval requests with a commitment instead of the input.</summary>
     public bool ProtectApprovalPayloads { get; } = protectApprovalPayloads;
@@ -27,12 +27,59 @@ internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header,
     /// </summary>
     private readonly Dictionary<Guid, Action<string, string>> pendingWaits = [];
     /// <summary>
-    /// Internal limit on concurrently pending waits. The default of 1 keeps today's behavior (a second wait throws
-    /// "A wait is already pending."). No placement that can produce concurrent waits is enabled; a future slice raises this.
+    /// Limit on concurrently pending waits. A workflow with no latent Wait keeps today's limit of 1 (a second wait throws "A wait is already
+    /// pending."). A workflow with latent Waits derives it from the definition (the number of its top-level latent Waits, each of which can be
+    /// parked at most once), capped by <see cref="MaximumConcurrentWaits"/> (Decision 0081, 2026-12-05). A test may override it.
     /// </summary>
-    internal int ConcurrentWaitLimit { get; init; } = 1;
+    internal int ConcurrentWaitLimit
+    {
+        get => concurrentWaitLimitOverride ?? DerivedConcurrentWaitLimit();
+        init => concurrentWaitLimitOverride = value;
+    }
+    private readonly int? concurrentWaitLimitOverride;
+
+    /// <inheritdoc />
+    public int MaximumConcurrentWaits { get; init; } = WorkflowWaitLimits.MaximumConcurrentLatentWaits;
+
+    private int DerivedConcurrentWaitLimit()
+    {
+        var latent = header.Definition.Nodes?.Values.Count(node => node?.Type == NodeTypes.Wait &&
+            string.Equals(node.Wait?.Mode, WorkflowWaitModes.Latent, StringComparison.Ordinal)) ?? 0;
+        return latent == 0 ? 1 : Math.Max(1, Math.Min(latent, MaximumConcurrentWaits));
+    }
     private long cumulativeWaitMilliseconds;
     private readonly object gate = new();
+    /// <summary>Latent waits, parked or claimed and not yet resumed. Guarded by <see cref="gate"/>.</summary>
+    private readonly Dictionary<Guid, LatentWaitEntry> latentWaits = [];
+    /// <summary>Waits whose timer fired and that no halt has claimed yet, in firing order. Guarded by <see cref="gate"/>.</summary>
+    private readonly List<Guid> latentDue = [];
+    private TaskCompletionSource latentSignal = NewSignal();
+
+    private sealed class LatentWaitEntry(Guid id, WorkflowWaitRequest request, string? scopeAtRequest, CancellationTokenSource timerCancellation)
+    {
+        public Guid Id { get; } = id;
+        public WorkflowWaitRequest Request { get; } = request;
+        /// <summary>The scope recorded for THIS invocation when it parked; a shared field would be overwritten by a sibling.</summary>
+        public string? ScopeAtRequest { get; } = scopeAtRequest;
+        public CancellationTokenSource TimerCancellation { get; } = timerCancellation;
+        /// <summary>True once the halt has claimed the wait (settled <c>wait.elapsed</c>); the continuation then resumes it.</summary>
+        public bool Claimed { get; set; }
+    }
+
+    /// <summary>Test seam: the in-flight node count, read under the gate lock.</summary>
+    internal int InFlightNodesForTest { get { lock (gate) return inFlightNodes; } }
+
+    /// <summary>Test seam: whether this run currently holds the shared execution slot.</summary>
+    internal bool HoldsExecutionSlotForTest { get { lock (gate) return holdsExecutionSlot; } }
+
+    /// <summary>Test seam: the scope a latent wait recorded for its own invocation (never a shared field).</summary>
+    internal string? LatentScopeForTest(Guid waitId) { lock (gate) return latentWaits.TryGetValue(waitId, out var entry) ? entry.ScopeAtRequest : null; }
+
+    /// <summary>Test seam: waits whose timer fired and that no halt has claimed yet.</summary>
+    internal int DueLatentWaitsForTest { get { lock (gate) return latentDue.Count; } }
+
+    /// <summary>Test seam: parked (unsettled) latent waits.</summary>
+    internal int PendingLatentWaitsForTest { get { lock (gate) return pendingWaits.Count; } }
     private TaskCompletionSource resumed = NewSignal();
     private bool pauseRequested;
     private bool paused;
@@ -98,6 +145,7 @@ internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header,
             pauseRequested = false; paused = false;
             signal = resumed;
             resumed = NewSignal();
+            SignalLatent();
         }
         signal.TrySetResult();
     }
@@ -146,6 +194,7 @@ internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header,
         {
             if (disposed) return;
             cancellationRequested = true;
+            SignalLatent();
         }
         try { Cancellation.Cancel(); }
         catch (ObjectDisposedException) { /* Terminal cleanup won the race. */ }
@@ -403,6 +452,187 @@ internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header,
         lock (gate) { if (skipBreakpointOnce is { } skipped && skipped.NodeId == request.NodeId && skipped.ScopeId == scopeAtRequest) skipBreakpointOnce = null; }
     }
 
+    // ---- Latent Wait (Decision 0081, 2026-12-05, c1 halt-then-send) ------------------------------------------------------------
+
+    private const string LatentMode = "latent";
+
+    /// <inheritdoc />
+    public Guid RegisterLatentWait(WorkflowWaitRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var waitId = Guid.NewGuid();
+        var milliseconds = (long)request.Duration.TotalMilliseconds;
+        var timerCancellation = new CancellationTokenSource();
+        try
+        {
+            lock (gate)
+            {
+                RequireOwnedExecution();
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!TryFindWait(request, out var configured) || configured.DurationMilliseconds != milliseconds ||
+                    request.Duration != TimeSpan.FromMilliseconds(configured.DurationMilliseconds) ||
+                    !string.Equals(configured.Mode, WorkflowWaitModes.Latent, StringComparison.Ordinal))
+                    throw new InvalidOperationException("The latent wait request does not match the captured workflow.");
+                if (pendingWaits.Count >= ConcurrentWaitLimit) throw new InvalidOperationException("A wait is already pending.");
+                if (milliseconds < WorkflowWaitLimits.MinimumDurationMilliseconds || request.Duration > waits.MaximumWait)
+                    throw new InvalidOperationException("The wait exceeds the host per-wait maximum.");
+                if (cumulativeWaitMilliseconds + milliseconds > waits.CumulativeBudget.TotalMilliseconds)
+                    throw new InvalidOperationException("The wait exceeds the host per-run wait budget.");
+                // The timer only signals: it never touches the run. It exists before wait.requested is recorded.
+                var startTimestamp = clock.GetTimestamp();
+                var timer = Task.Delay(request.Duration, clock, timerCancellation.Token);
+                var bound = new
+                {
+                    perWaitMaximumMilliseconds = (long)waits.MaximumWait.TotalMilliseconds,
+                    cumulativeBudgetMilliseconds = (long)waits.CumulativeBudget.TotalMilliseconds,
+                    cumulativeRequestedMilliseconds = cumulativeWaitMilliseconds + milliseconds
+                };
+                var deadlineUtc = clock.GetUtcNow() + request.Duration;
+                RecordWait(ExecutionEventKinds.WaitRequested, WaitPayload(request, waitId, milliseconds,
+                    ("deadlineUtc", deadlineUtc), ("bound", bound), ("mode", LatentMode)), request);
+                cumulativeWaitMilliseconds += milliseconds;
+                latentWaits[waitId] = new LatentWaitEntry(waitId, request, request.ScopeId, timerCancellation);
+                pendingWaits[waitId] = (kind, reason) =>
+                {
+                    if (!pendingWaits.Remove(waitId)) return;
+                    latentDue.Remove(waitId);
+                    try { timerCancellation.Cancel(); } catch (ObjectDisposedException) { }
+                    // A claimed wait stays until its continuation resumes; a cancelled or interrupted one is gone.
+                    if (kind != ExecutionEventKinds.WaitElapsed) latentWaits.Remove(waitId);
+                    if (terminal) return;
+                    try
+                    {
+                        var elapsedMilliseconds = (long)clock.GetElapsedTime(startTimestamp).TotalMilliseconds;
+                        RecordWait(kind, WaitPayload(request, waitId, milliseconds,
+                            ("elapsedMilliseconds", elapsedMilliseconds), ("reason", reason), ("mode", LatentMode)), request);
+                    }
+                    catch (Exception error) when (error is not OutOfMemoryException) { }
+                };
+                _ = timer.ContinueWith(_ => OnLatentTimer(waitId), CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnRanToCompletion | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                // The in-flight count is NOT touched here. Sequence outputs share one lane count (a fan-out boundary moves it down and up again), so
+                // a Wait leaving it mid-superstep could release the slot and acknowledge a pause while a sibling is still executing. The single
+                // rebalance point is the quiescent halt (ReadQuiescentHalt), where nothing is executing; a boundary in a later superstep also
+                // acknowledges a pause once every handler of the previous superstep has ended.
+                waitingForNode = request.NodeId;
+            }
+            return waitId;
+        }
+        catch
+        {
+            lock (gate)
+            {
+                // A request that could not be registered never leaves a live timer or a half-registered entry.
+                if (!latentWaits.ContainsKey(waitId)) timerCancellation.Cancel();
+            }
+            throw;
+        }
+    }
+
+    private void OnLatentTimer(Guid waitId)
+    {
+        lock (gate)
+        {
+            if (!latentWaits.TryGetValue(waitId, out var entry) || entry.Claimed || !pendingWaits.ContainsKey(waitId)) return;
+            if (!latentDue.Contains(waitId)) latentDue.Add(waitId);
+            SignalLatent();
+        }
+    }
+
+    /// <summary>Wakes the run loop. Caller holds <see cref="gate"/>.</summary>
+    private void SignalLatent()
+    {
+        var signal = latentSignal;
+        latentSignal = NewSignal();
+        signal.TrySetResult();
+    }
+
+    /// <inheritdoc />
+    public WorkflowLatentHalt ReadQuiescentHalt()
+    {
+        lock (gate)
+        {
+            if (cancellationRequested || disposed || terminal)
+            {
+                // Stop, cancel and dispose claim first, and nothing is ever sent after them.
+                SettleParkedLatentWaits(cancellationRequested ? ExecutionEventKinds.WaitCancelled : ExecutionEventKinds.WaitInterrupted,
+                    cancellationRequested ? "The run was stopped or cancelled." : "The run's owner stopped while the wait was pending.");
+                return new([], 0, true);
+            }
+            // The single in-flight rebalance point: a halt means nothing is executing, but nodes that finished never decremented the count.
+            inFlightNodes = 0;
+            var due = new List<Guid>();
+            foreach (var id in latentDue.ToArray())
+            {
+                if (!pendingWaits.TryGetValue(id, out var settle) || !latentWaits.TryGetValue(id, out var entry) || entry.Claimed) continue;
+                entry.Claimed = true;
+                settle(ExecutionEventKinds.WaitElapsed, "The requested duration elapsed.");
+                due.Add(id);
+            }
+            latentDue.Clear();
+            var parked = latentWaits.Values.Count(entry => !entry.Claimed);
+            if (pauseRequested) AcknowledgePause(waitingForNode);
+            else if (due.Count == 0 && parked > 0) ReleaseExecutionSlot();
+            return new(due, parked, false);
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task WhenLatentSignalAsync(CancellationToken cancellationToken)
+    {
+        Task signal;
+        lock (gate)
+        {
+            if (latentDue.Count > 0 || cancellationRequested || disposed || terminal) return;
+            signal = latentSignal.Task;
+        }
+        await signal.WaitAsync(cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async ValueTask ResumeLatentWaitAsync(Guid waitId, CancellationToken cancellationToken)
+    {
+        LatentWaitEntry entry;
+        lock (gate)
+        {
+            if (!latentWaits.TryGetValue(waitId, out var found) || !found.Claimed)
+                throw new InvalidOperationException("The latent wait was not claimed by a halt.");
+            entry = found;
+        }
+        try
+        {
+            // The wait already left the in-flight count when it registered, so reacquiring does not release another node's count.
+            await WaitForBoundaryCoreAsync(entry.Request.NodeId, entry.ScopeAtRequest, evaluateBreakpoints: false, releasesInFlight: false, cancellationToken);
+        }
+        finally
+        {
+            lock (gate)
+            {
+                latentWaits.Remove(waitId);
+                if (skipBreakpointOnce is { } skipped && skipped.NodeId == entry.Request.NodeId && skipped.ScopeId == entry.ScopeAtRequest) skipBreakpointOnce = null;
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public void SettleLatentWaits(WorkflowLatentSettlement reason)
+    {
+        lock (gate)
+            SettleParkedLatentWaits(ExecutionEventKinds.WaitCancelled, reason switch
+            {
+                WorkflowLatentSettlement.Cancelled => "The run was stopped or cancelled.",
+                WorkflowLatentSettlement.SiblingFailed => "A sibling output failed before the wait elapsed.",
+                _ => "The run ended before the wait elapsed."
+            });
+    }
+
+    /// <summary>Settles every parked (unclaimed) latent wait. Caller holds <see cref="gate"/>. Each wait settles exactly once.</summary>
+    private void SettleParkedLatentWaits(string kind, string reason)
+    {
+        foreach (var id in latentWaits.Values.Where(entry => !entry.Claimed).Select(entry => entry.Id).ToArray())
+            if (pendingWaits.TryGetValue(id, out var settle)) settle(kind, reason);
+    }
+
     /// <summary>
     /// Resolves the Wait node a request names: a root node, or, when the request carries a call path, a node of the exact pinned child
     /// that path reaches. The path must resolve through call nodes the run captured, and the request's evidence scope must name those calls
@@ -531,6 +761,7 @@ internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header,
             // A wait still pending when the owner goes away is settled now, so a live journal never keeps an unsettled request.
             foreach (var settle in pendingWaits.Values.ToArray())
                 settle(ExecutionEventKinds.WaitInterrupted, "The run's owner stopped while the wait was pending.");
+            SignalLatent();
             ReleaseExecutionSlot();
             Cancellation.Dispose();
         }

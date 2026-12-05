@@ -838,7 +838,13 @@ public sealed class WaitNodeTests
 
     private sealed class LatentGateForMayContain : IWorkflowLatentWaitGate
     {
+        private readonly InertLatentGate inner = new();
         public int MaximumConcurrentWaits => 4;
+        public Guid RegisterLatentWait(WorkflowWaitRequest request, CancellationToken cancellationToken) => inner.RegisterLatentWait(request, cancellationToken);
+        public WorkflowLatentHalt ReadQuiescentHalt() => inner.ReadQuiescentHalt();
+        public Task WhenLatentSignalAsync(CancellationToken cancellationToken) => inner.WhenLatentSignalAsync(cancellationToken);
+        public ValueTask ResumeLatentWaitAsync(Guid waitId, CancellationToken cancellationToken) => inner.ResumeLatentWaitAsync(waitId, cancellationToken);
+        public void SettleLatentWaits(WorkflowLatentSettlement reason) => inner.SettleLatentWaits(reason);
     }
 
     /// <summary>Decision 0081 increment 2b: a child the closure cannot inspect may hold a latent Wait, so the latent predicate fails closed.</summary>
