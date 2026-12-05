@@ -750,6 +750,9 @@ public enum WorkflowLatentSettlement
 /// refuses to start one with <see cref="WorkflowLatentWaitCodes.Unsupported"/>. Timers only enqueue signals: the runner reads
 /// <see cref="ReadQuiescentHalt"/> only after a halt (nothing executing), and every claim is exactly-once. Resume waits for sibling work to halt;
 /// this is not Delay parity, and a latent wait has no durable form (a crash leaves <c>wait.requested</c> unsettled).
+/// A gate must set <see cref="WorkflowLatentHalt.Cancelled"/> when a stopping halt is a host cancel: a stop reported without it is treated as an owner dispose,
+/// so the run ends failed with its parked waits settled as interrupted (fail-safe, but not a cancelled run). A host cancel racing an owner dispose ends
+/// cancelled with the waits already settled as interrupted by the dispose.
 /// </summary>
 public interface IWorkflowLatentWaitGate
 {
