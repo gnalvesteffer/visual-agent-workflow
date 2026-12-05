@@ -41,11 +41,11 @@
         </div>
     </details>
 
-    <WorkflowGraphCanvas Definition="editor" Layout="layout" LayoutChanged="LayoutChanged" ConnectionRequested="Connect" ConnectionDisconnectRequested="Disconnect" DeleteNodeRequested="RemoveNode" SelectedNodeId="selectedNode" SelectedNodeIdChanged="SelectNode" EnableContextMenu="false" NodesLabel="Function graph nodes">
+    <WorkflowGraphCanvas @ref="canvas" Definition="editor" Layout="layout" LayoutChanged="LayoutChanged" ConnectionRequested="Connect" PinConnectRequested="OpenConnectPin" ConnectionDisconnectRequested="Disconnect" DeleteNodeRequested="RemoveNode" SelectedNodeId="selectedNode" SelectedNodeIdChanged="SelectNode" EnableContextMenu="false" NodesLabel="Function graph nodes">
         <ToolbarContent><span class="vaw-help">Pure dataflow · source saves create immutable revisions</span></ToolbarContent>
         <NodeLibrary>
             <h3>Function nodes</h3>
-            <p class="vaw-help">Add a node, then drag a wire between matching typed pins.</p>
+            <p class="vaw-help">Add a node, then drag a wire between matching typed pins, or focus a pin, press Enter and choose its counterpart.</p>
             <button type="button" class="vaw-secondary" @onclick="() => AddValueNode(NodeTypes.StringConstant)">String constant</button>
             <button type="button" class="vaw-secondary" @onclick="() => AddValueNode(NodeTypes.TextConcat)">Concatenate text</button>
             <button type="button" class="vaw-secondary" @onclick="() => AddValueNode(NodeTypes.StringEquals)">Compare strings</button>
@@ -99,6 +99,7 @@
             <button type="button" class="vaw-danger-quiet" @onclick="() => RemoveNode(nodeId)">Remove node</button>
         </NodeInspector>
     </WorkflowGraphCanvas>
+    <GraphConnectPinHost @ref="connectPins" Definition="editor" Layout="layout" Canvas="canvas" Connect="ConnectGuarded" Disconnect="DisconnectGuarded" />
 
     @if (!functionIssues.IsEmpty)
     {
@@ -333,17 +334,35 @@
         return Task.CompletedTask;
     }
 
+    private WorkflowGraphCanvas? canvas;
+    private GraphConnectPinHost? connectPins;
+
+    private Task OpenConnectPin(GraphPinReference pin) => connectPins?.OpenAtAsync(pin) ?? Task.CompletedTask;
+
+    /// <summary>The one guarded connect: pointer drag and the keyboard Connect pin dialog both end here; a refusal throws.</summary>
+    private Task ConnectGuarded((string SourceId, string SourcePort, string TargetId, string TargetPort) pins)
+    {
+        editor = GraphEditing.ConnectPins(editor, pins.SourceId, pins.SourcePort, pins.TargetId, pins.TargetPort); layout = layout.Reconcile(editor); error = null; MarkDirty();
+        return Task.CompletedTask;
+    }
+
+    private Task DisconnectGuarded(string connectionId)
+    {
+        editor = GraphEditing.Disconnect(editor, connectionId); layout = layout.Reconcile(editor); error = null; MarkDirty();
+        return Task.CompletedTask;
+    }
+
+    // A pointer refusal shows in the page alert and is rethrown so the canvas announces a failure instead of a connection.
     private Task Connect((string SourceId, string SourcePort, string TargetId, string TargetPort) pins)
     {
-        try { editor = GraphEditing.ConnectPins(editor, pins.SourceId, pins.SourcePort, pins.TargetId, pins.TargetPort); layout = layout.Reconcile(editor); error = null; MarkDirty(); }
-        catch (ArgumentException exception) { error = exception.Message; }
-        return Task.CompletedTask;
+        try { return ConnectGuarded(pins); }
+        catch (ArgumentException exception) { error = exception.Message; throw; }
     }
 
     private Task Disconnect(string connectionId)
     {
-        editor = GraphEditing.Disconnect(editor, connectionId); layout = layout.Reconcile(editor); error = null; MarkDirty();
-        return Task.CompletedTask;
+        try { return DisconnectGuarded(connectionId); }
+        catch (ArgumentException exception) { error = exception.Message; throw; }
     }
 
     private Task RemoveNode(string id)

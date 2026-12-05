@@ -89,6 +89,8 @@ public partial class WorkflowGraphCanvas
                 .Select(edge => new CanvasConnection($"execution:{edge.Key}", edge.Value, "execution")))
         : Definition.Connections.Select(edge => new CanvasConnection(edge.Key, edge.Value, "data"));
     private CanvasConnection? FindConnection(string? id) => id is null ? null : CanvasConnections.FirstOrDefault(edge => edge.Id == id);
+    /// <summary>The pins this canvas draws for a node, so a host surface (the Connect pin dialog) offers exactly the same set.</summary>
+    internal ImmutableArray<WorkflowPortDescriptor> PortsOf(NodeDefinition node) => Ports(node);
     private ImmutableArray<WorkflowPortDescriptor> Ports(NodeDefinition node) => PortResolver?.Invoke(node) ?? (WorkflowSchemaVersions.UsesExplicitGraph(Definition)
         ? WorkflowPorts.Explicit(node)
         : [.. WorkflowPorts.Inputs(node).Select(port => LegacyDataPort(port, WorkflowPortDirection.Input)),

@@ -1,5 +1,5 @@
 /* Component-scoped defaults. Public --vaw-color-* tokens inherit from the host. */
-:where(.vaw-studio, .vaw-designer, .vaw-viewer, .vaw-workflow-editor, .vaw-graph-editor) {
+:where(.vaw-studio, .vaw-designer, .vaw-viewer, .vaw-workflow-editor, .vaw-graph-editor, .vaw-connect-pin-dialog) {
     --vaw-canvas: var(--vaw-color-canvas, #17191f);
     --vaw-surface: var(--vaw-color-surface, #20232b);
     --vaw-control: var(--vaw-color-control, #2b303b);

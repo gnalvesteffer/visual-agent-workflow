@@ -1,0 +1,10 @@
+@using System.Collections.Immutable
+@using VisualAgentWorkflow.Core
+
+@if (nodeId is { } id && Definition.Nodes.ContainsKey(id))
+{
+    <ConnectPinDialog Open="true" NodeLabel="@NodeLabel(id)" Pins="Options(id)" SourceIndex="sourceIndex"
+        Targets="Targets(id)" TargetIndex="targetIndex" Wires="Wires(id)" Error="@error" Busy="busy"
+        SourceChanged="SourceChanged" TargetChanged="index => targetIndex = index"
+        Connect="ApplyConnect" Disconnect="ApplyDisconnect" Cancel="CancelAsync" />
+}
