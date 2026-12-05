@@ -4,9 +4,9 @@ using Xunit;
 namespace VisualAgentWorkflow.AgentFramework.Tests;
 
 /// <summary>
-/// Decision 0070, inline Sequence in For Each, increment 1: validation admits a correctly shaped marker so it can be edited, saved and
-/// packaged, but nothing runs it. Every run entry must refuse a marked definition with <c>foreach.sequence.entry</c>, including a revision
-/// that was rehydrated from storage without validation (so the publish-time refusal in <c>WorkflowRevision.Create</c> was skipped).
+/// Decision 0070, inline Sequence in For Each, increment 2: validation admits a correctly shaped marker, and a revision may be published or
+/// rehydrated from storage, but only the ordinary top-level runner entry with a nonzero abandon grace runs it. Every other entry (and the
+/// ordinary entry without a grace) refuses with <c>foreach.sequence.entry</c> before any event, including a rehydrated revision.
 /// </summary>
 public sealed class ForEachBodySequenceMarkerRefusalTests
 {
@@ -23,19 +23,18 @@ public sealed class ForEachBodySequenceMarkerRefusalTests
     private static WorkflowRevision Rehydrated(WorkflowDefinition definition) => WorkflowRevision.Rehydrate(Guid.NewGuid(), definition,
         "stored", null, DateTimeOffset.UtcNow, WorkflowJson.ComputeHash(definition));
 
-        [Fact]
-    public void The_marked_definition_is_valid_to_edit_but_cannot_become_a_revision()
+    [Fact]
+    public void The_marked_definition_is_valid_to_edit_and_publishes_while_the_unmarked_shape_is_still_a_plain_validation_failure()
     {
         var definition = Marked();
 
         Assert.Empty(WorkflowValidator.Validate(definition));
-        Assert.Contains(Code, Assert.Throws<ArgumentException>(() => WorkflowRevision.Create(definition, "author")).Message);
-        // Unmarked definitions are untouched: the same graph without the marker is still a plain validation failure, not an entry refusal.
+        Assert.NotNull(WorkflowRevision.Create(definition, "author"));
         Assert.DoesNotContain(Code, Assert.Throws<ArgumentException>(() => WorkflowRevision.Create(Marked(mark: false), "author")).Message);
     }
 
     [Fact]
-    public async Task Every_public_runner_entry_refuses_a_rehydrated_marked_revision_before_any_event()
+    public async Task Every_public_runner_entry_without_a_grace_refuses_a_rehydrated_marked_revision_before_any_event()
     {
         var revision = Rehydrated(Marked());
         var events = 0;
@@ -46,32 +45,55 @@ public sealed class ForEachBodySequenceMarkerRefusalTests
         Assert.Contains(Code, (await Assert.ThrowsAnyAsync<ArgumentException>(() => runner.ExecuteWithOutcomeAsync(Guid.NewGuid(), revision, "in", null, Count))).Message);
         // The internal body-local barrier seam and the proof seams share the same funnel and are refused too.
         Assert.Contains(Code, (await Assert.ThrowsAsync<ArgumentException>(() => runner.ExecuteBodyLocalSequenceBarrierProofAsync(Guid.NewGuid(), revision, "in", Count))).Message);
+        // With a grace the ordinary entry would run it, but the internal proof seams stay refused for a marked definition.
+        Assert.Contains(Code, (await Assert.ThrowsAsync<ArgumentException>(() => new WorkflowRunner() { SequenceAbandonGrace = TimeSpan.FromSeconds(1) }
+            .ExecuteBodyLocalSequenceBarrierProofAsync(Guid.NewGuid(), revision, "in", Count))).Message);
         Assert.Equal(0, events);
     }
 
     [Fact]
-    public void Checkpoint_admission_refuses_a_marked_definition_with_the_named_code()
+    public void Checkpoint_admission_refuses_a_marked_definition_with_the_named_code_ahead_of_the_allowlist()
     {
         Assert.Contains(Code, Assert.Throws<ArgumentException>(() => WorkflowRunner.ValidateCheckpointGraph(Marked(), allowLoopCheckpointRecovery: true,
             allowForEachCheckpointRecovery: true)).Message);
     }
 
     [Fact]
-    public async Task The_agent_executor_refuses_a_marked_revision_at_its_own_entry()
+    public async Task The_agent_executor_does_not_refuse_a_marked_revision_at_its_own_entry_because_the_run_entry_decides()
     {
+        // The executor runs inside a run whose entry already applied the rules; it only validates the definition, which admits the marker.
         var executor = new AgentNodeExecutor([], null!);
-        var invocation = new NodeInvocationContext(Guid.NewGuid(), Rehydrated(Marked()), "step-a", Guid.NewGuid(), (_, _) => ValueTask.CompletedTask);
+        var invocation = new NodeInvocationContext(Guid.NewGuid(), Rehydrated(Marked()), "agent-a", Guid.NewGuid(), (_, _) => ValueTask.CompletedTask);
 
-        Assert.Contains(Code, (await Assert.ThrowsAsync<ArgumentException>(() => executor.ExecuteAsync(invocation, "in"))).Message);
+        var error = await Record.ExceptionAsync(() => executor.ExecuteAsync(invocation, "in"));
+
+        Assert.DoesNotContain(Code, error?.Message ?? "");
     }
 
-    [Fact]
-    public void The_execution_refusal_names_the_node_and_member_and_leaves_unmarked_definitions_alone()
+    [Theory]
+    [InlineData(ForEachSequenceEntry.Ordinary, null, "nonzero abandon grace")]
+    [InlineData(ForEachSequenceEntry.Ordinary, 0, "nonzero abandon grace")]
+    [InlineData(ForEachSequenceEntry.Controlled, 5, "controlled runs")]
+    [InlineData(ForEachSequenceEntry.Checkpoint, 5, "checkpoint runs")]
+    [InlineData(ForEachSequenceEntry.Resume, 5, "resuming a run")]
+    [InlineData(ForEachSequenceEntry.ChildCall, 5, "child workflow run")]
+    [InlineData(ForEachSequenceEntry.Nested, 5, "top-level run")]
+    public void The_execution_refusal_names_the_node_and_the_reason_per_entry(ForEachSequenceEntry entry, int? graceSeconds, string reason)
     {
-        var refusal = Assert.IsType<ValidationIssue>(WorkflowValidator.ExecutionRefusal(Marked()));
+        var refusal = Assert.IsType<ValidationIssue>(WorkflowValidator.ExecutionRefusal(Marked(), entry, graceSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null));
 
         Assert.Equal(Code, refusal.Code);
         Assert.Equal("nodes.each.forEach", refusal.Path);
-        Assert.Null(WorkflowValidator.ExecutionRefusal(Marked(mark: false)));
+        Assert.Contains(reason, refusal.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(WorkflowValidator.ExecutionRefusal(Marked(mark: false), entry, null));
+    }
+
+    [Fact]
+    public void Only_the_ordinary_entry_with_a_nonzero_grace_may_run_a_marked_definition()
+    {
+        Assert.Null(WorkflowValidator.ExecutionRefusal(Marked(), ForEachSequenceEntry.Ordinary, TimeSpan.FromMilliseconds(1)));
+        Assert.NotNull(WorkflowValidator.ExecutionRefusal(Marked(), ForEachSequenceEntry.Ordinary));
+        Assert.NotNull(WorkflowValidator.ExecutionRefusal(Marked(), ForEachSequenceEntry.Ordinary, TimeSpan.Zero));
+        Assert.NotNull(WorkflowValidator.ExecutionRefusal(Marked(), ForEachSequenceEntry.Ordinary, TimeSpan.FromSeconds(-1)));
     }
 }

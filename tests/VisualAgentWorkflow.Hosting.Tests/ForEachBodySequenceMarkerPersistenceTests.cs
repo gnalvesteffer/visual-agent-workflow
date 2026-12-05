@@ -65,8 +65,8 @@ public sealed class ForEachBodySequenceMarkerPersistenceTests
         var package = WorkflowPackageJson.Deserialize(WorkflowPackageJson.Serialize(definition, WorkflowLayout.Create(definition)));
         Assert.Equal(Golden, WorkflowJson.ComputeHash(package.Definition));
         Assert.Contains("for-each-body-sequence", WorkflowRequiredFeatures.Of(package));
-        // Publishing is refused, so no revision, run or closure can carry the marker through the normal entries.
-        Assert.Contains("foreach.sequence.entry", Assert.Throws<ArgumentException>(() => WorkflowRevision.Create(definition, "author")).Message);
+        // Publishing is allowed (the run entry decides who may run it).
+        Assert.NotNull(WorkflowRevision.Create(definition, "author"));
 
         var directory = TempDirectory();
         try
@@ -133,5 +133,36 @@ public sealed class ForEachBodySequenceMarkerPersistenceTests
         var definition = (root["header"] ?? root)["definition"]!;
         Assert.True(definition["nodes"]!["each"]!.AsObject().Remove("forEach"));
         return root.ToJsonString();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_local_workflow_runtime_service_refuses_a_marked_revision_by_name_before_anything_is_written(bool withGrace)
+    {
+        // Decision 0070 increment 2: every service run is controlled (pause, step, breakpoints), which the narrow slice does not support, so the
+        // service refuses even with a nonzero host abandon grace, before it admits or writes anything.
+        var directory = TempDirectory();
+        try
+        {
+            var store = new FileRunJournal(directory);
+            using var runtime = withGrace
+                ? new LocalWorkflowRuntime(store, Microsoft.Extensions.Logging.Abstractions.NullLogger<LocalWorkflowRuntime>.Instance, null, null, null, null,
+                    new SequenceDrainOptions(TimeSpan.FromSeconds(1)))
+                : new LocalWorkflowRuntime(store, Microsoft.Extensions.Logging.Abstractions.NullLogger<LocalWorkflowRuntime>.Instance);
+            var revision = WorkflowRevision.Create(Marked(), "author");
+
+            var error = await Assert.ThrowsAsync<ArgumentException>(() => runtime.StartRevisionAsync(revision, "input"));
+            var paused = await Assert.ThrowsAsync<ArgumentException>(() => runtime.StartRevisionPausedAsync(revision, "input"));
+
+            Assert.Contains("foreach.sequence.entry", error.Message);
+            Assert.Contains("controlled runs", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("foreach.sequence.entry", paused.Message);
+            Assert.Empty(store.List());
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
     }
 }

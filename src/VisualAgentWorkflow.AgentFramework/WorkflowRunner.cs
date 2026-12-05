@@ -382,9 +382,23 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         ArgumentNullException.ThrowIfNull(record);
         if (runId == Guid.Empty) throw new ArgumentException("A run ID is required.", nameof(runId));
         if (input.Length > 16_384) throw new ArgumentException("Input exceeds 16,384 characters.", nameof(input));
-        // Inline Sequence in For Each, increment 1: every run entry (root, child call, controlled, checkpoint, proof seams) funnels here, and
-        // nothing runs a marked definition yet, whatever validation or internal-proof flags are set.
-        WorkflowValidator.ThrowIfExecutionRefused(revision.Definition);
+        // Inline Sequence in For Each (Decision 0070, increment 2): every run entry (root, child call, controlled, checkpoint, proof seams)
+        // funnels here, and applies the entry rules unconditionally, whatever validation or internal-proof flags are set. Only the ordinary
+        // top-level entry with a nonzero abandon grace may run a marked definition; the others are refused by name before any event.
+        var markedBodySequence = ForEachBodySequence.IsMarked(revision.Definition);
+        var internalProofEntry = activationFrame is not null || skipValidationForInternalProof || sequenceWorkflowCallProof ||
+            sequencePlan is not null || rootCoordinatorProof is not null || arrayIterationFeedbackProof is not null ||
+            proofBreakNodeIds is not null || sequencePassScopeId is not null || bodyLocalSequenceBarrierProof ||
+            ignoreWaitPlacementForProof || afterNodeStarted is not null || captureActivationBreak is not null;
+        WorkflowValidator.ThrowIfExecutionRefused(revision.Definition,
+            !workflowPath.IsDefaultOrEmpty ? ForEachSequenceEntry.ChildCall
+            : internalProofEntry ? ForEachSequenceEntry.Nested
+            : gate is not null ? ForEachSequenceEntry.Controlled
+            : ForEachSequenceEntry.Ordinary, SequenceAbandonGrace);
+        // A marked definition runs the body-local barrier on the ordinary dispatcher. Hung or token-ignoring work is a deliberate
+        // production outcome here (the grace abandons it and the run ends outcome-unknown), so outcome-unknown is always allowed.
+        if (markedBodySequence) allowOutcomeUnknown = true;
+        var usesBodyLocalBarrier = bodyLocalSequenceBarrierProof || markedBodySequence;
         if (bodyLocalSequenceBarrierProof)
         {
             // Decision 0070 slice (b) increment 3 (internal test seam only): public validation routes any Sequence graph to
@@ -418,7 +432,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         var sharedRunBudget = runBudget ?? new WorkflowRunBudget(proofMaximumLoopPasses, proofMaximumLoopEvidenceEvents);
         StructuredActivationGraphPlan? activationGraphPlan = null;
         LoopFeedbackSequenceBarrierProof? bodyLocalSequenceBarrier = null;
-        if (bodyLocalSequenceBarrierProof)
+        if (usesBodyLocalBarrier)
         {
             if (skipValidationForInternalProof || sequenceWorkflowCallProof || activationFrame is not null ||
                 sequencePlan is not null || rootCoordinatorProof is not null || sequencePassScopeId is not null)

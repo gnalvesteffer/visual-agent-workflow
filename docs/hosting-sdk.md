@@ -49,6 +49,10 @@ When the grace elapses after a failure or a host cancellation (the grace starts 
 
 Limits: a child workflow's own Sequence does not inherit the bound, and `CheckpointWorkflowHost` and the standalone service sample build their own runners and ignore it. `WorkflowRunner` itself exposes no public option yet. See [Decision 0070](decisions/0070-bounded-array-iteration-contract.md).
 
+### Inline Sequence in a For Each: host requirements
+
+A For Each carrying `forEach.bodySequence` (Decision 0070) runs only when the runner has a **nonzero** abandon grace; without one the run is refused by name (`foreach.sequence.entry`) before any event, because a hung executor would otherwise hold the whole run open. In this build only the public ordinary runner entries run it and the grace is an internal runner setting, so `LocalWorkflowRuntime` (every service run is controlled) and Studio refuse a marked definition even when `SequenceDrainOptions` is set; checkpoint hosts and child workflow runs refuse it too. A host that later runs it must **read reconciliation, not run status,** for an abandoned item: the run ends `run.outcome-unknown` and reconciliation reports `UnresolvedWork` (the abandoned Sequence output, the Agent node and its model call) with `CanResume` false. Rolling a host back across marked workflows is unsafe; see the [roadmap](roadmap.md) release note.
+
 ## Consumption and distribution contract
 
 Today, consume reviewed source using project references at a pinned repository commit and the committed SDK/package lockfiles. The sample is included in solution restore/build and CI verification. No Visual Agent Workflow package is published or declared stable by this milestone; do not assume the project assembly names identify available NuGet releases.
