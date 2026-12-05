@@ -1,0 +1,26 @@
+@using VisualAgentWorkflow.Blazor.Components
+@using VisualAgentWorkflow.Core
+
+@* Inspector for a Make object node inside a function body (Decision 0082, "Make inside function bodies"), shared by the project folder function
+   editor and the function library page. Scalar and scalar-array fields only: a function port declares no element shape, so the nested object and
+   list-of-objects kinds are not offered. The host owns the draft; each edit is one pure GraphFunctionObjectMakeEditing call whose refusal the host shows. *@
+@if (Function.Nodes.TryGetValue(NodeId, out var node) && node.Type == NodeTypes.ObjectMake)
+{
+    <JsonObjectShapeEditor Fields="@(node.ObjectMake is { Fields.IsDefault: false } shape ? shape.Fields : [])" AllowObject="false" AllowObjectList="false"
+                           KeyPrefix="@($"fmake:{NodeId}:")"
+                           EmptyHelp="This node has no fields, so it cannot make an object yet. Declare at least one field; each field becomes an input pin."
+                           DeclaredHelp="Each field is an input pin labeled by its display name; wire a value of the field's type into it. The output is one closed object with exactly these fields. A function body makes text, number, Boolean and scalar-list fields only. Renaming a field never breaks a wire; changing its type or removing it needs the pin unwired."
+                           Add="_ => EditFunction.InvokeAsync(function => GraphFunctionObjectMakeEditing.AddField(function, NodeId))"
+                           Remove="path => EditFunction.InvokeAsync(function => GraphFunctionObjectMakeEditing.RemoveField(function, NodeId, path[0]))"
+                           Move="move => EditFunction.InvokeAsync(function => GraphFunctionObjectMakeEditing.MoveField(function, NodeId, move.Path[0], move.Direction))"
+                           Rename="rename => EditFunction.InvokeAsync(function => GraphFunctionObjectMakeEditing.RenameField(function, NodeId, rename.Path[0], rename.Name))"
+                           ChangeType="change => EditFunction.InvokeAsync(function => GraphFunctionObjectMakeEditing.SetFieldType(function, NodeId, change.Path[0], change.Type, change.Element))"
+                           ChangeRequired="change => EditFunction.InvokeAsync(function => GraphFunctionObjectMakeEditing.SetFieldRequired(function, NodeId, change.Path[0], change.Required))" />
+    <p class="vaw-help">Wire the <strong>out</strong> pin to a shaped JSON Output, then use that Output's connected shape. A required field with no wire keeps the function a draft that cannot be saved.</p>
+}
+
+@code {
+    [Parameter, EditorRequired] public GraphFunctionDefinition Function { get; set; } = null!;
+    [Parameter, EditorRequired] public string NodeId { get; set; } = "";
+    [Parameter, EditorRequired] public EventCallback<Func<GraphFunctionDefinition, GraphFunctionDefinition>> EditFunction { get; set; }
+}

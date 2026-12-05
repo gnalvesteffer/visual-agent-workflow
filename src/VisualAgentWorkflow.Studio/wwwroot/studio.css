@@ -513,11 +513,14 @@
 .vaw-function-editor .vaw-canvas-viewport { block-size: min(50rem, 70vh); }
 .vaw-function-editor .vaw-provider-form-actions { padding: 0; }
 @container vaw-function-editor (max-width: 70rem) {
-    .vaw-function-editor .vaw-with-library.vaw-with-properties { grid-template-columns: 12rem minmax(0, 1fr); }
+    /* Three tracks for library, splitter and canvas: the grid holds five children, so a two-track template once squeezed the canvas into the library column. */
+    .vaw-function-editor .vaw-with-library.vaw-with-properties { grid-template-columns: var(--vaw-library-width, 12rem) .5rem minmax(0, 1fr); }
     .vaw-function-editor .vaw-with-library > .vaw-properties { grid-column: 1 / -1; border-inline-start: 1px solid var(--vaw-border); }
+    .vaw-function-editor .vaw-with-library > [data-pane-resizer="inspector"] { display: none; }
 }
 @container vaw-function-editor (max-width: 40rem) {
     .vaw-function-editor .vaw-with-library.vaw-with-properties { grid-template-columns: minmax(0, 1fr); }
+    .vaw-function-editor .vaw-pane-resizer-horizontal { display: none; }
     .vaw-function-editor .vaw-library-panel { max-block-size: 16rem; border-inline-end: 1px solid var(--vaw-border); }
     .vaw-function-editor .vaw-with-library > .vaw-properties { grid-column: auto; }
 }

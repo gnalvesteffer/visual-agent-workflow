@@ -25,6 +25,15 @@ public static partial class IssueLocation
         return dot < 0 ? name : $"{name} · {Member(node, rest[(dot + 1)..])}";
     }
 
+    private const string FunctionDefinitionPrefix = "graphFunction.definition.";
+
+    /// <summary>
+    /// The same display text for a graph-function validator path (<c>graphFunction.definition.nodes.&lt;id&gt;...</c>): the node by its label or kind name
+    /// and a Make object pin by the field's display name. <paramref name="draft"/> is the function editor's node draft; any other path is returned unchanged.
+    /// </summary>
+    public static string DescribeFunctionIssue(WorkflowDefinition draft, WorkflowLayout? layout, string path) =>
+        path.StartsWith(FunctionDefinitionPrefix + NodesPrefix, StringComparison.Ordinal) ? Describe(draft, layout, path[FunctionDefinitionPrefix.Length..]) : path;
+
     /// <summary>A Make object pin is keyed by a generated field ID; the author knows it by its display name.</summary>
     private static string Member(NodeDefinition node, string member) =>
         node.Type == NodeTypes.ObjectMake && member.StartsWith("inputs.", StringComparison.Ordinal) &&
