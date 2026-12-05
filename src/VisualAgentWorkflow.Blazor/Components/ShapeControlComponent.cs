@@ -49,12 +49,34 @@ public abstract class ShapeControlComponent : ComponentBase
     {
         if (pendingFocus is not { } key) return;
         pendingFocus = null;
+        await FocusControl(key);
+    }
+
+    /// <summary>Moves keyboard focus to the control carrying <c>data-shape-control</c> (or, with <paramref name="editField"/>, the field editor carrying <c>data-shape-edit</c>) <paramref name="key"/>.</summary>
+    protected internal async Task FocusControl(string key, bool editField = false)
+    {
         try
         {
-            var assetVersion = typeof(ShapeControlComponent).Assembly.ManifestModule.ModuleVersionId.ToString("N");
-            await using var module = await JavaScript.InvokeAsync<IJSObjectReference>("import", $"./_content/VisualAgentWorkflow.Blazor/tabInteractions.js?v={assetVersion}");
-            if (module is not null) await module.InvokeAsync<bool>("focusShapeControl", key);
+            await using var module = await ImportInteractions();
+            if (module is not null) await module.InvokeAsync<bool>(editField ? "focusShapeEdit" : "focusShapeControl", key);
         }
         catch (Exception exception) when (exception is JSException or InvalidOperationException or JSDisconnectedException) { }
+    }
+
+    /// <summary>True when the field editor carrying <c>data-shape-edit</c> <paramref name="key"/> holds keyboard focus now.</summary>
+    protected internal async Task<bool> HasFocus(string key)
+    {
+        try
+        {
+            await using var module = await ImportInteractions();
+            return module is not null && await module.InvokeAsync<bool>("shapeEditHasFocus", key);
+        }
+        catch (Exception exception) when (exception is JSException or InvalidOperationException or JSDisconnectedException) { return false; }
+    }
+
+    private async ValueTask<IJSObjectReference> ImportInteractions()
+    {
+        var assetVersion = typeof(ShapeControlComponent).Assembly.ManifestModule.ModuleVersionId.ToString("N");
+        return await JavaScript.InvokeAsync<IJSObjectReference>("import", $"./_content/VisualAgentWorkflow.Blazor/tabInteractions.js?v={assetVersion}");
     }
 }
