@@ -99,6 +99,43 @@ public sealed class ResilientRunListingTests : IDisposable
     }
 
     [Fact]
+    public void FileJournalGetFailsWithTheHashIdentityMismatchWhenTheHeaderDefinitionCarriesAnUnmappedMember()
+    {
+        var (journal, plain, bad) = FileFixture();
+        var error = Assert.Throws<InvalidDataException>(() => journal.Get(bad));
+        Assert.Equal("Run header identity/content mismatch.", error.Message);
+        Assert.NotNull(journal.Get(plain));
+    }
+
+    [Fact]
+    public void SqliteStoreGetFailsWithTheHashIdentityMismatchWhenTheHeaderDefinitionCarriesAnUnmappedMember()
+    {
+        var (store, plain, bad) = SqliteFixture();
+        var error = Assert.Throws<InvalidDataException>(() => store.Get(bad));
+        Assert.Equal("Run header identity/content mismatch.", error.Message);
+        Assert.NotNull(store.Get(plain));
+    }
+
+    [Fact]
+    public async Task HttpObserverRejectsARunWhoseDefinitionDoesNotMatchTheHeaderHashAndAcceptsTheUntouchedRun()
+    {
+        var (journal, plain, bad) = FileFixture();
+        string Body(Guid id) => File.ReadAllText(Path.Combine(directory, $"{id:D}.snapshot.json"));
+        using var http = new HttpClient(new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith(bad.ToString("D"), StringComparison.Ordinal) ? Body(bad) : Body(plain)))
+        { BaseAddress = new Uri("http://localhost/observation/") };
+        var observer = new HttpWorkflowRunObserver(http);
+        Assert.Equal(plain, (await observer.GetRunAsync(plain))!.Header.RunId);
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => observer.GetRunAsync(bad));
+        Assert.Equal("Invalid run identity, definition hash or event sequence.", error.Message);
+    }
+
+    private sealed class StubHandler(Func<HttpRequestMessage, string> body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body(request), System.Text.Encoding.UTF8, "application/json") });
+    }
+
+    [Fact]
     public void CorruptRunFilesAreReportedAsUnreadableWithoutRawContent()
     {
         var journal = new FileRunJournal(directory);
