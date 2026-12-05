@@ -479,6 +479,32 @@ public sealed class ConnectPinDialogTests
     }
 
     [Fact]
+    public async Task A_make_object_pin_is_named_with_the_displayed_nested_type_not_the_wire_type()
+    {
+        var shape = new JsonObjectShape([
+            new("name", "Name", "string", true),
+            new("address", "Address", "object", true) { Shape = new([new("street", "Street", "string", true)]) },
+            new("orders", "Orders", "array", false) { ElementShape = new([new("sku", "Sku", "string", true), new("qty", "Qty", "integer", false)]) }]);
+        var definition = new WorkflowDefinition(WorkflowSchemaVersions.UnifiedWorkflowGraph, "make", "input",
+            Dict<NodeDefinition>(("input", new(NodeTypes.Input, "1.0.0")), ("make", new(NodeTypes.ObjectMake, "1.0.0") { ObjectMake = shape }),
+                ("output", new(NodeTypes.Output, "1.0.0") { OutputDataType = "json" })),
+            Dict(("o", Edge("make", "out", "output", "in", "data"))))
+        { ExecutionConnections = Dict(("x", Edge("input", "then", "output", "execute", "execution"))) };
+        await using var rendered = await Render(definition, Layout(definition, ("make", 400, 100, null)));
+        var pins = PinItems(NodeHtml(await rendered.Settled(), "make")).Where(pin => Attribute(pin, "data-pin-direction") == "input").ToList();
+
+        Assert.Contains("Make object, input pin Address, object, not connected", pins.Select(pin => Attribute(pin, "aria-label")));
+        Assert.Contains("Make object, input pin Orders, list of objects (2 fields), not connected", pins.Select(pin => Attribute(pin, "aria-label")));
+        Assert.Contains("Make object, input pin Name, string, not connected", pins.Select(pin => Attribute(pin, "aria-label")));
+
+        // The dialog's own pin list reads the same type text as the canvas.
+        var options = ConnectPinChoices.Pins(definition, Ports, "make").Select(option => option.Label).ToList();
+        Assert.Contains("Address · object input", options);
+        Assert.Contains("Orders · list of objects (2 fields) input", options);
+        Assert.Contains("out · json output", options);
+    }
+
+    [Fact]
     public async Task A_pin_name_follows_an_edit_without_changing_the_roving_tab_stop()
     {
         var definition = Graph();

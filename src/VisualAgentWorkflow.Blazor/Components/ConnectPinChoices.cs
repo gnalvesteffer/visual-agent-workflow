@@ -58,7 +58,7 @@ internal static class ConnectPinChoices
         !definition.Nodes.TryGetValue(nodeId, out var node) ? [] :
         [.. ports(node).OrderBy(port => port.Direction == WorkflowPortDirection.Input ? 0 : 1).Select(port =>
             new ConnectPinOption(port.Id, port.Direction, port.DisplayName ?? port.Id,
-                $"{port.DisplayName ?? port.Id} · {port.DataType ?? "execution"} {(port.Direction == WorkflowPortDirection.Input ? "input" : "output")}"))];
+                $"{port.DisplayName ?? port.Id} · {WorkflowGraphCanvas.PortTypeText(node, port)} {(port.Direction == WorkflowPortDirection.Input ? "input" : "output")}"))];
 
     /// <summary>The counterpart pins <see cref="GraphEditing.CompatibleTargets"/> returns for the chosen pin, labelled with their risks.</summary>
     public static ImmutableArray<ConnectTargetOption> Targets(WorkflowDefinition definition, WorkflowLayout layout,

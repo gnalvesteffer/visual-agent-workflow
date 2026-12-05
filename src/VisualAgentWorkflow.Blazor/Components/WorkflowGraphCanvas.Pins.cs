@@ -97,7 +97,7 @@ public partial class WorkflowGraphCanvas
                 port.Direction == WorkflowPortDirection.Input ? WorkflowPortDirection.Output : WorkflowPortDirection.Input));
         var state = wires.IsEmpty ? "not connected"
             : $"connected to {string.Join(", ", others)}{(wires.Length > 3 ? $" and {wires.Length - 3} more" : "")}";
-        return $"{index.Names[nodeId]}, {DirectionWord(port.Direction)} pin {port.DisplayName ?? port.Id}, {port.DataType ?? "execution"}, {state}";
+        return $"{index.Names[nodeId]}, {DirectionWord(port.Direction)} pin {port.DisplayName ?? port.Id}, {(Definition.Nodes.TryGetValue(nodeId, out var node) ? PortTypeText(node, port) : port.DataType ?? "execution")}, {state}";
     }
 
     private bool TryPin(string nodeId, string portId, string direction, out GraphPinReference pin)
