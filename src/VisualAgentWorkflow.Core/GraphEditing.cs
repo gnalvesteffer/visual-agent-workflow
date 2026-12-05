@@ -749,7 +749,8 @@ public static partial class GraphEditing
         if (string.IsNullOrWhiteSpace(nodeId) || !definition.Nodes.TryGetValue(nodeId, out var node))
             throw new ArgumentException("Choose an existing node to duplicate.", nameof(nodeId));
 
-        var duplicated = AddUnconnectedNode(definition, node);
+        // The per-item Sequence marker belongs to the one iterator of a definition (Decision 0070): an unconnected copy is a second iterator and never carries it.
+        var duplicated = AddUnconnectedNode(definition, node.ForEach is null ? node : node with { ForEach = null });
         var newId = duplicated.Nodes.Keys.Except(definition.Nodes.Keys, StringComparer.Ordinal).Single();
         return new(duplicated, newId);
     }

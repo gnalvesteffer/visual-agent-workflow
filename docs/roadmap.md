@@ -406,7 +406,7 @@ serialization, publish and run still refuse it.
 absent), reader row `for-each-body-sequence`, and a marker-keyed validator carve-out with the negative
 cycle suite are implemented and tested. Nothing runs: the marked shape validates for editing, drafts and
 packages, while `WorkflowRevision.Create`, every runner entry, the Agent executor, the MCP broker and
-checkpoint admission refused it with `foreach.sequence.entry`. Studio does not write the marker, and
+checkpoint admission refused it with `foreach.sequence.entry`. At that point Studio did not write the marker (increment 3 below added it), and
 `foreach.sequence.unsupported` stays the state of an unmarked inline Sequence.
 
 **Inline Sequence in For Each, increment 2 (2026-12-05, runtime for the narrow slice):** a marked
@@ -423,7 +423,7 @@ item is abandoned and the run ends `run.outcome-unknown` with `RevokeUnstarted` 
 reconciliation reports `UnresolvedWork` (File and SQLite reopen tested for complete, fail, cancel and
 abandon). Limits: top-level only; one linear Sequence of 2 to 4 outputs; Agent (no tools), Reverse and
 Uppercase routes only; the grace is an internal runner setting, so no public host can run it yet and
-`LocalWorkflowRuntime` refused it until increment 2c below; no Studio authoring or per-pass playback (increment 3); no checkpoint,
+`LocalWorkflowRuntime` refused it until increment 2c below; no Studio authoring or per-pass playback until increment 3 below; no checkpoint,
 pause, MCP, approval, Wait or Fork routes. **Rollback hazard (release note):** a stored or published
 definition now carries `forEach` in its snapshot and run history; a strict older reader fails on the
 member (a File or SQLite hash mismatch, and a strict older `List()` throws), and run history of a marked
@@ -439,8 +439,25 @@ breakpoints and a paused start are refused with `foreach.sequence.control` (unpr
 refusals are `WorkflowExecutionRefusedException` (an `ArgumentException` subtype carrying the issue), which
 Studio's run endpoints and run dialog now show instead of the generic invalid-definition text. Studio reads
 `WorkflowStudio:SequenceAbandonGrace` (seconds, unset by default). Checkpoint, resume, child and public
-controlled runner entries stay refused. Studio still does not author the marker or play back per pass.
-Increment 3 (Studio authoring) is not started.
+controlled runner entries stay refused. Studio did not yet author the marker or play back per pass (built in increment 3 below).
+
+**Inline Sequence in For Each, increment 3 (2026-12-05, Studio authoring and per-item playback):** the For each
+inspector has **Run a Sequence once per item (experimental)**, off by default, which writes or clears the
+persisted marker through `GraphEditing.SetForEachBodySequence` (refused on a node that is not a For Each and
+on a graph the marker would not make valid, with the validator's wording; clearing is always allowed;
+`DuplicateNode` never copies the marker). The Problems row for `foreach.sequence.unsupported` offers
+**Enable per-item Sequence** only when the marked graph validates and keeps **Extract to child workflow…**;
+`.shape`, `.route`, `.budget` and `.entry` rows carry recovery guidance and **Turn off per-item Sequence**.
+The run viewer groups the marked Sequence's evidence per item (scope `each/N`) on the node card, inspector and
+in Loop activations, with each output's settlement; an abandoned output shows **Outcome unknown** with "read
+reconciliation, not run status". Studio's Settings page shows the host grace read-only (*Run host policy*) and
+how to set `WorkflowStudio:SequenceAbandonGrace`. **Release note (rollback hazard):** a workflow authored with
+this setting stores `forEach` in its definition and its run history holds pass-scoped Sequence events, so a
+strict older Studio or reader rejects them (File or SQLite hash mismatch, a strict older `List()` throws);
+do not roll back across them. **Limits:** one linear Sequence of 2 to 4 outputs with Agent (no tools), Reverse
+and Uppercase routes; a nonzero host grace is required; no pause, step, breakpoints, checkpoint, resume or
+pinned child; Studio cannot start a token-ignoring executor, so the abandoned-item view is verified from a
+recorded snapshot and render tests, not from a live abandon; accessibility is only keyboard-checked.
 
 **Progress:** ordinary execution and the private iterator proof now share the
 same serialized event writer for event construction, accepted sequence

@@ -416,6 +416,7 @@
 }
 .vaw-provider-settings :where(button:disabled) { cursor: not-allowed; opacity: .58; }
 
+.vaw-settings-section code { overflow-wrap: anywhere; }
 .vaw-settings-section { margin-block: .8rem; border: 1px solid var(--vaw-color-border); border-radius: .35rem; padding: .9rem clamp(.9rem, 1.6vw, 1.2rem); background: var(--vaw-color-surface); }
 .vaw-settings-section > .vaw-settings-section-heading { display: flex; align-items: start; justify-content: space-between; gap: 1rem; margin: -.9rem calc(-1 * clamp(.9rem, 1.6vw, 1.2rem) ) .8rem; border-block-end: 1px solid var(--vaw-color-border); padding: .8rem clamp(.9rem, 1.6vw, 1.2rem); }
 .vaw-settings-section > .vaw-settings-section-heading h2 { margin: 0; font-size: 1.08rem; font-weight: 620; }

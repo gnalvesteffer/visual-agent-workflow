@@ -114,6 +114,8 @@
         @if (formTestResult is { } testResult)
         { <p role="status" class="@(testResult.Succeeded ? "vaw-settings-status" : "vaw-error")">@testResult.Message</p> }
     </section>
+
+    <RunHostPolicy />
 </main>
 
 @code {

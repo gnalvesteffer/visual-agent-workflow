@@ -1,0 +1,25 @@
+@using VisualAgentWorkflow.Hosting
+@* Decision 0070 increment 3: read-only view of the host-wide Sequence abandon grace. It is configured by the host, never by a workflow author or run input. *@
+<section class="vaw-settings-section" aria-labelledby="run-host-policy-title" data-sequence-abandon-grace="@(Options.AbandonGrace is { } grace ? grace.TotalSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) : "unset")">
+    <div class="vaw-settings-section-heading">
+        <div>
+            <h2 id="run-host-policy-title">Run host policy</h2>
+            <p>Settings this Studio host applies to every run. A workflow cannot change them.</p>
+        </div>
+    </div>
+    <h3>Sequence abandon grace</h3>
+    @if (Options.AbandonGrace is { } seconds)
+    {
+        <p role="status"><strong>@seconds.TotalSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) seconds.</strong> A workflow that runs a Sequence once per item can start. An output that is still running when the grace ends is abandoned: its outcome is unknown, so read reconciliation, not run status.</p>
+    }
+    else
+    {
+        <p role="status"><strong>Not set.</strong> A workflow that runs a Sequence once per item is refused when a run starts, and the run dialog says why. Other workflows are unaffected.</p>
+    }
+    <p>Set <code>WorkflowStudio:SequenceAbandonGrace</code> to a number of seconds, then restart Studio. For example, set the environment variable <code>WorkflowStudio__SequenceAbandonGrace=30</code>, or add <code>"WorkflowStudio": { "SequenceAbandonGrace": 30 }</code> to appsettings. The value must be positive and at most 24 hours; an invalid value stops Studio at startup.</p>
+    <p class="vaw-provider-form-note">The grace also bounds how long a Sequence at the top level of any workflow waits for its in-flight outputs after a failure or cancellation. Abandoned work keeps running inside this process.</p>
+</section>
+
+@code {
+    [Inject] private SequenceDrainOptions Options { get; set; } = default!;
+}

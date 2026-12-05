@@ -883,7 +883,7 @@ public static class WorkflowValidator
                 entry.Value?.Type == NodeTypes.Loop && definition.SchemaVersion == WorkflowSchemaVersions.UnifiedWorkflowGraph))
                 Error(iterator.Type == NodeTypes.ForEach ? "foreach.sequence.unsupported" : "loop.sequence.unsupported", $"nodes.{iteratorId}",
                     iterator.Type == NodeTypes.ForEach
-                        ? "A For Each cannot contain a Sequence in this build, and a graph that contains a Sequence cannot also contain a For Each: ordered per-item dispatch is not supported inline. Put the per-item work in a pinned child workflow and call it from the For Each body (in Studio, use 'Extract to child workflow…' on this Problems row)."
+                        ? "A For Each cannot contain a Sequence in this build, and a graph that contains a Sequence cannot also contain a For Each: ordered per-item dispatch is not supported inline. Put the per-item work in a pinned child workflow and call it from the For Each body (in Studio, use 'Extract to child workflow…' on this Problems row). Alternatively mark the For Each to run one linear Sequence once per item (experimental; in Studio, 'Run a Sequence once per item' on the For each, which also needs a host abandon grace)."
                         : "A Loop cannot be in a graph that contains a Sequence. To repeat Sequence work, call a pinned child workflow that contains the Sequence from the Loop body.");
 
         if (WorkflowSchemaVersions.UsesExplicitGraph(definition))

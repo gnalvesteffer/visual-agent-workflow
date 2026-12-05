@@ -800,6 +800,7 @@
 .vaw-child-extraction-actions { align-items: center; }
 .vaw-child-extraction-consent { flex: 0 0 100%; max-inline-size: none; margin: 0; color: var(--vaw-text); overflow-wrap: anywhere; }
 .vaw-bottom-issues li .vaw-issue-action { grid-column: 2; justify-self: start; }
+.vaw-bottom-issues li .vaw-issue-guidance { grid-column: 2; color: var(--vaw-muted); font-size: .8125rem; max-inline-size: 75ch; }
 .vaw-child-extraction-dialog :where(input, small) { font-weight: 400; }
 .vaw-connect-pin-dialog select { inline-size: 100%; min-inline-size: 0; box-sizing: border-box; }
 .vaw-connect-pin-wires { display: grid; gap: var(--vaw-space-2); padding: var(--vaw-space-4) var(--vaw-space-5); border-block-start: 1px solid var(--vaw-border); }
@@ -828,3 +829,24 @@
     .vaw-pane-resizer { outline: 1px solid ButtonText; outline-offset: -1px; }
     .vaw-pane-resizer:focus-visible { outline: 2px solid Highlight; }
 }
+
+/* Inline For Each Sequence toggle (Decision 0070 increment 3). */
+.vaw-foreach-sequence { display: grid; gap: .35rem; margin: .5rem 0 0; padding: .5rem; border: 1px solid var(--vaw-border); border-radius: var(--vaw-control-radius); min-inline-size: 0; }
+.vaw-foreach-sequence legend { padding-inline: .25rem; font-size: .75rem; color: var(--vaw-muted); }
+.vaw-foreach-sequence-toggle { display: flex; align-items: flex-start; gap: .5rem; font-weight: 600; }
+.vaw-foreach-sequence-toggle input { margin-block-start: .2rem; flex: none; }
+.vaw-foreach-sequence .vaw-help { margin: 0; overflow-wrap: anywhere; }
+.vaw-foreach-sequence-problem strong { color: var(--vaw-warning); }
+
+/* Per-item playback of a marked For Each Sequence (Decision 0070 increment 3). An abandoned output is outcome-unknown, never plain failure. */
+.vaw-sequence-playback.is-per-item p { margin: 0; color: var(--vaw-muted); overflow-wrap: anywhere; }
+.vaw-sequence-playback.is-per-item p.vaw-sequence-unknown { color: var(--vaw-text); padding: .35rem .45rem; border: 1px dashed var(--vaw-warning); border-radius: var(--vaw-control-radius); }
+.vaw-sequence-playback.is-per-item p.vaw-sequence-unknown strong { color: var(--vaw-warning); }
+.vaw-sequence-passes { display: grid; gap: .3rem; margin: 0; padding: 0; list-style: none; }
+.vaw-sequence-pass { min-inline-size: 0; }
+.vaw-sequence-pass summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .5rem; }
+.vaw-sequence-pass summary code { color: var(--vaw-muted); font-size: .62rem; }
+.vaw-sequence-pass.is-outcome-unknown summary strong, .vaw-sequence-pass.is-failed summary strong { color: var(--vaw-text); }
+.vaw-sequence-path.is-abandoned { border-inline-start-color: var(--vaw-warning); border-inline-start-style: dashed; }
+.vaw-sequence-path.is-abandoned .vaw-sequence-path-state { color: var(--vaw-warning); font-weight: 600; }
+.vaw-loop-activation-sequence { margin: .25rem 0; }

@@ -465,8 +465,13 @@
                 @if (WorkflowValidator.Validate(definition) is { Length: > 0 } issues)
                 {
                     <ul class="vaw-bottom-issues">@for (var issueIndex = 0; issueIndex < issues.Length; issueIndex++) { var issue = issues[issueIndex]; <li @key="(issue.Path, issue.Code, issueIndex)"><strong title="@($"{issue.Code} · {issue.Path}")">@IssueLocation.Describe(definition, layout, issue.Path)</strong><span>@issue.Message</span>
+                        @if (ForEachSequenceGuidance.Recovery(issue.Code) is { } recovery) { <span class="vaw-issue-guidance" data-issue-guidance="@issue.Code">@recovery</span> }
+                        @if (issue.Code == "foreach.sequence.unsupported" && preview is null && PerItemSequenceCandidate(issue.Path) is { } candidateId)
+                        { <button type="button" class="vaw-issue-action" disabled="@busy" @onclick="() => SetPerItemSequence(candidateId, true)">Enable per-item Sequence</button> }
                         @if (issue.Code == "foreach.sequence.unsupported" && childExtraction is not null && preview is null && issue.Path.StartsWith("nodes.", StringComparison.Ordinal))
-                        { <button type="button" class="vaw-issue-action" disabled="@busy" @onclick="() => ExtractIssueToChild(issue.Path)">Extract to child workflow…</button> }</li> }</ul>
+                        { <button type="button" class="vaw-issue-action" disabled="@busy" @onclick="() => ExtractIssueToChild(issue.Path)">Extract to child workflow…</button> }
+                        @if (ForEachSequenceGuidance.Covers(issue.Code) && preview is null && MarkedForEachId() is { } markedId)
+                        { <button type="button" class="vaw-issue-action" disabled="@busy" @onclick="() => SetPerItemSequence(markedId, false)">Turn off per-item Sequence</button> }</li> }</ul>
                     <p class="vaw-help">Save this draft if needed; resolve every issue before running it.</p>
                 }
                 else { <p class="vaw-bottom-empty">No workflow issues. The current graph is valid for its schema.</p> }

@@ -1,0 +1,74 @@
+@namespace VisualAgentWorkflow.Blazor.Components
+@using VisualAgentWorkflow.Core
+@* Decision 0070 increment 3: per-item playback of a marked For Each's Sequence. Recorded evidence only; an abandoned output is outcome-unknown. *@
+@if (Passes.Count > 0)
+{
+    <section class="vaw-sequence-playback is-per-item @(Detailed ? "is-detailed" : null)" aria-label="Sequence per-item playback" data-sequence-passes="@Passes.Count">
+        <div class="vaw-sequence-playback-heading">
+            <strong>Sequence paths</strong>
+            <span class="vaw-sequence-playback-status">Per item</span>
+        </div>
+        <p>Runs once per item. @Summary</p>
+        @if (Passes.Any(pass => pass.HasUnknownOutcome))
+        {
+            <p class="vaw-sequence-unknown" role="note"><strong>Outcome unknown.</strong> @SequencePassEvidenceReader.UnknownOutcomeGuidance</p>
+        }
+        @if (Passes.Any(pass => pass.Snapshot is null))
+        {
+            <p class="vaw-sequence-unreadable" role="note">The recorded evidence for @(Passes.Count(pass => pass.Snapshot is null) == 1 ? "one item" : $"{Passes.Count(pass => pass.Snapshot is null)} items") could not be read as one complete run; open the event history for it.</p>
+        }
+        @if (Detailed)
+        {
+            <ol class="vaw-sequence-passes">
+                @foreach (var pass in Passes)
+                {
+                    <li @key="pass.ScopeId" class="vaw-sequence-pass is-@(SequencePassEvidenceReader.PassLabel(pass).Replace(' ', '-').ToLowerInvariant())">
+                        <details open="@(Passes.Count <= OpenAllUpTo || pass.Snapshot is null || pass.Snapshot.Status != "completed")">
+                            <summary><strong>@(pass.Item is { } item ? $"Item {item}" : pass.ScopeId)</strong> · @SequencePassEvidenceReader.PassLabel(pass) <code>@pass.ScopeId</code></summary>
+                            @if (pass.Snapshot is { } snapshot)
+                            {
+                                <ul>
+                                    @foreach (var output in snapshot.Outputs.OrderBy(output => output.Ordinal))
+                                    {
+                                        <li @key="output.OutputId" class="vaw-sequence-path is-@SequencePassEvidenceReader.CssState(output.State)">
+                                            <span class="vaw-sequence-path-label">@(Label(output.OutputId))</span>
+                                            <span class="vaw-sequence-path-state">@SequencePassEvidenceReader.OutputLabel(output.State)</span>
+                                            <code>@output.ConnectionId</code>
+                                        </li>
+                                    }
+                                </ul>
+                            }
+                        </details>
+                    </li>
+                }
+            </ol>
+        }
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired] public WorkflowDefinition Definition { get; set; } = default!;
+    [Parameter, EditorRequired] public IEnumerable<ExecutionEvent> Events { get; set; } = [];
+    [Parameter, EditorRequired] public string NodeId { get; set; } = default!;
+    [Parameter] public bool Detailed { get; set; }
+
+    /// <summary>Up to this many items the inspector lists every item's outputs open; beyond it only an item that did not complete opens itself.</summary>
+    private const int OpenAllUpTo = 6;
+
+    private IReadOnlyList<SequencePassRun> Passes { get; set; } = [];
+
+    protected override void OnParametersSet() => Passes = SequencePassEvidenceReader.Read(Definition, Events, NodeId);
+
+    private string Label(string outputId) => Definition.Nodes.GetValueOrDefault(NodeId)?.Sequence?.Outputs.FirstOrDefault(output => output.Id == outputId)?.Label ?? outputId;
+
+    private string Summary
+    {
+        get
+        {
+            var passes = Passes;
+            var counts = passes.GroupBy(SequencePassEvidenceReader.PassLabel).OrderBy(group => group.Key, StringComparer.Ordinal)
+                .Select(group => $"{group.Count()} {group.Key.ToLowerInvariant()}");
+            return $"{passes.Count} item{(passes.Count == 1 ? "" : "s")} recorded at this position: {string.Join(", ", counts)}.";
+        }
+    }
+}
