@@ -370,7 +370,7 @@ public sealed class DirectMcpExecutionTests
         Assert.Equal("number", recordedSum.RootElement.GetProperty("dataType").GetString());
     }
 
-    private static WorkflowDefinition Definition() => new(
+    internal static WorkflowDefinition Definition() => new(
         WorkflowSchemaVersions.DirectMcpGraph, "direct-mcp-runtime", "input",
         new Dictionary<string, NodeDefinition>
         {
@@ -432,7 +432,7 @@ public sealed class DirectMcpExecutionTests
         Assert.Equal(50000, arguments.RootElement.GetProperty("maxBytes").GetInt64());
     }
 
-    private sealed class CapturingApprovalGate : IWorkflowExecutionGate, IWorkflowApprovalGate
+    internal sealed class CapturingApprovalGate : IWorkflowExecutionGate, IWorkflowApprovalGate
     {
         public WorkflowApprovalAction? Action { get; private set; }
         public ValueTask WaitForBoundaryAsync(string? nextNodeId, CancellationToken cancellationToken) => ValueTask.CompletedTask;
@@ -444,7 +444,7 @@ public sealed class DirectMcpExecutionTests
         }
     }
 
-    private static WorkflowDefinition PinDefinition() => new(
+    internal static WorkflowDefinition PinDefinition() => new(
         WorkflowSchemaVersions.DirectMcpPinsGraph, "direct-mcp-pins-runtime", "input",
         new Dictionary<string, NodeDefinition>
         {
@@ -525,7 +525,7 @@ public sealed class DirectMcpExecutionTests
         };
     }
 
-    private sealed class RecordingBroker : INodeToolBroker
+    internal sealed class RecordingBroker : INodeToolBroker
     {
         public string? Input { get; private set; }
 

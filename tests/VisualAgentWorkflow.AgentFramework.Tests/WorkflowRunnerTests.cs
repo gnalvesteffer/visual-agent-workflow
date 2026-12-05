@@ -6,7 +6,7 @@ namespace VisualAgentWorkflow.AgentFramework.Tests;
 
 public class WorkflowRunnerTests
 {
-    private static WorkflowRevision Revision() => WorkflowRevision.Create(new("1.0", "demo", "input",
+    internal static WorkflowRevision Revision() => WorkflowRevision.Create(new("1.0", "demo", "input",
         new Dictionary<string, NodeDefinition>
         {
             ["input"] = new(NodeTypes.Input, "1.0.0"),
@@ -228,7 +228,7 @@ public class WorkflowRunnerTests
         Assert.Contains(events, evt => evt.Kind == ExecutionEventKinds.Failed);
     }
 
-    private static WorkflowDefinition NestedForkDefinition()
+    internal static WorkflowDefinition NestedForkDefinition()
     {
         var outerBranches = ImmutableArray.Create(
             new ParallelBranchDescriptor("research", "Research", "research-anchor"),
@@ -322,7 +322,7 @@ public class WorkflowRunnerTests
     private static ConnectionDefinition Execution(string sourceNode, string sourcePort, string targetNode, string targetPort) =>
         new(new(sourceNode, sourcePort), new(targetNode, targetPort), "execution");
 
-    private sealed class EchoNestedAgentExecutor : IAgentNodeExecutor
+    internal sealed class EchoNestedAgentExecutor : IAgentNodeExecutor
     {
         public Task<IReadOnlyList<AgentProviderDescriptor>> ListProvidersAsync() =>
             Task.FromResult<IReadOnlyList<AgentProviderDescriptor>>([new("test.nested-echo", "Nested echo", "test", true)]);
@@ -335,7 +335,7 @@ public class WorkflowRunnerTests
         }
     }
 
-    private sealed class NestedForkFailureAgentExecutor : IAgentNodeExecutor
+    internal sealed class NestedForkFailureAgentExecutor : IAgentNodeExecutor
     {
         public Task<IReadOnlyList<AgentProviderDescriptor>> ListProvidersAsync() =>
             Task.FromResult<IReadOnlyList<AgentProviderDescriptor>>([new("test.nested-echo", "Nested echo", "test", true)]);
@@ -350,7 +350,7 @@ public class WorkflowRunnerTests
         }
     }
 
-    private sealed class NestedForkCancellationAgentExecutor : IAgentNodeExecutor
+    internal sealed class NestedForkCancellationAgentExecutor : IAgentNodeExecutor
     {
         public TaskCompletionSource DeepBranchStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
