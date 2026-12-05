@@ -552,9 +552,17 @@ public static class WorkflowValidator
                 else
                     // A pin the field requires but no wire feeds is a draft state, never publishable. Extra, mistyped and doubled pins are refused
                     // by the connection checks (connection.port, data.degree) like any other node.
+                {
                     foreach (var field in node.ObjectMake!.Fields.Where(field => field.Required))
                         if (!definition.Connections.Values.Any(edge => edge?.Kind == "data" && edge.Target?.NodeId == id && edge.Target.PortId == field.Id))
                             Error(JsonObjectShapes.MakeMissingPinCode, $"nodes.{id}.inputs.{field.Id}", $"The required field '{field.Id}' has no wire; connect a value to its pin or make the field optional.");
+                    // A nested object or list pin takes a wire only from a source that guarantees a compatible shape: a make constructs a value,
+                    // so (unlike an Output) an unshaped json source is refused rather than checked at run time.
+                    foreach (var field in node.ObjectMake!.Fields.Where(field => JsonObjectShapes.IsObjectField(field) || JsonObjectShapes.IsObjectListField(field)))
+                        if (definition.Connections.Values.FirstOrDefault(edge => edge?.Kind == "data" && edge.Target?.NodeId == id && edge.Target.PortId == field.Id) is { } pinWire &&
+                            CheckMakePinSource(definition, field, pinWire.Source) is { } pinProblem)
+                            Error(pinProblem.Code, $"nodes.{id}.inputs.{field.Id}", pinProblem.Message);
+                }
             }
             else if (node.ObjectMake is not null)
                 Error("object.make.unexpected", $"nodes.{id}.objectMake", "Only object make nodes may declare a make shape.");
@@ -3233,6 +3241,29 @@ public static class WorkflowValidator
     private static bool ValidBinding(ToolBindingRequest tool) =>
         !string.IsNullOrWhiteSpace(tool.BindingId) && tool.BindingId.Length <= 128 &&
         ValidHash(tool.ContractHash) && (tool.DescriptionHash is null || ValidHash(tool.DescriptionHash));
+
+    /// <summary>
+    /// The problem with the source wired into a nested-object or list-of-objects make pin, or null. An object pin needs <c>SourceShape</c> to be
+    /// compatible with the field's shape; a list pin needs a get that carries an item shape equal to the field's element shape.
+    /// </summary>
+    private static JsonObjectShapes.ShapeProblem? CheckMakePinSource(WorkflowDefinition definition, JsonObjectFieldShape field, PortReference source)
+    {
+        const string Guidance = "read it with a Get of a shaped Input or connect a shaped Input, child Output or Make object";
+        if (JsonObjectShapes.IsObjectField(field))
+        {
+            if (JsonObjectShapes.SourceShape(definition, source) is not { } provided)
+                return new(JsonObjectShapes.MakePinShapeCode, $"Field '{field.Id}' is a nested object and its pin needs a source that declares a shape; {Guidance}. Project and merge results carry no shape.");
+            return JsonObjectShapes.CheckCompatible(provided, field.Shape!) is { } mismatch
+                ? new("object.shape.incompatible", $"The connected source shape is not compatible with the nested object '{field.Id}'. {mismatch}")
+                : null;
+        }
+        if (source.PortId != "out" || !definition.Nodes.TryGetValue(source.NodeId, out var sourceNode) ||
+            sourceNode is not { Type: NodeTypes.ObjectGet, ObjectGet: { ItemShape: { } itemShape, Path: null, DataType: WorkflowDataTypes.JsonArray } })
+            return new(JsonObjectShapes.MakePinShapeCode, $"Field '{field.Id}' is a list of objects and its pin needs a Get of a shaped list that carries its item shape; connect a Get of an array of objects.");
+        return field.ElementShape!.Equals(itemShape)
+            ? null
+            : new("object.shape.incompatible", $"The item shape of the connected get does not match the element shape of the list of objects '{field.Id}'. The make field and the get must declare the same fields, names and order.");
+    }
 
     private static JsonObjectShape? IncomingShape(WorkflowDefinition definition, string nodeId, string portId) =>
         definition.Connections.Values.FirstOrDefault(edge => edge?.Kind == "data" && edge.Target?.NodeId == nodeId && edge.Target.PortId == portId) is { } incoming

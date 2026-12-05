@@ -2420,8 +2420,8 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
             HashSet<(string NodeId, string PortId)> active)
         {
             var shape = JsonObjectShapes.SourceShape(definition, new PortReference(nodeId, "out"))
-                ?? throw new GraphDataEvaluationException(nodeId, "Object make requires a shape of scalar and scalar-array fields.",
-                    new InvalidOperationException("The make declares no assemblable shape."));
+                ?? throw new GraphDataEvaluationException(nodeId, "Object make requires a well-formed shape.",
+                    new InvalidOperationException("The make declares no well-formed shape."));
             var values = new Dictionary<string, object?>(StringComparer.Ordinal);
             foreach (var field in shape.Fields)
             {

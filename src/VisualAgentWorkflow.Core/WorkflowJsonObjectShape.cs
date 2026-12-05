@@ -101,25 +101,36 @@ public static class JsonObjectShapes
 
     /// <summary>Named validator codes for a typed <c>core.object.make</c> (Decision 0082, typed make).</summary>
     public const string MakeConfigurationCode = "object.make.configuration";
-    /// <summary>A make declared an object field (or a field with a nested shape); a make assembles scalar and scalar-array fields only.</summary>
+    /// <summary>
+    /// Retired: builds that predate nested make pins refuse an object field with this code. Kept so a test can name the refusal an older build
+    /// reports for the current content; this build never reports it.
+    /// </summary>
     public const string MakeNestedCode = "object.make.shape.nested";
-    /// <summary>A make declared an array-of-objects field (an element shape).</summary>
+    /// <summary>Retired like <see cref="MakeNestedCode"/>: the refusal of an array-of-objects field by a build that predates list pins.</summary>
     public const string MakeElementsCode = "object.make.shape.elements";
+    /// <summary>
+    /// The source wired into a nested-object or list-of-objects pin does not guarantee a shape (an unshaped json source such as project or merge,
+    /// or an <c>array&lt;json&gt;</c> that is not a get carrying its item shape). Deliberately stricter than the Output rule: a make constructs.
+    /// </summary>
+    public const string MakePinShapeCode = "object.make.pin.shape";
     /// <summary>A required field's input pin has no wire; a draftable state that is never publishable.</summary>
     public const string MakeMissingPinCode = "object.make.pin.missing";
     /// <summary>A function body declared a make node; make is a workflow-graph node.</summary>
     public const string MakeFunctionCode = "function.object.make.unsupported";
 
     /// <summary>
-    /// The wire type of the input pin a make node exposes for <paramref name="field"/>: the scalar type, or <c>array&lt;T&gt;</c> for a
-    /// scalar-array field. Null for a field a make cannot assemble (an object field, an array of objects or a malformed field).
+    /// The wire type of the input pin a make node exposes for <paramref name="field"/>: the scalar type, <c>array&lt;T&gt;</c> for a
+    /// scalar-array field, <c>json</c> for a nested object field and <c>array&lt;json&gt;</c> for an array of objects. Null for a malformed field.
     /// </summary>
     public static string? MakeWireType(JsonObjectFieldShape? field) =>
-        field is null || field.Shape is not null || field.ElementShape is not null ? null :
+        field is null ? null :
+        IsObjectField(field) && field.Element is null && field.ElementShape is null ? WorkflowDataTypes.Json :
+        IsObjectListField(field) && field.Shape is null ? WorkflowDataTypes.JsonArray :
+        field.Shape is not null || field.ElementShape is not null ? null :
         IsFieldType(field.Type) && field.Element is null ? field.Type :
         IsArrayField(field) ? WorkflowDataTypes.ArrayOf(field.Element!) : null;
 
-    /// <summary>The input pins of a make node: one per field the make can assemble, keyed by field ID, in declaration order. Empty without a shape.</summary>
+    /// <summary>The input pins of a make node: one per well-formed field, keyed by field ID, in declaration order. Empty without a shape.</summary>
     public static ImmutableArray<WorkflowPort> MakePins(JsonObjectShape? shape) =>
         shape is { Fields.IsDefault: false }
             ? [.. shape.Fields.Where(field => field is { Id.Length: > 0 }).GroupBy(field => field.Id, StringComparer.Ordinal).Select(group => group.First())
@@ -127,21 +138,14 @@ public static class JsonObjectShapes
             : [];
 
     /// <summary>
-    /// The first problem that keeps <paramref name="shape"/> from being the shape of a make node: an object field and an array of objects
-    /// (named codes), or any generic structural problem of the shape. Null when a make can assemble every field.
+    /// The first problem that keeps <paramref name="shape"/> from being the shape of a make node: a missing shape, or any structural problem of
+    /// the shape (including its depth rules: one nested level, element shapes only at the top level, no object or list inside an element shape).
+    /// Null when a make can assemble every field.
     /// </summary>
-    public static ShapeProblem? CheckMakeShape(JsonObjectShape? shape)
-    {
-        if (shape is null || shape.Fields.IsDefault) return new(MakeConfigurationCode, "Declare the fields this make assembles; a make requires 1 to 32 scalar or scalar-array fields.");
-        foreach (var field in shape.Fields.Where(field => field is not null))
-        {
-            if (field.ElementShape is not null)
-                return new(MakeElementsCode, $"Field '{Safe(field.Id ?? string.Empty)}' is an array of objects; a make assembles scalar and scalar-array fields only.");
-            if (field.Type == ObjectFieldType || field.Shape is not null)
-                return new(MakeNestedCode, $"Field '{Safe(field.Id ?? string.Empty)}' is a nested object; a make assembles scalar and scalar-array fields only.");
-        }
-        return ValidateIssue(shape);
-    }
+    public static ShapeProblem? CheckMakeShape(JsonObjectShape? shape) =>
+        shape is null || shape.Fields.IsDefault
+            ? new(MakeConfigurationCode, "Declare the fields this make assembles; a make requires 1 to 32 fields.")
+            : ValidateIssue(shape);
 
     /// <summary>A structural problem with a shape and the named code that reports it.</summary>
     public readonly record struct ShapeProblem(string Code, string Message);
@@ -330,7 +334,7 @@ public static class JsonObjectShapes
 
     /// <summary>
     /// Assembles the value of a make node: <paramref name="values"/> holds the typed value of every wired pin keyed by field ID (string, long,
-    /// double, bool, or a <see cref="JsonElement"/> array), and a field with no entry is absent. The object is written once and then goes through
+    /// double, bool, a <see cref="JsonElement"/> array for an array field or a list of objects, or a <see cref="JsonElement"/> object for a nested object), and a field with no entry is absent. The object is written once and then goes through
     /// <see cref="TryCanonicalize"/>, so keys are ordinal, scalars use the shared encoder and the 16 KiB cap applies to the canonical text;
     /// a null value, a value of the wrong type, a required field without a value and an undeclared key are refused.
     /// </summary>
@@ -403,8 +407,10 @@ public static class JsonObjectShapes
                 return true;
             case bool flag when field.Type == WorkflowDataTypes.Boolean: writer.WriteBooleanValue(flag); return true;
             case JsonElement { ValueKind: JsonValueKind.Array } items when field.Type == ArrayFieldType: items.WriteTo(writer); return true;
+            // A nested object arrives as the canonical JSON of its source; canonicalization below validates it against the nested shape.
+            case JsonElement { ValueKind: JsonValueKind.Object } nested when field.Type == ObjectFieldType: nested.WriteTo(writer); return true;
             default:
-                error = $"Field '{field.Id}' must be {(field.Type == ArrayFieldType ? Describe(field) : $"{Article(field.Type)} {field.Type} value")}.";
+                error = $"Field '{field.Id}' must be {(field.Type is ArrayFieldType or ObjectFieldType ? Describe(field) : $"{Article(field.Type)} {field.Type} value")}.";
                 return false;
         }
     }
@@ -441,7 +447,7 @@ public static class JsonObjectShapes
 
     /// <summary>
     /// The well-formed object shape a data source guarantees on its <c>out</c> pin: a shaped Input's <c>inputShape</c>, the
-    /// <c>objectMake</c> shape of a make node, or the <c>outputShape</c> of the single Output of a pinned schema 2.0 child behind a workflow call. Other nodes, including pure
+    /// <c>objectMake</c> shape of a make node (any shape <see cref="CheckMakeShape"/> accepts), or the <c>outputShape</c> of the single Output of a pinned schema 2.0 child behind a workflow call. Other nodes, including pure
     /// JSON transforms, guarantee no shape. Null when the source declares none.
     /// </summary>
     public static JsonObjectShape? SourceShape(WorkflowDefinition definition, PortReference source)
@@ -456,7 +462,7 @@ public static class JsonObjectShapes
             NodeTypes.Input => node.InputShape,
             NodeTypes.WorkflowCall when node.WorkflowCall?.Definition is { SchemaVersion: WorkflowSchemaVersions.UnifiedWorkflowGraph, Nodes: { } childNodes } =>
                 SingleJsonOutputShape(childNodes.Values),
-            // A make guarantees exactly the shape it declares, provided it is one a make can assemble (scalar and scalar-array fields only).
+            // A make guarantees exactly the shape it declares, provided it is well formed (the output is canonicalized against it).
             NodeTypes.ObjectMake when CheckMakeShape(node.ObjectMake) is null => node.ObjectMake,
             _ => null
         };

@@ -92,8 +92,9 @@ public sealed class ShapedJsonObjectMakeAssemblyTests
         Assert.False(JsonObjectShapes.TryMake(wide, new Dictionary<string, object?> { ["a"] = new string('x', 9_000), ["b"] = new string('y', 9_000) }, out var tooBig, out var capError));
         Assert.Contains("16384", capError, StringComparison.Ordinal);
         Assert.Equal(string.Empty, tooBig);
-        var nested = ShapedJsonObjectMakeTests.Shape(new JsonObjectFieldShape("o", "O", "object", true) { Shape = wide });
-        Assert.False(JsonObjectShapes.TryMake(nested, new Dictionary<string, object?>(), out _, out var nestedError));
-        Assert.Contains("nested object", nestedError, StringComparison.Ordinal);
+        // A shape too deep for any shape (an object inside a nested object) is still refused before assembly starts.
+        var tooDeep = ShapedJsonObjectMakeTests.Shape(new JsonObjectFieldShape("o", "O", "object", true) { Shape = ShapedJsonObjectMakeTests.Shape(new JsonObjectFieldShape("p", "P", "object", true) { Shape = wide }) });
+        Assert.False(JsonObjectShapes.TryMake(tooDeep, new Dictionary<string, object?>(), out _, out var deepError));
+        Assert.Contains("nests deeper", deepError, StringComparison.Ordinal);
     }
 }

@@ -126,7 +126,7 @@ public sealed record NodeDefinition(string Type, string TypeVersion,
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WaitConfiguration? Wait { get; init; }
     /// <summary>
-    /// The closed shape a <see cref="NodeTypes.ObjectMake"/> node assembles (Decision 0082, typed make): scalar and scalar-array fields only,
+    /// The closed shape a <see cref="NodeTypes.ObjectMake"/> node assembles (Decision 0082, typed make): scalar, scalar-array, nested-object (one level) and list-of-object fields,
     /// one dynamic input pin per field keyed by field ID. Declared last and omitted when null so every existing definition keeps its bytes and
     /// hash; an older strict reader rejects the unknown member instead of ignoring it.
     /// </summary>

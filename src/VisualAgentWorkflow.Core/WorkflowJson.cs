@@ -83,7 +83,7 @@ public static class WorkflowJson
              "workflowCall.configuration" or "workflowInterfaceCall.configuration" or "graphFunction.configuration" or "data.cycle" or
              "approval.target" or "approval.configuration" or "condition.configuration" or
              "json.selection" or "json.projection" or "object.get.configuration" or "object.get.source" or "object.shape.incompatible" or
-             "object.make.configuration" or "object.make.shape.nested" or "object.make.shape.elements" or "object.make.pin.missing" or "graphFunction.shape.source-required" or "text.template" or "variables.missing") ||
+             "object.make.configuration" or "object.make.shape.nested" or "object.make.shape.elements" or "object.make.pin.missing" or "object.make.pin.shape" or "graphFunction.shape.source-required" or "text.template" or "variables.missing") ||
             definition.SchemaVersion == WorkflowSchemaVersions.UnifiedWorkflowGraph && issue.Code == "connection.port" && IsBoundaryTypeMismatchDraftable(definition, issue) ||
             IsDraftableIssue(issue) || (definition.SchemaVersion is WorkflowSchemaVersions.SequenceTransformChainGraph or WorkflowSchemaVersions.SequenceWorkflowCallGraph or WorkflowSchemaVersions.SequenceWorkflowCallTransformGraph or WorkflowSchemaVersions.SequenceWorkflowCallAgentGraph or WorkflowSchemaVersions.SequenceWorkflowCallJsonGraph or WorkflowSchemaVersions.SequenceWorkflowCallJsonChainGraph or WorkflowSchemaVersions.SequenceWorkflowCallJsonMergeGraph or WorkflowSchemaVersions.SequenceWorkflowCallJsonArrayGraph or WorkflowSchemaVersions.SequenceWorkflowCallJsonControlGraph) &&
         definition.Nodes.Values.Any(node => node.Type == NodeTypes.WorkflowCall) &&

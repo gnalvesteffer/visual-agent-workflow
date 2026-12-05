@@ -42,8 +42,12 @@ public sealed class ShapedJsonObjectMakeEditingTests
         var added = GraphEditing.AddObjectMake(Graph(), shape);
         Assert.Equal(shape, added.Definition.Nodes[added.NodeId].ObjectMake);
         Assert.Empty(WorkflowValidator.Validate(added.Definition).Where(issue => issue.Code != "object.make.pin.missing"));
+        // A nested object field is a make field now; one nested too deep is still refused.
         var nested = ShapedJsonObjectMakeTests.Shape(new JsonObjectFieldShape("o", "O", "object", true) { Shape = shape });
-        Assert.Contains("nested object", Assert.Throws<ArgumentException>(() => GraphEditing.AddObjectMake(Graph(), nested)).Message, StringComparison.Ordinal);
+        var madeNested = GraphEditing.AddObjectMake(Graph(), nested);
+        Assert.Equal(nested, madeNested.Definition.Nodes[madeNested.NodeId].ObjectMake);
+        var tooDeep = ShapedJsonObjectMakeTests.Shape(new JsonObjectFieldShape("o", "O", "object", true) { Shape = nested });
+        Assert.Contains("nests deeper", Assert.Throws<ArgumentException>(() => GraphEditing.AddObjectMake(Graph(), tooDeep)).Message, StringComparison.Ordinal);
         Assert.Throws<ArgumentException>(() => GraphEditing.AddObjectMake(Graph(), new JsonObjectShape([])));
         Assert.Throws<ArgumentException>(() => GraphEditing.AddObjectMake(Graph() with { SchemaVersion = "1.56" }));
     }
@@ -146,10 +150,11 @@ public sealed class ShapedJsonObjectMakeEditingTests
     }
 
     [Fact]
-    public void A_make_field_is_never_an_object_or_an_array_of_objects_and_never_an_unknown_type()
+    public void A_make_field_is_never_an_unknown_type_or_an_array_without_an_element()
     {
         var graph = Graph(skip: ["note"]);
-        Assert.Contains("nested objects are not supported", Assert.Throws<ArgumentException>(() => GraphEditing.SetObjectMakeFieldType(graph, "make", "note", "object")).Message, StringComparison.Ordinal);
+        // An object is a make field type now (it gets a nested shape with one generated field); lists of objects have their own helper.
+        Assert.Equal("object", GraphEditing.SetObjectMakeFieldType(graph, "make", "note", "object").Nodes["make"].ObjectMake!.Fields.Single(field => field.Id == "note").Type);
         Assert.Throws<ArgumentException>(() => GraphEditing.SetObjectMakeFieldType(graph, "make", "note", "array"));
         Assert.Throws<ArgumentException>(() => GraphEditing.SetObjectMakeFieldType(graph, "make", "note", "array", "json"));
         Assert.Throws<ArgumentException>(() => GraphEditing.SetObjectMakeFieldType(graph, "make", "note", "string", "string"));

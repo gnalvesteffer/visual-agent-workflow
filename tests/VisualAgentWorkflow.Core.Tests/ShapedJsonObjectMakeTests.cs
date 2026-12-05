@@ -126,14 +126,14 @@ public sealed class ShapedJsonObjectMakeTests
     }
 
     [Fact]
-    public void A_field_that_a_make_cannot_assemble_has_no_pin_and_a_reconfigured_shape_changes_the_pin_set()
+    public void Nested_and_list_fields_have_pins_and_a_reconfigured_shape_changes_the_pin_set()
     {
         var nested = new NodeDefinition(NodeTypes.ObjectMake, "1.0.0")
         {
             ObjectMake = Shape(Scalar("a", "string"), new JsonObjectFieldShape("o", "O", "object", true) { Shape = Shape(Scalar("b", "string")) },
                 new JsonObjectFieldShape("l", "L", "array", true) { ElementShape = Shape(Scalar("c", "string")) })
         };
-        Assert.Equal([new WorkflowPort("a", "string")], WorkflowPorts.ExplicitDataInputs(nested).ToArray());
+        Assert.Equal([new WorkflowPort("a", "string"), new WorkflowPort("o", "json"), new WorkflowPort("l", "array<json>")], WorkflowPorts.ExplicitDataInputs(nested).ToArray());
         Assert.Empty(WorkflowPorts.ExplicitDataInputs(nested with { ObjectMake = null }));
         Assert.Equal([new WorkflowPort("out", "json")], WorkflowPorts.ExplicitDataOutputs(nested with { ObjectMake = null }).ToArray());
     }
@@ -194,19 +194,17 @@ public sealed class ShapedJsonObjectMakeTests
     }
 
     [Fact]
-    public void A_nested_object_field_and_a_list_of_objects_are_refused_with_named_codes_and_get_no_pin()
+    public void A_nested_object_field_and_a_list_of_objects_are_make_fields_with_json_and_array_json_pins()
     {
+        // Superseded refusal (object.make.shape.nested / .elements): these shapes are well formed make shapes since the nested-pin slice;
+        // ShapedJsonObjectMakeNestedTests covers the wires, the matrix and the build that still refuses them.
         var nested = Shape(Scalar("a", "string"), new JsonObjectFieldShape("o", "O", "object", true) { Shape = Shape(Scalar("b", "string")) });
         var elements = Shape(Scalar("a", "string"), new JsonObjectFieldShape("l", "L", "array", true) { ElementShape = Shape(Scalar("c", "string")) });
-        var nestedIssue = Assert.Single(WorkflowValidator.Validate(MakeGraph(nested)), issue => issue.Code == "object.make.shape.nested");
-        Assert.Equal("nodes.make.objectMake", nestedIssue.Path);
-        Assert.Contains("'o'", nestedIssue.Message, StringComparison.Ordinal);
-        var elementIssue = Assert.Single(WorkflowValidator.Validate(MakeGraph(elements)), issue => issue.Code == "object.make.shape.elements");
-        Assert.Contains("'l'", elementIssue.Message, StringComparison.Ordinal);
-        // The shape itself is valid for an Input, so the refusal is the make's and not a generic object.shape.
-        Assert.DoesNotContain("object.shape", Codes(MakeGraph(nested)));
-        Assert.True(WorkflowDraftEditing.HasOnlyDraftableIssues(MakeGraph(nested)));
-        Assert.Null(JsonObjectShapes.SourceShape(MakeGraph(nested), "make"));
+        Assert.DoesNotContain("object.make.shape.nested", Codes(MakeGraph(nested)));
+        Assert.DoesNotContain("object.make.shape.elements", Codes(MakeGraph(elements)));
+        Assert.Contains("object.make.pin.missing", Codes(MakeGraph(nested)));
+        Assert.Equal(nested, JsonObjectShapes.SourceShape(MakeGraph(nested), "make"));
+        Assert.Equal([new WorkflowPort("a", "string"), new WorkflowPort("l", "array<json>")], JsonObjectShapes.MakePins(elements).ToArray());
     }
 
     [Fact]
