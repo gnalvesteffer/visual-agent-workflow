@@ -388,3 +388,9 @@ iterations and stops at the maximum; a non-matching predicate takes the done
 route with zero body iterations. Both cases assert the loop lifecycle evidence
 and that the dispatch ledger is fully settled. Nested loop/parallel interaction
 and public integration remain unqualified.
+
+## Join reachability review (2026-12-05)
+
+A reachability review found no publicly valid topology that can deliver a second message for an already-accepted branch. The validator requires one Join pin and one outgoing edge per branch step, single-owner regions, and branch nodes activated only from their own branch, and the Join key includes the Fork activation id, so repeated Loop passes do not share a Join activation. Gate-driven public-runner tests (`ParallelJoinReachabilityTests`, no clocks or sleeps) pin exactly one Join completion per activation across every feasible release order: a flat three-branch region in all six orders and a nested region in the two feasible orders (Agent Framework 1.26.0 holds the deeper inner agents back while the side agent is held, which is the stall already recorded here and is a liveness characteristic, not a correctness defect). A sibling failure before the final arrival suppresses the Join and its Output, and validator tests pin the rejection of topologies that could duplicate a branch message.
+
+The callback boundary is therefore sufficient for valid topologies; the missing activation-wide drain stays a defense-in-depth item that matters only if a host or runtime fault re-delivers a message. Not covered: host re-delivery or fault injection into the scheduler, and a Fork inside a Loop for this question (existing Loop tests cover that). Reopen if the validator admits a construct that can fire a branch step twice, such as a Loop or retry inside a branch.
