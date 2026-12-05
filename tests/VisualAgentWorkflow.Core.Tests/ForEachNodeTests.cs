@@ -188,6 +188,13 @@ public sealed class ForEachNodeTests
         // Decision 0070 (slice (b) unblocker 2): the rejection is explicit and names the For Each, not only a path cascade.
         Assert.Contains(WorkflowValidator.Validate(definition), issue =>
             issue.Code == "foreach.sequence.unsupported" && issue.Path == "nodes.each");
+
+        // The refusal text names why and the supported alternative (the Studio Problems row action included).
+        var message = WorkflowValidator.Validate(definition).First(issue => issue.Code == "foreach.sequence.unsupported").Message;
+        Assert.Contains("cannot contain a Sequence in this build", message, StringComparison.Ordinal);
+        Assert.Contains("ordered per-item dispatch is not supported inline", message, StringComparison.Ordinal);
+        Assert.Contains("pinned child workflow", message, StringComparison.Ordinal);
+        Assert.Contains("Extract to child workflow", message, StringComparison.Ordinal);
     }
 
     [Fact]
