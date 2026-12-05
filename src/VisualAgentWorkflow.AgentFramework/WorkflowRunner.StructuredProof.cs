@@ -1903,7 +1903,7 @@ public sealed partial class WorkflowRunner
             entry => (StringExecutor)new StringExecutor(entry.Key, entry.Value, runId, revision, resolvedParameters,
                 tools, agents, dataEvaluator, variableStore,
                 retainedSession is null ? EmitNodeEvent : retainedSession.RecordNodeEventAsync,
-                gate, null, revision, [], collaborationOptions, afterNodeStarted: afterNodeStarted, timeProvider: clock,
+                gate, null, revision, [], collaborationOptions, afterNodeStarted: afterNodeStarted, timeProvider: clock, latentWaitScan: latentWaitScan,
                 activationVariableStore: activationVariableStore,
                 activationFrameOwner: activationFrameOwner));
         if (retainedSession is not null)

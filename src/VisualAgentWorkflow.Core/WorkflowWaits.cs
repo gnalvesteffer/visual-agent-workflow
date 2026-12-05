@@ -151,6 +151,15 @@ public sealed record WorkflowWaitClosureResult(IReadOnlyList<WorkflowWaitOccurre
 public static class WorkflowWaitClosure
 {
     private static long callWalks;
+    // Thread-local so a test that calls the (synchronous) analysis sees exactly its own calls while other test classes run in parallel.
+    [ThreadStatic] private static long analyses;
+    [ThreadStatic] private static long boundsComputations;
+
+    /// <summary>Number of <see cref="Analyze"/> calls made on the current thread. A test seam for synchronous callers.</summary>
+    internal static long Analyses => analyses;
+
+    /// <summary>Number of Wait bound computations (<c>WorkflowWaitPlacement.ExecutionBounds</c> for Wait nodes) on the current thread. A test seam proving a no-Wait definition skips it.</summary>
+    internal static long BoundsComputations => boundsComputations;
 
     /// <summary>Number of times a call-node bound computation ran. A test seam proving a no-call definition skips the child walk.</summary>
     internal static long CallWalks => Interlocked.Read(ref callWalks);
@@ -160,6 +169,7 @@ public static class WorkflowWaitClosure
     public static WorkflowWaitClosureResult Analyze(WorkflowDefinition definition)
     {
         ArgumentNullException.ThrowIfNull(definition);
+        analyses++;
         var found = new List<WorkflowWaitOccurrence>();
         var unverified = new List<WorkflowWaitUnverifiedChild>();
         Walk(definition, "", 1, 1, [definition.WorkflowId], found, unverified);
@@ -214,11 +224,16 @@ public static class WorkflowWaitClosure
         HashSet<string> ancestry, List<WorkflowWaitOccurrence> found, List<WorkflowWaitUnverifiedChild> unverified)
     {
         if (definition.Nodes is null) return;
-        var bounds = WorkflowWaitPlacement.ExecutionBounds(definition, node => node.Type == NodeTypes.Wait);
-        foreach (var (id, node) in definition.Nodes.OrderBy(entry => entry.Key, StringComparer.Ordinal))
-            if (node?.Type == NodeTypes.Wait)
-                found.Add(new($"{path}nodes.{id}", id, node.Wait?.DurationMilliseconds,
-                    Multiply(multiplier, bounds.GetValueOrDefault(id)), depth, node.Wait?.Mode));
+        // No Wait node means no bound to compute: skip the execution-edge walk entirely (it can also be the costly part).
+        if (definition.Nodes.Values.Any(node => node?.Type == NodeTypes.Wait))
+        {
+            boundsComputations++;
+            var bounds = WorkflowWaitPlacement.ExecutionBounds(definition, node => node.Type == NodeTypes.Wait);
+            foreach (var (id, node) in definition.Nodes.OrderBy(entry => entry.Key, StringComparer.Ordinal))
+                if (node?.Type == NodeTypes.Wait)
+                    found.Add(new($"{path}nodes.{id}", id, node.Wait?.DurationMilliseconds,
+                        Multiply(multiplier, bounds.GetValueOrDefault(id)), depth, node.Wait?.Mode));
+        }
         // Cheap early exit: no call nodes means nothing to recurse into.
         if (!definition.Nodes.Values.Any(IsCall)) return;
         Interlocked.Increment(ref callWalks);
@@ -701,11 +716,24 @@ public static class WorkflowLatentWaits
     public static bool Contains(WorkflowDefinition definition) =>
         WorkflowWaitClosure.Analyze(definition).Waits.Any(wait => string.Equals(wait.Mode, WorkflowWaitModes.Latent, StringComparison.Ordinal));
 
+    /// <summary>
+    /// Fail-closed form of <see cref="Contains"/>: true when a latent Wait is found OR the closure could not inspect some child
+    /// (an unresolvable pinned child or interface call, a cycle, excess depth, a missing pin). Such a child may hold a latent Wait, so
+    /// it must be treated as one, exactly as <see cref="WorkflowWaitClosureResult.Unverified"/> documents. <see cref="Contains"/> keeps
+    /// its precise meaning for callers that want only proven latent Waits.
+    /// </summary>
+    public static bool MayContain(WorkflowDefinition definition)
+    {
+        var closure = WorkflowWaitClosure.Analyze(definition);
+        return closure.Unverified.Count > 0 ||
+            closure.Waits.Any(wait => string.Equals(wait.Mode, WorkflowWaitModes.Latent, StringComparison.Ordinal));
+    }
+
     /// <summary>True only when the gate implements <see cref="IWorkflowLatentWaitGate"/>. A null or ordinary wait gate does not.</summary>
     public static bool IsSupportedBy(object? gate) => gate is IWorkflowLatentWaitGate;
 
-    /// <summary>Whether a host with this gate may start the definition: always when it has no latent Wait, otherwise only with a latent-capable gate.</summary>
-    public static bool CanRun(WorkflowDefinition definition, object? gate) => !Contains(definition) || IsSupportedBy(gate);
+    /// <summary>Whether a host with this gate may start the definition: always when it cannot contain a latent Wait (see <see cref="MayContain"/>), otherwise only with a latent-capable gate.</summary>
+    public static bool CanRun(WorkflowDefinition definition, object? gate) => !MayContain(definition) || IsSupportedBy(gate);
 }
 
 /// <summary>A workflow's waits exceed a host-owned bound. The definition is rejected, never clamped.</summary>

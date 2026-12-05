@@ -831,6 +831,82 @@ public sealed class WaitNodeTests
         AssertFailsClosed(definition);
     }
 
+    private sealed class SerialOnlyGateForMayContain : IWorkflowWaitGate
+    {
+        public ValueTask WaitAsync(WorkflowWaitRequest request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    }
+
+    private sealed class LatentGateForMayContain : IWorkflowLatentWaitGate
+    {
+        public int MaximumConcurrentWaits => 4;
+    }
+
+    /// <summary>Decision 0081 increment 2b: a child the closure cannot inspect may hold a latent Wait, so the latent predicate fails closed.</summary>
+    private static void AssertLatentPredicateFailsClosed(WorkflowDefinition definition)
+    {
+        // Contains keeps its precise meaning (only a proven latent Wait); MayContain and CanRun are the fail-closed forms.
+        Assert.False(WorkflowLatentWaits.Contains(definition));
+        Assert.True(WorkflowLatentWaits.MayContain(definition));
+        Assert.False(WorkflowLatentWaits.CanRun(definition, null));
+        Assert.False(WorkflowLatentWaits.CanRun(definition, new SerialOnlyGateForMayContain()));
+        Assert.True(WorkflowLatentWaits.CanRun(definition, new LatentGateForMayContain()));
+    }
+
+    [Fact]
+    public void An_unresolvable_pinned_child_may_contain_a_latent_wait_and_cannot_run_without_a_latent_gate()
+    {
+        var call = new NodeDefinition(NodeTypes.WorkflowInterfaceCall, "1.0.0") { WorkflowInterfaceCall = new(null!, "missing") };
+        var noDefinition = new NodeDefinition(NodeTypes.WorkflowCall, "1.0.0") { WorkflowCall = new("child", Guid.NewGuid(), 1, "hash", null!) };
+
+        AssertLatentPredicateFailsClosed(RawParent("parent", call));
+        AssertLatentPredicateFailsClosed(RawParent("parent", noDefinition));
+    }
+
+    [Fact]
+    public void A_call_cycle_may_contain_a_latent_wait_and_cannot_run_without_a_latent_gate() =>
+        AssertLatentPredicateFailsClosed(RawParent("parent", RawCall(TopLevel(waits: 0) with { WorkflowId = "parent" })));
+
+    [Fact]
+    public void Excess_call_depth_may_contain_a_latent_wait_and_cannot_run_without_a_latent_gate()
+    {
+        var definition = TopLevel(waits: 0) with { WorkflowId = "leaf" };
+        for (var level = 0; level < WorkflowCallLimits.MaximumDepth + 1; level++)
+            definition = RawParent($"level-{level}", RawCall(definition));
+
+        AssertLatentPredicateFailsClosed(definition);
+    }
+
+    [Fact]
+    public void A_fully_inspected_definition_without_a_latent_wait_does_not_may_contain_one()
+    {
+        var plain = TopLevel(waits: 0);
+        var serial = TopLevel(waits: 1);
+        var verifiedChain = TopLevel(waits: 1) with { WorkflowId = "leaf" };
+        for (var level = 0; level < WorkflowCallLimits.MaximumDepth - 1; level++)
+            verifiedChain = RawParent($"level-{level}", RawCall(verifiedChain));
+
+        foreach (var definition in new[] { plain, serial, verifiedChain, ParentCalling(plain with { WorkflowId = "child-plain" }) })
+        {
+            Assert.False(WorkflowLatentWaits.MayContain(definition));
+            Assert.True(WorkflowLatentWaits.CanRun(definition, null));
+        }
+    }
+
+    [Fact]
+    public void A_definition_without_a_wait_node_never_computes_wait_bounds_and_one_run_analyses_once()
+    {
+        var plain = TopLevel(waits: 0);
+        var bounds = WorkflowWaitClosure.BoundsComputations;
+        var analyses = WorkflowWaitClosure.Analyses;
+
+        Assert.False(WorkflowLatentWaits.MayContain(plain));
+
+        Assert.Equal(bounds, WorkflowWaitClosure.BoundsComputations);
+        Assert.Equal(analyses + 1, WorkflowWaitClosure.Analyses);
+        Assert.False(WorkflowLatentWaits.MayContain(TopLevel(waits: 1)));
+        Assert.Equal(bounds + 1, WorkflowWaitClosure.BoundsComputations);
+    }
+
     [Fact]
     public void A_call_chain_within_the_limit_is_fully_verified()
     {

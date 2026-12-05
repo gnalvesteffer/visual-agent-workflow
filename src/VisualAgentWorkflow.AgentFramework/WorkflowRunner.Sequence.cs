@@ -529,7 +529,7 @@ public sealed partial class WorkflowRunner
                     coordinator.Complete(lineage.OutputActivationId, terminalState);
                     await FlushSequenceEvents();
                 }, null, callSettlements.GetValueOrDefault(outputNodeId), true, callScopeCancellation,
-                afterNodeStarted: afterNodeStarted, timeProvider: clock,
+                afterNodeStarted: afterNodeStarted, timeProvider: clock, latentWaitScan: latentWaitScan,
                 activationBreakNode: sequenceDispatchSession?.BreakNodeIds.Contains(outputNodeId) == true,
                 proofBreakNodeIds: sequenceDispatchSession?.BreakNodeIds,
                 onSequenceBreakRequested: sequenceDispatchSession is null ? null : async (lineage, request) =>

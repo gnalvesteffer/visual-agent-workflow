@@ -583,6 +583,11 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 revision.Definition.Nodes.Values.Any(node => node?.Type == NodeTypes.ParallelFork)
                 ? InProcessExecution.Concurrent
                 : InProcessExecution.Default;
+            // Decision 0081 increment 2b: decided ONCE, before the run is registered and started. A definition the closure cannot fully inspect
+            // fails closed to the segmented loop; a malformed one throws here, inside the run's try, with nothing started or registered.
+#pragma warning disable CS0618 // the runner itself is the one production reader of its seam
+            var useSegmentedRunLoop = ForceSegmentedRunLoop || latentWaitScan.MayContain(revision.Definition);
+#pragma warning restore CS0618
             var run = await execution.RunStreamingAsync(workflow!,
                 new GraphMessage(input, null, null, DataType: inputType,
                     ActivationFrame: activationFrame,
@@ -606,7 +611,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 : default;
             GraphMessage? output = null;
             GraphMessage? activationBreakOutput = null;
-            if (ForceSegmentedRunLoop || HasLatentWait(revision.Definition))
+            if (useSegmentedRunLoop)
                 // Decision 0081 increment 2: a SEPARATE segment loop, selected only by a latent Wait (or the test seam). The
                 // post-loop invariants below stay one shared copy that runs once after the final segment.
                 (output, activationBreakOutput) = await ConsumeSegmentsAsync(run, observationCts.Token, cancellationToken);
@@ -756,16 +761,59 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
     private int segmentedRunLoopEntries;
 
     /// <summary>Test seam (Decision 0081 increment 2): forces the segmented run loop for a run with no latent Wait.</summary>
+    /// <remarks>
+    /// Marked obsolete on purpose: the project treats warnings as errors, so any production host (Hosting has InternalsVisibleTo) that
+    /// reaches for this seam fails to compile unless it suppresses CS0618 deliberately. Only this runner and the parity tests do.
+    /// </remarks>
+    [Obsolete("Test-only seam (Decision 0081 increment 2b): never set by production host code.")]
     internal bool ForceSegmentedRunLoop { get; init; }
 
     /// <summary>How many times this runner entered the segmented run loop. Zero unless a latent Wait or the seam selected it.</summary>
+    [Obsolete("Test-only seam (Decision 0081 increment 2b): never read by production host code.")]
     internal int SegmentedRunLoopEntries => Volatile.Read(ref segmentedRunLoopEntries);
 
     /// <summary>
     /// Whether the definition, or a pinned child it calls, holds a latent Wait (<c>WaitConfiguration.Mode == "latent"</c>, Decision 0081).
     /// Validation refuses a latent Wait until increment 3, so in production the segmented loop is still unreachable.
     /// </summary>
-    internal static bool HasLatentWait(WorkflowDefinition definition) => WorkflowLatentWaits.Contains(definition);
+    internal static bool HasLatentWait(WorkflowDefinition definition) => WorkflowLatentWaits.MayContain(definition);
+
+    private LatentWaitScan latentWaitScan = new();
+
+    /// <summary>Scan shared with child runners so a root run evaluates the latent-Wait closure once (Decision 0081 increment 2b).</summary>
+    internal LatentWaitScan SharedLatentWaitScan { get => latentWaitScan; init => latentWaitScan = value; }
+
+    /// <summary>
+    /// Per-root-run memo of <see cref="HasLatentWait"/>, keyed by definition identity (a revision's definition is one stable instance, and a
+    /// For Each body re-runs the same one). A definition whose closure is clear proves every pinned child clear too, so a child run is seeded
+    /// instead of analysed again. A throwing analysis is not memoised.
+    /// </summary>
+    internal sealed class LatentWaitScan
+    {
+        private readonly ConcurrentDictionary<WorkflowDefinition, bool> results = new(ReferenceEqualityComparer.Instance);
+
+        private int evaluations;
+
+        /// <summary>How many closure analyses this scan (and so one root run with its children and iterations) performed.</summary>
+        public int Evaluations => Volatile.Read(ref evaluations);
+
+        /// <summary>Test seam: runs synchronously just before each analysis, so a test can prove the analysis precedes the run's start.</summary>
+        internal Action<WorkflowDefinition>? BeforeEvaluate { get; init; }
+
+        public bool MayContain(WorkflowDefinition definition)
+        {
+            if (results.TryGetValue(definition, out var known)) return known;
+            Interlocked.Increment(ref evaluations);
+            BeforeEvaluate?.Invoke(definition);
+            return results.GetOrAdd(definition, HasLatentWait(definition));
+        }
+
+        /// <summary>Records that a child pinned in a clear parent is clear (the parent's closure already covered it).</summary>
+        public void SeedChild(WorkflowDefinition parent, WorkflowDefinition child)
+        {
+            if (results.TryGetValue(parent, out var parentMay) && !parentMay) results[child] = false;
+        }
+    }
 
     /// <summary>
     /// Consumes the run's event stream as segments. With nothing parked there is exactly one segment, so this is the same
@@ -776,9 +824,16 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         StreamingRun run, CancellationToken observationToken, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref segmentedRunLoopEntries);
+        return await ConsumeSegmentEventsAsync(run.WatchStreamAsync(observationToken), cancellationToken);
+    }
+
+    /// <summary>The segment loop's event handling over any event source. Internal so tests can drive it with a scripted stream.</summary>
+    internal static async Task<(GraphMessage? Output, GraphMessage? ActivationBreakOutput)> ConsumeSegmentEventsAsync(
+        IAsyncEnumerable<WorkflowEvent> events, CancellationToken cancellationToken)
+    {
         GraphMessage? output = null;
         GraphMessage? activationBreakOutput = null;
-        await foreach (var evt in run.WatchStreamAsync(observationToken))
+        await foreach (var evt in events)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (evt is WorkflowErrorEvent error)
@@ -958,6 +1013,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 timeProvider: clock,
                 waitScopePrefix: waitScopePrefix,
                 waitCallInvocationId: waitCallInvocationId,
+                latentWaitScan: latentWaitScan,
                 afterNodeStarted: afterNodeStarted,
                 activationBreakNode: proofBreakNodeIds?.Contains(n.Key) == true,
                 proofBreakNodeIds: proofBreakNodeIds,
@@ -2779,7 +2835,8 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         StructuredActivationFrameOwner? passScopeFrameOwner = null,
         string? waitScopePrefix = null,
         Guid? waitCallInvocationId = null,
-        LoopFeedbackSequenceBarrierProof? bodyLocalSequenceBarrier = null)
+        LoopFeedbackSequenceBarrierProof? bodyLocalSequenceBarrier = null,
+        LatentWaitScan? latentWaitScan = null)
         // BuildWorkflow creates a fresh executor set for each run; these instances may process branch messages concurrently within that run.
         : Executor<GraphMessage, GraphMessage>(id, declareCrossRunShareable: true)
     {
@@ -4194,8 +4251,10 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
             {
                 Clock = timeProvider,
                 WaitScopePrefix = JoinScope(waitScopePrefix, childScope),
-                WaitCallInvocationId = callInvocationId
+                WaitCallInvocationId = callInvocationId,
+                SharedLatentWaitScan = latentWaitScan ?? new()
             };
+            latentWaitScan?.SeedChild(revision.Definition, child.Definition);
             var childWorkflowPath = workflowPath.Add(new WorkflowApprovalScope(Id, child.RevisionId, child.ContentHash));
             var childBudgetScopePrefix = string.IsNullOrEmpty(activationFrameOwner?.LoopEvidenceScopePrefix)
                 ? childScope

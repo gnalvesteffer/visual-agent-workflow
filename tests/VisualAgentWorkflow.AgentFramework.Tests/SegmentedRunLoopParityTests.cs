@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // Test-only runner seams (Decision 0081 increment 2b): this file is their only legitimate user.
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Text.RegularExpressions;
@@ -285,20 +286,27 @@ public sealed class SegmentedRunLoopParityTests
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && root.GetFiles("*.slnx").Length == 0) root = root.Parent;
-        return File.ReadAllText(Path.Combine(root?.FullName ?? throw new InvalidOperationException("Repository root not found."),
-            "src", "VisualAgentWorkflow.AgentFramework", "WorkflowRunner.cs"));
+        return Normalize(File.ReadAllText(Path.Combine(root?.FullName ?? throw new InvalidOperationException("Repository root not found."),
+            "src", "VisualAgentWorkflow.AgentFramework", "WorkflowRunner.cs")));
     }
+
+    /// <summary>Line-ending, comment and whitespace insensitive, so a reformat or a comment edit cannot break a structural check.</summary>
+    private static string Normalize(string source) =>
+        Regex.Replace(Regex.Replace(source.Replace("\r\n", "\n"), @"//[^\n]*", ""), @"\s+", " ");
 
     /// <summary>
     /// The post-loop invariants (Break drain failure, cancellation, abandon-by-grace, output selection, quiescence, boundary,
     /// ledger) guard states no healthy scenario reaches, so no parity scenario can observe one skipped on only one path. This
-    /// pins the structure instead: they exist once, after the loop, and the path choice is made in exactly one place.
+    /// pins the structure instead: they exist once, after the loop, and the path choice is made in exactly one place. This is only
+    /// a SECONDARY guard; the behavioural tests (<see cref="SegmentLoopBehaviourTests"/>, and the Break drain theory in
+    /// <see cref="ForEachBreakDrainTests"/>) carry the invariants.
     /// </summary>
     [Fact]
     public void The_post_loop_invariants_stay_one_shared_copy_that_the_segment_loop_neither_repeats_nor_forks_on()
     {
         var source = RunnerSource();
         var start = source.IndexOf("private async Task<(GraphMessage? Output, GraphMessage? ActivationBreakOutput)> ConsumeSegmentsAsync", StringComparison.Ordinal);
+        Assert.True(start > 0, "The segment loop moved; update this secondary guard.");
         var end = source.IndexOf("private static async Task CancelStreamingRunAsync", StringComparison.Ordinal);
         Assert.True(start > 0 && end > start);
         var segmentLoop = source[start..end];
@@ -309,7 +317,7 @@ public sealed class SegmentedRunLoopParityTests
             Assert.DoesNotContain(invariant, segmentLoop, StringComparison.Ordinal);
         }
         foreach (var once in new[] { "dispatchAdmissionOwner?.EnsureQuiescent();", "activationFrameOwner.BreakDrainFailure is { } breakDrainFailure) throw breakDrainFailure;",
-            "if (Volatile.Read(ref abandonedByGrace) != 0) throw new OperationCanceledException(observationCts.Token);\n            output = activationBreakOutput ?? output;",
+            "if (Volatile.Read(ref abandonedByGrace) != 0) throw new OperationCanceledException(observationCts.Token); output = activationBreakOutput ?? output;",
             "throw new InvalidOperationException(\"The workflow produced no output.\");" })
             Assert.Equal(1, Occurrences(source, once));
         // The path is chosen in one place, from the predicate or the seam, and nothing else branches on the seam.

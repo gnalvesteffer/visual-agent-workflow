@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // Test-only runner seam (Decision 0081 increment 2b)
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Text.Json;
@@ -166,13 +167,13 @@ public sealed class ForEachBreakDrainTests
         WorkflowDispatchAdmissionOwner Owner, WorkflowRunner.StructuredActivationFrameOwner Frames);
 
     private static async Task<Run> RunAsync(WorkflowDefinition definition, SiblingAgents agents,
-        TimeSpan? grace = null, Func<Task>? whileRunning = null, INodeToolBroker? tools = null)
+        TimeSpan? grace = null, Func<Task>? whileRunning = null, INodeToolBroker? tools = null, bool segmented = false)
     {
         var revision = WorkflowRevision.Create(definition, "for-each-break-drain");
         var events = new List<ExecutionEvent>();
         WorkflowDispatchAdmissionOwner? owner = null;
         WorkflowRunner.StructuredActivationFrameOwner? frames = null;
-        var run = new WorkflowRunner(tools, agents).ExecuteWithProductionDispatchAdmissionProofAsync(Guid.NewGuid(),
+        var run = new WorkflowRunner(tools, agents) { ForceSegmentedRunLoop = segmented }.ExecuteWithProductionDispatchAdmissionProofAsync(Guid.NewGuid(),
             revision, "go", _ => { }, evt =>
             {
                 lock (events) events.Add(evt);
@@ -281,13 +282,16 @@ public sealed class ForEachBreakDrainTests
         run.Owner.EnsureQuiescent();
     }
 
-    [Fact]
-    public async Task A_sibling_that_ignores_cancellation_fails_the_run_with_a_clear_message_instead_of_hanging()
+    // Decision 0081 increment 2b: the Break drain failure is a post-stream invariant, so it must hold under both run loops.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_sibling_that_ignores_cancellation_fails_the_run_with_a_clear_message_instead_of_hanging(bool segmented)
     {
         var agents = new SiblingAgents(SiblingMode.IgnoreToken);
         try
         {
-            var run = await RunAsync(Workflow(), agents, grace: TimeSpan.FromMilliseconds(300));
+            var run = await RunAsync(Workflow(), agents, grace: TimeSpan.FromMilliseconds(300), segmented: segmented);
 
             var text = run.Failure?.ToString() ?? string.Join('|', run.Events.Select(evt => evt.Data));
             Assert.True(run.Failure is not null || run.Result is { Failed: true });
