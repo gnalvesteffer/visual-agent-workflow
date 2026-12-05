@@ -729,7 +729,8 @@ public static class WorkflowLatentWaitCodes
 /// <param name="Due">Waits claimed at this halt, in the order their timers fired; each has already been settled <c>wait.elapsed</c> and is returned exactly once.</param>
 /// <param name="Pending">Latent waits still parked after the claim.</param>
 /// <param name="Stopping">The run was stopped, cancelled or disposed: every pending wait was settled cancelled or interrupted and nothing may be sent.</param>
-public readonly record struct WorkflowLatentHalt(IReadOnlyList<Guid> Due, int Pending, bool Stopping);
+/// <param name="Cancelled">With <paramref name="Stopping"/>: the stop was a host cancel (the waits settled <c>wait.cancelled</c>), which the runner ends as Cancelled even before the host's token is cancelled. An owner dispose is not a cancel: its waits settle <c>wait.interrupted</c> and the run ends Failed.</param>
+public readonly record struct WorkflowLatentHalt(IReadOnlyList<Guid> Due, int Pending, bool Stopping, bool Cancelled = false);
 
 /// <summary>Why the runner settles still-parked latent waits before the run's terminal event.</summary>
 public enum WorkflowLatentSettlement

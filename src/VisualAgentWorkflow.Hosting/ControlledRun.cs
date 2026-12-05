@@ -194,10 +194,13 @@ internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header,
         {
             if (disposed) return;
             cancellationRequested = true;
-            SignalLatent();
         }
+        // The token is cancelled BEFORE the latent loop is woken (never the other way round, and never under the gate lock because token callbacks
+        // run synchronously): a woken loop that reads the stop must already see a cancelled token. The loop also maps a Cancelled halt to a
+        // Cancelled run on its own, so a halt read between the flag and this cancel cannot end the run Failed.
         try { Cancellation.Cancel(); }
         catch (ObjectDisposedException) { /* Terminal cleanup won the race. */ }
+        lock (gate) SignalLatent();
     }
 
     public ValueTask WaitForBoundaryAsync(string? nextNodeId, CancellationToken cancellationToken) =>
@@ -557,7 +560,7 @@ internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header,
                 // Stop, cancel and dispose claim first, and nothing is ever sent after them.
                 SettleParkedLatentWaits(cancellationRequested ? ExecutionEventKinds.WaitCancelled : ExecutionEventKinds.WaitInterrupted,
                     cancellationRequested ? "The run was stopped or cancelled." : "The run's owner stopped while the wait was pending.");
-                return new([], 0, true);
+                return new([], 0, true, cancellationRequested);
             }
             // The single in-flight rebalance point: a halt means nothing is executing, but nodes that finished never decremented the count.
             inFlightNodes = 0;

@@ -11,6 +11,13 @@ internal sealed record LatentWaitPortRequest(string WaitId);
 /// <summary>The response the run loop sends to a port once the host has claimed the wait as elapsed.</summary>
 internal sealed record LatentWaitPortResponse(string WaitId);
 
+/// <summary>
+/// The latent loop read a stopping halt: the host stopped, cancelled or disposed the run. It is a cancel OUTCOME in its own right, never a
+/// failure. The host's cancellation token may not be cancelled yet when the halt is read (the host flags the stop under its lock and cancels the
+/// token a moment later), so the runner maps this type to the same Cancelled terminal as a cancelled token instead of testing the token alone.
+/// </summary>
+internal sealed class LatentRunStoppedException(CancellationToken token) : OperationCanceledException("The latent run was stopped.", token);
+
 public sealed partial class WorkflowRunner
 {
     /// <summary>The named refusal of a run whose definition holds a latent Wait but whose host gate cannot run one (Decision 0081, 2026-12-05).</summary>
@@ -84,6 +91,18 @@ public sealed partial class WorkflowRunner
         /// <summary>Test seam: record a request as the stream would have shown it.</summary>
         internal void ObserveRequest(ExternalRequest request) => observed[request.RequestId] = request;
 
+        /// <summary>
+        /// An idle halt (no request pending) with a latent wait still registered as parked means the wait can never be answered and its node can
+        /// never complete. It must be a loud, named fault, never a silent success that drops the wait.
+        /// </summary>
+        public void ThrowIfParked()
+        {
+            var count = parked.Count;
+            if (count > 0)
+                throw new InvalidOperationException(
+                    $"latent.parked-at-idle: the run went idle with {count} latent wait(s) still parked and no pending request; the run cannot make progress.");
+        }
+
         /// <summary>Test seam: ids sent and never consumed.</summary>
         internal IReadOnlyCollection<string> SentUnconsumed { get { lock (sentUnconsumed) return [.. sentUnconsumed]; } }
 
@@ -138,8 +157,17 @@ public sealed partial class WorkflowRunner
                 try
                 {
                     if (closed) return false;
+                    // Checked again under the lock: an abandon that landed while this loop waited for the lock must not rebalance the gate or
+                    // claim a wait (the gate read is the single rebalance point). The gate has no other observer of the abandon.
+                    if (observationToken.IsCancellationRequested) return false;
                     var halt = Gate.ReadQuiescentHalt();
-                    if (halt.Stopping) throw new OperationCanceledException(cancellationToken);
+                    // A host cancel is a cancel outcome in its own right: the host token may not be cancelled yet (see LatentRunStoppedException).
+                    if (halt.Stopping)
+                    {
+                        if (halt.Cancelled) throw new LatentRunStoppedException(cancellationToken);
+                        // An owner dispose is not a cancel: the host never cancels the token, the waits settled interrupted, and the run ends Failed.
+                        throw new OperationCanceledException(cancellationToken);
+                    }
                     if (halt.Due.Count > 0)
                     {
                         foreach (var waitId in halt.Due)
@@ -176,6 +204,7 @@ public sealed partial class WorkflowRunner
         GraphMessage? output = null;
         GraphMessage? breakOutput = null;
         var failed = false;
+        var stopped = false;
         try
         {
             while (true)
@@ -189,17 +218,19 @@ public sealed partial class WorkflowRunner
                 {
                     // Idle: nothing is parked, so this is the final halt. A response nothing consumed is a fault, not silence.
                     latent.ThrowIfSentUnconsumed();
+                    latent.ThrowIfParked();
                     break;
                 }
                 latent.ThrowIfSentUnconsumed();
                 if (!await latent.SendDueAsync(send, observationToken, cancellationToken)) break;
             }
         }
+        catch (LatentRunStoppedException) { stopped = true; throw; }
         catch (Exception) when (MarkFailed(ref failed)) { throw; }
         finally
         {
             await latent.CloseAsync();
-            latent.Gate.SettleLatentWaits(cancellationToken.IsCancellationRequested ? WorkflowLatentSettlement.Cancelled
+            latent.Gate.SettleLatentWaits(cancellationToken.IsCancellationRequested || stopped ? WorkflowLatentSettlement.Cancelled
                 : failed && !observationToken.IsCancellationRequested ? WorkflowLatentSettlement.SiblingFailed
                 : WorkflowLatentSettlement.RunEnded);
         }

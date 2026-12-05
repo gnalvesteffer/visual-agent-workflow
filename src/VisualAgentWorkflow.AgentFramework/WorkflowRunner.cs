@@ -271,7 +271,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 ? new(WorkflowBodyProofDisposition.Succeeded, result.Output)
                 : new(WorkflowBodyProofDisposition.Failed);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested || exception is LatentRunStoppedException)
         {
             return new(WorkflowBodyProofDisposition.Cancelled);
         }
@@ -412,8 +412,13 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         if (gate is not IWorkflowWaitGate && WorkflowWaitOptions.ContainsWait(revision.Definition))
             throw new InvalidOperationException(WaitUnsupportedMessage);
         // Decision 0081, increment 3: a latent Wait needs a host that implements the latent coordinator, or the run is refused with a named code
-        // before any event or side effect. (A child definition is validated and run through this same entry with the same gate.)
-        if (gate is not IWorkflowLatentWaitGate && WorkflowLatentWaits.Contains(revision.Definition))
+        // before any event or side effect. (A child definition is validated and run through this same entry with the same gate.) The refusal is
+        // fail closed and exactly the host predicate: a definition holding a child the closure cannot inspect (it may hide a latent Wait) is refused by
+        // a gate without the capability, the same way WorkflowWaitOptions.ContainsWait already refuses it for a gate without IWorkflowWaitGate.
+        // Placement note: this guard and the validator's Fork/Loop/nested placement rules are the only placement checks. skipValidationForInternalProof
+        // and sequenceWorkflowCallProof skip validation, so a latent Wait run through those internal seams is NOT placement-checked at runtime: the
+        // gate refusal above still applies, but Fork/Loop placement relies on validation having run. No runtime placement check is built.
+        if (!WorkflowLatentWaits.CanRun(revision.Definition, gate))
             throw new InvalidOperationException(LatentWaitUnsupportedMessage);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(proofMaximumLoopPasses ?? 1);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(proofMaximumLoopEvidenceEvents ?? 1);
@@ -692,7 +697,8 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
             activationFrameOwner.CloseLateEvents();
             return new(null, true, Failed: true, OutcomeUnknown: true, HasOutput: false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        // A latent run stopped by its host is a cancel outcome even while the host token is not yet cancelled (see LatentRunStoppedException).
+        catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested || exception is LatentRunStoppedException)
         {
             if (activationFrameOwner.HasUncertainRootEventRecorder) throw;
             if (rootCoordinatorProof is not null)
