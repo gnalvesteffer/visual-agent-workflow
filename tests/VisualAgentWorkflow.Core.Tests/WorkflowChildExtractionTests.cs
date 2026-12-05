@@ -381,7 +381,8 @@ public sealed class WorkflowChildExtractionTests
     [Fact]
     public void Prepare_refuses_a_crossing_wire_that_is_not_string_or_json()
     {
-        var source = With(InlineSource(), data: data => data.SetItem("item-upper", Data("each", "index", "upper", "in")));
+        // The only outside value is the integer index. Two or more outside values may include scalars (packed), a lone integer may not.
+        var source = With(InlineSource(), data: data => data.SetItem("item-upper", Data("each", "index", "upper", "in")).SetItem("item-agent", Data("each", "index", "agent", "in")));
 
         var plan = Prepare(source);
 
@@ -389,14 +390,158 @@ public sealed class WorkflowChildExtractionTests
         Assert.Contains("Integer", plan.Diagnostics.Single(diagnostic => diagnostic.Severity == "error").Message, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>The Sequence's second route reads a constant instead of the item, so the region reads two outside strings.</summary>
+    private static WorkflowDefinition TwoInputs() => With(InlineSource(),
+        nodes: nodes => nodes.Add("constant", new(NodeTypes.StringConstant, "1.0.0") { StringConstant = new("x") }),
+        data: data => data.SetItem("item-upper", Data("constant", "out", "upper", "in")));
+
     [Fact]
-    public void Prepare_refuses_more_than_one_outside_input_because_a_call_has_one_input_pin()
+    public void Prepare_packs_two_outside_inputs_into_one_shaped_child_input_read_back_by_typed_gets()
+    {
+        var plan = Prepare(TwoInputs());
+
+        Assert.True(plan.IsExtractable, string.Join("; ", plan.Diagnostics.Select(diagnostic => diagnostic.Message)));
+        Assert.Empty(Errors(plan));
+        var boundary = plan.Boundary!;
+        Assert.Equal(WorkflowDataTypes.Json, boundary.InputDataType);
+        Assert.Null(boundary.InputSource);
+        Assert.Equal([new PortReference("constant", "out"), new PortReference("each", "item")], boundary.PackedInputs.Select(input => input.Source));
+        Assert.All(boundary.PackedInputs, input => Assert.Matches("^field-[0-9a-f]{8}$", input.FieldId));
+        Assert.All(boundary.PackedInputs, input => Assert.Equal(WorkflowDataTypes.String, input.DataType));
+        Assert.Equal("pack", boundary.PackNodeId);
+
+        var child = plan.ChildDraft!;
+        Assert.Empty(WorkflowValidator.Validate(child));
+        var input = child.Nodes["input"];
+        Assert.Equal(WorkflowDataTypes.Json, input.InputDataType);
+        Assert.Equal(boundary.PackedInputs.Select(packed => packed.FieldId), input.InputShape!.Fields.Select(field => field.Id));
+        Assert.All(input.InputShape.Fields, field => Assert.True(field.Required));
+        var gets = child.Nodes.Where(pair => pair.Value.Type == NodeTypes.ObjectGet).ToArray();
+        Assert.Equal(2, gets.Length);
+        Assert.Equal(boundary.PackedInputs.Select(packed => packed.FieldId).Order(), gets.Select(pair => pair.Value.ObjectGet!.FieldId).Order());
+        // Every read hangs off the Input, and the region reads only from the reads (never from the Input directly).
+        Assert.All(gets, pair => Assert.Contains(child.Connections.Values, edge => edge.Source == new PortReference("input", "out") && edge.Target == new PortReference(pair.Key, "in")));
+        Assert.DoesNotContain(child.Connections.Values, edge => edge.Source == new PortReference("input", "out") && edge.Target.NodeId is "agent" or "upper");
+        Assert.Equal(2, plan.ChildDraft!.Connections.Values.Count(edge => edge.Source.NodeId.StartsWith("pack-get", StringComparison.Ordinal) && edge.Target.NodeId is "agent" or "upper"));
+        WorkflowLayoutJson.Validate(plan.ChildLayout!, child);
+        var info = Assert.Single(plan.Diagnostics, diagnostic => diagnostic.Code == WorkflowChildExtractionCodes.PreviewPacking);
+        Assert.Equal("info", info.Severity);
+    }
+
+    [Fact]
+    public void Bind_adds_one_make_object_node_that_feeds_the_pinned_call_and_the_parent_validates()
+    {
+        var source = TwoInputs();
+        var plan = Prepare(source);
+        var binding = plan.Bind(Publish(plan.ChildDraft!));
+
+        Assert.True(binding.IsBound, string.Join("; ", binding.Diagnostics.Select(diagnostic => diagnostic.Message)));
+        var parent = binding.Definition!;
+        Assert.Empty(WorkflowValidator.Validate(parent));
+        WorkflowLayoutJson.Validate(binding.Layout!, parent);
+        Assert.Equal(NodeTypes.ObjectMake, parent.Nodes["pack"].Type);
+        Assert.Equal(plan.Boundary!.InputShape, parent.Nodes["pack"].ObjectMake);
+        Assert.Equal([new PortReference("pack", "out")], parent.Connections.Values.Where(edge => edge.Target == new PortReference("call", "in")).Select(edge => edge.Source));
+        foreach (var packed in plan.Boundary.PackedInputs)
+            Assert.Contains(parent.Connections.Values, edge => edge.Source == packed.Source && edge.Target == new PortReference("pack", packed.FieldId));
+        Assert.Equal(source.Nodes.Count - 3 + 2, parent.Nodes.Count);
+        Assert.Equal("Pack inputs", binding.Layout!.Nodes["pack"].Label);
+    }
+
+    [Fact]
+    public void Packed_inputs_are_deterministic_and_the_ids_come_from_the_source_port_not_a_counter()
+    {
+        var first = Prepare(TwoInputs());
+        var second = Prepare(TwoInputs(), selection: ["upper", "agent", "sequence"]);
+
+        Assert.Equal(first.ExpectedContentHash, second.ExpectedContentHash);
+        Assert.Equal(first.Boundary!.PackedInputs.Select(packed => packed.FieldId), second.Boundary!.PackedInputs.Select(packed => packed.FieldId));
+        // A different second source gives a different field ID for it and keeps the item field.
+        var other = With(TwoInputs(), nodes: nodes => nodes.Remove("constant").Add("other", new(NodeTypes.StringConstant, "1.0.0") { StringConstant = new("x") }),
+            data: data => data.SetItem("item-upper", Data("other", "out", "upper", "in")));
+        var itemField = first.Boundary.PackedInputs.Single(packed => packed.Source.NodeId == "each").FieldId;
+        Assert.Equal(itemField, Prepare(other).Boundary!.PackedInputs.Single(packed => packed.Source.NodeId == "each").FieldId);
+        Assert.NotEqual(first.Boundary.PackedInputs.Single(packed => packed.Source.NodeId == "constant").FieldId,
+            Prepare(other).Boundary!.PackedInputs.Single(packed => packed.Source.NodeId == "other").FieldId);
+    }
+
+    [Fact]
+    public void One_packed_source_feeding_two_region_nodes_gets_one_read_and_one_pin()
+    {
+        var source = With(TwoInputs(),
+            nodes: nodes => nodes.Add("upper2", new(NodeTypes.SequenceUppercase, "1.0.0")),
+            data: data => data.Add("constant-upper2", Data("constant", "out", "upper2", "in")),
+            execution: edges => edges.SetItem("second-return", Execution("upper2", "then", "each", "feedback")).Add("upper-upper2", Execution("upper", "then", "upper2", "execute")));
+
+        var plan = Prepare(source, ["sequence", "agent", "upper", "upper2"]);
+
+        Assert.True(plan.IsExtractable, string.Join("; ", plan.Diagnostics.Select(diagnostic => diagnostic.Message)));
+        Assert.Equal(2, plan.Boundary!.PackedInputs.Length);
+        var constantRead = plan.ChildDraft!.Nodes.Single(pair => pair.Value.ObjectGet?.FieldId == plan.Boundary.PackedInputs.Single(packed => packed.Source.NodeId == "constant").FieldId).Key;
+        Assert.Equal(["upper", "upper2"], plan.ChildDraft.Connections.Values.Where(edge => edge.Source.NodeId == constantRead && edge.Target.NodeId != "input")
+            .Select(edge => edge.Target.NodeId).Order());
+        var binding = plan.Bind(Publish(plan.ChildDraft));
+        Assert.True(binding.IsBound, string.Join("; ", binding.Diagnostics.Select(diagnostic => diagnostic.Message)));
+        Assert.Equal(2, binding.Definition!.Connections.Values.Count(edge => edge.Target.NodeId == "pack"));
+    }
+
+    [Fact]
+    public void Prepare_refuses_to_pack_a_json_input_and_names_the_wire_and_the_supported_types()
     {
         var source = With(InlineSource(),
-            nodes: nodes => nodes.Add("constant", new(NodeTypes.StringConstant, "1.0.0") { StringConstant = new("x") }),
-            data: data => data.SetItem("item-upper", Data("constant", "out", "upper", "in")));
+            nodes: nodes => nodes.Add("raw", new(NodeTypes.Input, "1.0.0") { InputDataType = WorkflowDataTypes.Json }),
+            data: data => data.SetItem("item-upper", Data("raw", "out", "upper", "in")));
 
-        Assert.Equal([WorkflowChildExtractionCodes.MultipleCrossingInputs], Errors(Prepare(source)));
+        var plan = Prepare(source);
+
+        Assert.Equal([WorkflowChildExtractionCodes.MultipleCrossingInputs], Errors(plan));
+        var message = plan.Diagnostics.Single(diagnostic => diagnostic.Severity == "error").Message;
+        Assert.Contains("item-upper", message, StringComparison.Ordinal);
+        Assert.Contains("'json'", message, StringComparison.Ordinal);
+        Assert.Contains("string, integer, number and boolean", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Prepare_refuses_more_than_thirty_two_packed_inputs()
+    {
+        var nodes = InlineSource().Nodes.Remove("upper").Remove("agent");
+        var data = InlineSource().Connections.Remove("item-agent").Remove("item-upper").Remove("result");
+        var execution = InlineSource().ExecutionConnections!.Remove("sequence-first").Remove("sequence-second").Remove("first-return").Remove("second-return");
+        var sequence = new NodeDefinition(NodeTypes.Sequence, "1.0.0") { Sequence = new([new("a", "A"), new("b", "B"), new("c", "C")]) };
+        nodes = nodes.SetItem("sequence", sequence);
+        for (var route = 0; route < 3; route++)
+        {
+            var previous = ("sequence", $"then.{"abc"[route]}");
+            for (var step = 0; step < 11; step++)
+            {
+                var id = $"u{route}-{step}";
+                var constant = $"k{route}-{step}";
+                nodes = nodes.Add(id, new(NodeTypes.SequenceUppercase, "1.0.0")).Add(constant, new(NodeTypes.StringConstant, "1.0.0") { StringConstant = new("x") });
+                data = data.Add($"d-{id}", Data(constant, "out", id, "in"));
+                execution = execution.Add($"e-{id}", Execution(previous.Item1, previous.Item2, id, "execute"));
+                previous = (id, "then");
+            }
+            execution = execution.Add($"ret-{route}", Execution(previous.Item1, previous.Item2, "each", "feedback"));
+        }
+        var source = InlineSource() with { Nodes = nodes, Connections = data, ExecutionConnections = execution };
+        var selection = nodes.Keys.Where(id => id == "sequence" || id.StartsWith('u'));
+
+        var plan = Prepare(source, selection);
+
+        Assert.Equal([WorkflowChildExtractionCodes.MultipleCrossingInputs], Errors(plan));
+        Assert.Contains("at most 32", plan.Diagnostics.Single(diagnostic => diagnostic.Severity == "error").Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Bind_refuses_a_single_input_child_for_a_packed_plan()
+    {
+        var packed = Prepare(TwoInputs());
+        var plain = Prepare(InlineSource()).ChildDraft!;
+
+        var binding = packed.Bind(Publish(plain));
+
+        Assert.False(binding.IsBound);
+        Assert.Contains(binding.Diagnostics, diagnostic => diagnostic.Code == WorkflowChildExtractionCodes.BindBoundary);
     }
 
     [Fact]

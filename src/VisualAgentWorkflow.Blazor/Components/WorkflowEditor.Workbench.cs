@@ -834,14 +834,81 @@ public partial class WorkflowEditor
     private string? childExtractionLayoutHash;
     private WorkflowChildExtractionPreview? childExtractionPreview;
 
+    /// <summary>The child workflow an extraction created in this editor session; offered for removal while the graph no longer calls it.</summary>
+    private sealed record ChildLeftover(string ChildId, int Version, string ContentHash);
+    private ChildLeftover? childLeftover;
+    private bool childLeftoverAsking;
+    private bool childLeftoverBusy;
+    private bool focusLeftoverKeep;
+    private ElementReference leftoverKeepButton;
+    private string? childLeftoverNotice;
+    private string? childLeftoverNoticeHash;
+    private string? childLeftoverError;
+
+    /// <summary>
+    /// The unused-child offer: shown only while the current graph has no call to the child, so it appears after Undo, hides after Redo and
+    /// returns after the next Undo. It never mentions a child that a graph still uses.
+    /// </summary>
+    private bool ShowsChildLeftover => childLeftover is { } leftover && !WorkflowChildExtractionFlow.CallsWorkflow(Definition, leftover.ChildId);
+
+    private Task AskDiscardUnusedChild()
+    {
+        if (!ShowsChildLeftover || childLeftoverBusy) return Task.CompletedTask;
+        childLeftoverAsking = true;
+        childLeftoverError = null;
+        focusLeftoverKeep = true;
+        return Task.CompletedTask;
+    }
+
+    private Task KeepUnusedChild()
+    {
+        if (childLeftoverBusy) return Task.CompletedTask;
+        childLeftover = null;
+        childLeftoverAsking = false;
+        childLeftoverError = null;
+        return Task.CompletedTask;
+    }
+
+    private async Task ConfirmDiscardUnusedChild()
+    {
+        if (!ShowsChildLeftover || !childLeftoverAsking || childLeftoverBusy || ChildExtraction is null || childLeftover is not { } leftover) return;
+        childLeftoverBusy = true;
+        childLeftoverError = null;
+        try
+        {
+            var outcome = await ChildExtraction.DiscardUnusedChildAsync(leftover.ChildId, leftover.ContentHash);
+            childLeftoverAsking = false;
+            if (!outcome.Succeeded)
+            {
+                childLeftoverError = outcome.Message;
+                if (outcome.Status is WorkflowChildDiscardStatus.Changed or WorkflowChildDiscardStatus.NotFound) childLeftover = null;
+                return;
+            }
+            childLeftover = null;
+            childLeftoverNotice = outcome.Message;
+            childLeftoverNoticeHash = WorkflowJson.ComputeDraftHash(Definition);
+            if (ChildWorkflowCreated.HasDelegate) await ChildWorkflowCreated.InvokeAsync(leftover.ChildId);
+        }
+        catch (Exception exception)
+        {
+            childLeftoverAsking = false;
+            childLeftoverError = $"Workflow {leftover.ChildId} could not be removed and was left as it is: {exception.Message}";
+        }
+        finally
+        {
+            childLeftoverBusy = false;
+        }
+    }
+
     /// <summary>
     /// A success notice describes one edit, so it is shown only while the document is the one that edit produced. Undo, redo or any
     /// later definition change clears it, so it never claims a replacement the graph no longer shows.
     /// </summary>
     private void ClearStaleEditNotices()
     {
-        if (childExtractionNotice is null && functionExtractionNotice is null) return;
+        if (childExtractionNotice is null && functionExtractionNotice is null && childLeftoverNotice is null) return;
         var current = WorkflowJson.ComputeDraftHash(Definition);
+        if (childLeftoverNotice is not null && childLeftoverNoticeHash != current) childLeftoverNotice = null;
         if (childExtractionNotice is not null && childExtractionNoticeHash != current) childExtractionNotice = null;
         if (functionExtractionNotice is not null && functionExtractionNoticeHash != current) functionExtractionNotice = null;
     }
@@ -927,8 +994,13 @@ public partial class WorkflowEditor
             childExtractionOpen = false;
             childExtractionPreview = null;
             childExtractionNoticeHash = WorkflowJson.ComputeDraftHash(outcome.Definition!);
+            childLeftoverNotice = null;
+            childLeftoverAsking = false;
+            childLeftoverError = null;
+            // A reused child may predate this extraction (a retry after a failure), so only a child this call created is offered for removal.
+            childLeftover = outcome is { ReusedChild: false, ChildContentHash: { } contentHash } ? new(outcome.ChildWorkflowId!, outcome.Version ?? 1, contentHash) : null;
             childExtractionNotice = $"Created and published workflow {outcome.ChildWorkflowId} (version {outcome.Version}) and replaced the Sequence routes with a call to it. " +
-                $"Undo restores this graph; workflow {outcome.ChildWorkflowId} remains and can be deleted from Deleted workflows. Save the workflow draft to keep the change.";
+                $"Undo restores this graph and then offers to delete the unused workflow {outcome.ChildWorkflowId}. Save the workflow draft to keep the change.";
             if (ChildWorkflowCreated.HasDelegate) await ChildWorkflowCreated.InvokeAsync(outcome.ChildWorkflowId!);
         }
         catch (Exception exception)

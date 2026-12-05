@@ -773,6 +773,10 @@
 .vaw-child-extraction-refusal ul { display: grid; gap: var(--vaw-space-3); margin: 0; padding: 0; list-style: none; }
 .vaw-child-extraction-refusal li { display: grid; gap: var(--vaw-space-1); }
 .vaw-child-extraction-refusal li code { justify-self: start; color: var(--vaw-muted); font-family: var(--vaw-mono); font-size: .75rem; }
+.vaw-child-extraction-leftover { display: grid; gap: var(--vaw-space-3); }
+.vaw-child-extraction-leftover p { margin: 0; overflow-wrap: anywhere; }
+.vaw-child-extraction-leftover-actions { display: flex; flex-wrap: wrap; gap: var(--vaw-space-2); }
+.vaw-child-extraction-packed { grid-template-columns: 1fr; }
 .vaw-child-extraction-detail { color: var(--vaw-muted); overflow-wrap: anywhere; }
 .vaw-child-extraction-budget, .vaw-child-extraction-tools { margin: 0; padding: 0 var(--vaw-space-5) var(--vaw-space-3); overflow-wrap: anywhere; }
 .vaw-child-extraction-actions { align-items: center; }

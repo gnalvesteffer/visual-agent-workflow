@@ -15,7 +15,22 @@ public sealed record WorkflowChildExtractionBoundary(
     PortReference? InputSource,
     PortReference? OutputSource,
     ImmutableArray<string> ParameterIds,
-    ImmutableArray<string> RegionNodeIds);
+    ImmutableArray<string> RegionNodeIds)
+{
+    /// <summary>
+    /// The outside values the child receives as fields of one shaped json Input, in field order; empty when the region reads at most one
+    /// outside value (which then crosses as the plain string or json Input). Each field is read in the child by a <c>core.object.get</c>
+    /// and filled in the parent by one pin of a <c>core.object.make</c>.
+    /// </summary>
+    public ImmutableArray<WorkflowChildExtractionPackedInput> PackedInputs { get; init; } = [];
+    /// <summary>The closed shape of the packed child Input; null unless <see cref="PackedInputs"/> is non-empty.</summary>
+    public JsonObjectShape? InputShape { get; init; }
+    /// <summary>The Make object node <c>Bind</c> adds to the parent; null unless <see cref="PackedInputs"/> is non-empty.</summary>
+    public string? PackNodeId { get; init; }
+}
+
+/// <summary>One outside value packed into the child's Input: the stable field ID, its display name, its scalar wire type and the parent port that feeds it.</summary>
+public sealed record WorkflowChildExtractionPackedInput(string FieldId, string Name, string DataType, PortReference Source);
 
 /// <summary>The outcome of <see cref="WorkflowChildExtractionPlan.Bind"/>; the definition and layout exist only when no error was raised.</summary>
 public sealed record WorkflowChildExtractionBinding(
@@ -81,6 +96,7 @@ public static class WorkflowChildExtractionCodes
     public const string ShapedJson = "extract.json.shaped";
     public const string MultipleExits = "extract.exit.multiple";
     public const string CrossingType = "extract.crossing.type";
+    /// <summary>The region reads several outside values and they cannot be packed into one object input (a json or array value, or more than 32 values).</summary>
     public const string MultipleCrossingInputs = "extract.crossing.multiple";
     public const string ChildId = "extract.child-id";
     public const string Limit = "extract.limit";
@@ -89,6 +105,7 @@ public static class WorkflowChildExtractionCodes
     public const string BindBoundary = "extract.bind.boundary";
     public const string BindParentInvalid = "extract.bind.parent-invalid";
     public const string PreviewBudget = "extract.preview.budget";
+    public const string PreviewPacking = "extract.preview.packing";
 }
 
 /// <summary>
@@ -123,7 +140,7 @@ public static class WorkflowChildExtraction
         var routes = TraceRoutes(source, selected, sequenceId);
         if (routes.Issues is { Length: > 0 }) return Refused(routes.Issues);
 
-        var wires = ClassifyData(source, selected);
+        var wires = ClassifyData(source, layout, selected);
         if (wires.Issues is { Length: > 0 }) return Refused(wires.Issues);
 
         var inputId = Unique("input", selected);
@@ -137,7 +154,8 @@ public static class WorkflowChildExtraction
                     ? $"The child would hold {selected.Count + 2} nodes; a workflow holds at most {MaximumChildNodes}."
                     : $"The region uses {parameterIds.Length} workflow parameters; a call maps at most {MaximumParameters}."));
 
-        var inputType = wires.InputType ?? WorkflowDataTypes.String;
+        var packed = wires.PackedInputs;
+        var inputType = packed.IsDefaultOrEmpty ? wires.InputType ?? WorkflowDataTypes.String : WorkflowDataTypes.Json;
         var outputType = wires.OutputType ?? inputType;
         var child = BuildChild(source, selected, childId, inputId, outputId, inputType, outputType, routes, wires, parameterIds);
         var childIssues = WorkflowValidator.Validate(child);
@@ -148,15 +166,27 @@ public static class WorkflowChildExtraction
         var childLayout = BuildChildLayout(source, layout, child, selected, inputId, outputId);
         WorkflowLayoutJson.Validate(childLayout, child);
         var boundary = new WorkflowChildExtractionBoundary(childId, routes.OwnerId!, callNodeId, inputType, outputType,
-            wires.InputSource, wires.OutputSource, parameterIds, [.. selected.Order(StringComparer.Ordinal)]);
+            wires.InputSource, wires.OutputSource, parameterIds, [.. selected.Order(StringComparer.Ordinal)])
+        {
+            PackedInputs = packed.IsDefault ? [] : packed,
+            InputShape = packed.IsDefaultOrEmpty ? null : PackedShape(packed),
+            PackNodeId = packed.IsDefaultOrEmpty ? null : Unique("pack", source.Nodes.Keys.Append(callNodeId).ToHashSet(StringComparer.Ordinal))
+        };
         var diagnostics = ImmutableArray.Create(new WorkflowChildExtractionDiagnostic(WorkflowChildExtractionCodes.PreviewBudget, "info",
             $"nodes.{routes.OwnerId}",
             $"Each item now runs the region as a pinned child call. The call still spends one body pass per item from the shared " +
             $"{WorkflowLoopLimits.MaximumTotalBodyPassesPerRun:N0}-pass run pool, and the child runs inside that same pool. Run evidence for the region " +
             $"now records under the call scope '{routes.OwnerId}/N/{callNodeId}' (one child run per item) instead of '{routes.OwnerId}/N'."));
+        if (!packed.IsDefaultOrEmpty)
+            diagnostics = diagnostics.Add(new(WorkflowChildExtractionCodes.PreviewPacking, "info", $"nodes.{routes.OwnerId}",
+                $"The region reads {packed.Length} outside values. The child takes one object input: the parent gets a Make object node that packs " +
+                $"{string.Join(", ", packed.Select(input => $"{input.Name} ({input.DataType})"))}, and the child reads each field back with a Get object field node."));
         return new(diagnostics, child, childLayout, boundary, ExpectedHash(child),
             new(source, layout, selected, sequenceId, routes.Entry!, routes.ExitExecutionIds, wires.CrossingIds, wires.ExitIds));
     }
+
+    private static JsonObjectShape PackedShape(ImmutableArray<WorkflowChildExtractionPackedInput> packed) =>
+        new([.. packed.Select(input => new JsonObjectFieldShape(input.FieldId, input.Name, input.DataType, true))]);
 
     private static WorkflowChildExtractionPlan Refused(ImmutableArray<WorkflowChildExtractionDiagnostic> issues) => new(issues);
 
@@ -282,32 +312,61 @@ public static class WorkflowChildExtraction
     }
 
     private sealed record Wires(ImmutableArray<WorkflowChildExtractionDiagnostic> Issues, PortReference? InputSource, string? InputType,
-        PortReference? OutputSource, string? OutputType, ImmutableArray<string> CrossingIds, ImmutableArray<string> ExitIds);
+        PortReference? OutputSource, string? OutputType, ImmutableArray<string> CrossingIds, ImmutableArray<string> ExitIds,
+        ImmutableArray<WorkflowChildExtractionPackedInput> PackedInputs = default);
 
-    private static Wires ClassifyData(WorkflowDefinition source, ImmutableHashSet<string> selected)
+    private static Wires ClassifyData(WorkflowDefinition source, WorkflowLayout layout, ImmutableHashSet<string> selected)
     {
         Wires Fail(string code, string message) => new(Error(code, "selection", message), null, null, null, null, [], []);
         var crossing = source.Connections.Where(pair => !selected.Contains(pair.Value.Source.NodeId) && selected.Contains(pair.Value.Target.NodeId)).ToArray();
         var exiting = source.Connections.Where(pair => selected.Contains(pair.Value.Source.NodeId) && !selected.Contains(pair.Value.Target.NodeId)).ToArray();
+        var inputs = crossing.Select(pair => pair.Value.Source).Distinct().ToArray();
+        var packing = inputs.Length > 1;
 
         foreach (var (id, wire) in crossing.Concat(exiting))
         {
             if (GraphFunctionExtraction.CrossesShapedJson(source, wire))
                 return Fail(WorkflowChildExtractionCodes.ShapedJson, $"Wire '{id}' carries a shaped JSON object across the selection boundary; shaped json crossings are not supported.");
-            if (SourceType(source, wire.Source) is not (WorkflowDataTypes.String or WorkflowDataTypes.Json))
+            var type = SourceType(source, wire.Source);
+            var isInput = !selected.Contains(wire.Source.NodeId);
+            if (packing && isInput)
+            {
+                if (!JsonObjectShapes.IsFieldType(type))
+                    return Fail(WorkflowChildExtractionCodes.MultipleCrossingInputs,
+                        $"The region reads {inputs.Length} outside values, which would be packed into one object input, but wire '{id}' carries '{type ?? "an unknown type"}' and only string, integer, number and boolean values can be packed; route the values through text first.");
+            }
+            else if (type is not (WorkflowDataTypes.String or WorkflowDataTypes.Json))
                 return Fail(WorkflowChildExtractionCodes.CrossingType,
-                    $"Wire '{id}' carries '{SourceType(source, wire.Source) ?? "an unknown type"}' across the selection boundary; a child call carries only string or json.");
+                    $"Wire '{id}' carries '{type ?? "an unknown type"}' across the selection boundary; a child call carries only string or json.");
         }
-        var inputs = crossing.Select(pair => pair.Value.Source).Distinct().ToArray();
-        if (inputs.Length > 1)
+        if (inputs.Length > JsonObjectShapeLimits.MaximumFields)
             return Fail(WorkflowChildExtractionCodes.MultipleCrossingInputs,
-                "The region reads more than one outside value, but a child call has a single input pin; route them through one string or json value first.");
+                $"The region reads {inputs.Length} outside values, but a packed object input holds at most {JsonObjectShapeLimits.MaximumFields}; combine some of them first.");
         var outputs = exiting.Select(pair => pair.Value.Source).Distinct().ToArray();
         if (outputs.Length > 1)
             return Fail(WorkflowChildExtractionCodes.MultipleExits, "The region sends more than one value to the rest of the graph, but a child call has a single output pin.");
-        return new([], inputs.SingleOrDefault(), inputs.Length == 1 ? SourceType(source, inputs[0]) : null,
+        return new([], packing ? null : inputs.SingleOrDefault(), inputs.Length == 1 ? SourceType(source, inputs[0]) : null,
             outputs.SingleOrDefault(), outputs.Length == 1 ? SourceType(source, outputs[0]) : null,
-            [.. crossing.Select(pair => pair.Key).Order(StringComparer.Ordinal)], [.. exiting.Select(pair => pair.Key).Order(StringComparer.Ordinal)]);
+            [.. crossing.Select(pair => pair.Key).Order(StringComparer.Ordinal)], [.. exiting.Select(pair => pair.Key).Order(StringComparer.Ordinal)],
+            packing ? Pack(source, layout, inputs) : []);
+    }
+
+    /// <summary>Field IDs derive from the source port (never random) so the same region always plans the same child and a retry can reuse it.</summary>
+    private static ImmutableArray<WorkflowChildExtractionPackedInput> Pack(WorkflowDefinition source, WorkflowLayout layout, PortReference[] inputs)
+    {
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        var packed = ImmutableArray.CreateBuilder<WorkflowChildExtractionPackedInput>();
+        foreach (var port in inputs.OrderBy(port => port.NodeId, StringComparer.Ordinal).ThenBy(port => port.PortId, StringComparer.Ordinal))
+        {
+            var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(port.NodeId + "\n" + port.PortId))).ToLowerInvariant();
+            var length = 8;
+            while (!used.Add("field-" + digest[..length])) length++;
+            var label = layout.Nodes.TryGetValue(port.NodeId, out var presentation) && !string.IsNullOrWhiteSpace(presentation.Label) ? presentation.Label.Trim() : port.NodeId;
+            var name = port.PortId is "out" ? label : $"{label} {port.PortId}";
+            packed.Add(new("field-" + digest[..length], name.Length > JsonObjectShapeLimits.MaximumNameCharacters ? name[..JsonObjectShapeLimits.MaximumNameCharacters] : name,
+                SourceType(source, port)!, port));
+        }
+        return packed.ToImmutable();
     }
 
     private static string? SourceType(WorkflowDefinition source, PortReference port) =>
@@ -326,13 +385,29 @@ public static class WorkflowChildExtraction
         string inputId, string outputId, string inputType, string outputType, Routes routes, Wires wires, ImmutableArray<string> parameterIds)
     {
         var json = WorkflowDataTypes.Json;
+        var packed = wires.PackedInputs.IsDefault ? [] : wires.PackedInputs;
         var nodes = selected.ToImmutableSortedDictionary(id => id, id => source.Nodes[id], StringComparer.Ordinal)
-            .Add(inputId, new(NodeTypes.Input, "1.0.0") { InputDataType = inputType == json ? json : null })
+            .Add(inputId, new(NodeTypes.Input, "1.0.0") { InputDataType = inputType == json ? json : null, InputShape = packed.IsEmpty ? null : PackedShape(packed) })
             .Add(outputId, new(NodeTypes.Output, "1.0.0") { OutputDataType = outputType == json ? json : null });
         var data = source.Connections.Where(pair => selected.Contains(pair.Value.Source.NodeId) && selected.Contains(pair.Value.Target.NodeId))
             .ToImmutableSortedDictionary(StringComparer.Ordinal).ToBuilder();
+        var readers = new Dictionary<PortReference, string>();
+        var usedNodeIds = selected.Concat([inputId, outputId]).ToHashSet(StringComparer.Ordinal);
+        foreach (var input in packed)
+        {
+            // One typed read per packed value; every crossing wire from that value now leaves the read.
+            var readerId = Unique("pack-get", usedNodeIds);
+            usedNodeIds.Add(readerId);
+            readers[input.Source] = readerId;
+            nodes = nodes.Add(readerId, new(NodeTypes.ObjectGet, "1.0.0") { ObjectGet = new(input.FieldId, input.DataType) });
+            var readWire = Unique("child-pack-read", data.Keys.ToHashSet(StringComparer.Ordinal));
+            data[readWire] = new(new(inputId, "out"), new(readerId, "in"), "data");
+        }
         foreach (var id in wires.CrossingIds)
-            data[id] = source.Connections[id] with { Source = new(inputId, "out") };
+        {
+            var origin = source.Connections[id].Source;
+            data[id] = source.Connections[id] with { Source = readers.TryGetValue(origin, out var reader) ? new(reader, "out") : new(inputId, "out") };
+        }
         if (wires.OutputSource is { } exit) data["child-output"] = new(exit, new(outputId, "in"), "data");
         else data["child-output"] = new(new(inputId, "out"), new(outputId, "in"), "data");
         var execution = (source.ExecutionConnections ?? ImmutableSortedDictionary<string, ConnectionDefinition>.Empty)
@@ -370,16 +445,19 @@ public static class WorkflowChildExtraction
     private static WorkflowLayout BuildChildLayout(WorkflowDefinition source, WorkflowLayout layout, WorkflowDefinition child,
         ImmutableHashSet<string> selected, string inputId, string outputId)
     {
+        var readers = child.Nodes.Where(pair => pair.Value.Type == NodeTypes.ObjectGet).Select(pair => pair.Key).Order(StringComparer.Ordinal).ToArray();
+        var shift = readers.Length == 0 ? 440 : 760; // packed reads sit between the Input and the region
         var points = selected.Select(id => layout.Nodes[id].Position).ToArray();
         var minX = points.Min(point => point.X);
         var minY = points.Min(point => point.Y);
-        GraphPoint Move(GraphPoint point) => new(Math.Clamp(point.X - minX + 440, 0, WorkflowLayoutJson.MaximumCoordinate - 440),
+        GraphPoint Move(GraphPoint point) => new(Math.Clamp(point.X - minX + shift, 0, WorkflowLayoutJson.MaximumCoordinate - shift),
             Math.Clamp(point.Y - minY + 160, 0, WorkflowLayoutJson.MaximumCoordinate));
         var created = WorkflowLayout.Create(child);
         var nodes = created.Nodes.ToBuilder();
         foreach (var id in selected) nodes[id] = layout.Nodes[id] with { Position = Move(layout.Nodes[id].Position) };
         var right = selected.Max(id => nodes[id].Position.X);
         nodes[inputId] = new(new(80, 160));
+        for (var index = 0; index < readers.Length; index++) nodes[readers[index]] = new(new(420, 160 + index * 120));
         nodes[outputId] = new(new(Math.Min(WorkflowLayoutJson.MaximumCoordinate, right + 360), 160));
         var wires = ImmutableSortedDictionary.CreateBuilder<string, WirePresentation>(StringComparer.Ordinal);
         foreach (var (key, route) in layout.Wires)
@@ -434,6 +512,12 @@ public static class WorkflowChildExtraction
         var data = source.Connections.Where(pair => !region.Contains(pair.Value.Source.NodeId) && !region.Contains(pair.Value.Target.NodeId))
             .ToImmutableSortedDictionary(StringComparer.Ordinal).ToBuilder();
         if (boundary.InputSource is { } input) data[NewId("extract-call-input")] = new(input, new(callId, "in"), "data");
+        if (boundary.PackNodeId is { } packId)
+        {
+            foreach (var packedInput in boundary.PackedInputs)
+                data[NewId("extract-pack-input")] = new(packedInput.Source, new(packId, packedInput.FieldId), "data");
+            data[NewId("extract-call-input")] = new(new(packId, "out"), new(callId, "in"), "data");
+        }
         foreach (var target in state.ExitDataIds.Select(id => source.Connections[id].Target).Distinct())
             data[NewId("extract-call-output")] = new(new(callId, "out"), target, "data");
         var execution = (source.ExecutionConnections ?? ImmutableSortedDictionary<string, ConnectionDefinition>.Empty)
@@ -444,7 +528,9 @@ public static class WorkflowChildExtraction
 
         var parent = source with
         {
-            Nodes = source.Nodes.RemoveRange(region).Add(callId, call),
+            Nodes = boundary.PackNodeId is { } makeId
+                ? source.Nodes.RemoveRange(region).Add(callId, call).Add(makeId, new(NodeTypes.ObjectMake, "1.0.0") { ObjectMake = boundary.InputShape })
+                : source.Nodes.RemoveRange(region).Add(callId, call),
             Connections = data.ToImmutable(),
             ExecutionConnections = execution.ToImmutable()
         };
@@ -453,7 +539,7 @@ public static class WorkflowChildExtraction
             return new(null, null, null, [new(WorkflowChildExtractionCodes.BindParentInvalid, "error", "definition",
                 "The parent does not validate after the call replaces the region: " +
                 string.Join("; ", parentIssues.Select(issue => $"{issue.Code} ({issue.Path})")))]);
-        var parentLayout = ParentLayout(state, parent, callId);
+        var parentLayout = ParentLayout(state, parent, callId, boundary.PackNodeId);
         WorkflowLayoutJson.Validate(parentLayout, parent);
         return new(parent, parentLayout, callId, []);
     }
@@ -466,11 +552,12 @@ public static class WorkflowChildExtraction
             return false;
         var output = revision.Nodes.Values.Single(node => node.Type == NodeTypes.Output);
         return WorkflowPorts.Outputs(input).SingleOrDefault()?.DataType == boundary.InputDataType &&
+            Equals(input.InputShape, boundary.InputShape) &&
             WorkflowPorts.Inputs(output).SingleOrDefault()?.DataType == boundary.OutputDataType &&
             (revision.Parameters?.Keys ?? []).Order(StringComparer.Ordinal).SequenceEqual(boundary.ParameterIds);
     }
 
-    private static WorkflowLayout ParentLayout(WorkflowChildExtractionPlan.State state, WorkflowDefinition parent, string callId)
+    private static WorkflowLayout ParentLayout(WorkflowChildExtractionPlan.State state, WorkflowDefinition parent, string callId, string? packId)
     {
         var region = state.Region;
         var layout = state.Layout;
@@ -481,13 +568,10 @@ public static class WorkflowChildExtraction
                 sections[id] = section with { NodeIds = [.. section.NodeIds.Where(member => !region.Contains(member)), callId] };
         var reconciled = (layout with { Sections = sections.ToImmutable() }).Reconcile(parent);
         var label = layout.Nodes[state.SequenceNodeId].Label;
-        return reconciled with
-        {
-            Nodes = reconciled.Nodes.SetItem(callId, reconciled.Nodes[callId] with
-            {
-                Position = new(points.Average(point => point.X), points.Average(point => point.Y)),
-                Label = label
-            })
-        };
+        var position = new GraphPoint(points.Average(point => point.X), points.Average(point => point.Y));
+        var nodes = reconciled.Nodes.SetItem(callId, reconciled.Nodes[callId] with { Position = position, Label = label });
+        if (packId is not null)
+            nodes = nodes.SetItem(packId, reconciled.Nodes[packId] with { Position = new(Math.Max(0, position.X - 300), position.Y), Label = "Pack inputs" });
+        return reconciled with { Nodes = nodes };
     }
 }

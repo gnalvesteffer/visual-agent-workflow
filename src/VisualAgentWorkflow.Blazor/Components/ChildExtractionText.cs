@@ -7,13 +7,20 @@ namespace VisualAgentWorkflow.Blazor.Components;
 public static partial class ChildExtractionText
 {
     public const string ConsentFormat =
-        "Creates and publishes workflow {0} (version 1) and replaces {1} nodes with a call to it. Undo restores this graph; the published workflow remains and can be deleted from Deleted workflows.";
+        "Creates and publishes workflow {0} (version 1) and replaces {1} nodes with a call to it. Undo restores this graph and offers to delete the unused workflow; if you skip that, the published workflow remains and can be deleted from Deleted workflows.";
 
     public const string FolderProjectUnavailable =
-        "Extract to child workflow is not available in folder projects: they do not publish workflows. Open the project's workflow in a catalog project to use it.";
+        "Extract to child workflow is not available here. A call must pin an immutable published revision, and this editor has no workflow catalog to publish the child into (folder projects keep draft source files only, with no revisions). In Studio, use Download source snapshot on Projects, choose Import as new project, and extract in that catalog project.";
 
     public const string ToolPermissions =
         "Agents inside the child use the same tool permissions as this workflow.";
+
+    /// <summary>The confirmation for moving an unused extracted child to Deleted workflows; reversible, so it says how to get it back.</summary>
+    public static string DiscardConsent(string childId) =>
+        $"Move workflow {childId} to Deleted workflows? Nothing is destroyed: its published version and history are kept and you can restore it from Deleted workflows. If you redo the extraction, the call still works because it embeds that version.";
+
+    public static string Packing(int count) =>
+        $"The routes read {count} outside values, so the child takes one object input. This workflow gets a Make object node named Pack inputs that fills it, and the child reads each field back.";
 
     public static string Consent(string childId, int nodeCount) => string.Format(System.Globalization.CultureInfo.InvariantCulture, ConsentFormat, childId, nodeCount);
 
@@ -37,7 +44,7 @@ public static partial class ChildExtractionText
         WorkflowChildExtractionCodes.CrossingType =>
             "A route reads a value that is not text or JSON (for example the item position). A child workflow takes text or JSON only; convert the value to text first or read the item itself.",
         WorkflowChildExtractionCodes.MultipleCrossingInputs =>
-            "The routes read more than one value from outside the Sequence (for example the item and its position). A child workflow takes a single input; combine them into one text or JSON value first.",
+            "The routes read several values from outside the Sequence, and they cannot all be packed into the child's one object input. Only text, whole numbers, numbers and true/false values pack, up to 32 of them; convert a JSON or list value to text first, or read fewer values.",
         WorkflowChildExtractionCodes.ChildId =>
             "Choose a child workflow ID of up to 128 letters, digits, dots, dashes or underscores that starts with a letter or digit and is not this workflow's own ID.",
         WorkflowChildExtractionCodes.Limit =>

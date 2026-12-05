@@ -48,7 +48,7 @@ public sealed class ChildExtractionDialogTests
 
     public static TheoryData<string> RefusalCodes => new(typeof(WorkflowChildExtractionCodes)
         .GetFields(BindingFlags.Public | BindingFlags.Static).Where(member => member.IsLiteral)
-        .Select(member => (string)member.GetRawConstantValue()!).Where(code => code != WorkflowChildExtractionCodes.PreviewBudget)
+        .Select(member => (string)member.GetRawConstantValue()!).Where(code => code is not (WorkflowChildExtractionCodes.PreviewBudget or WorkflowChildExtractionCodes.PreviewPacking))
         .Append(WorkflowChildExtractionFlowCodes.NoRegion));
 
     [Fact]
@@ -66,7 +66,7 @@ public sealed class ChildExtractionDialogTests
         Assert.Contains("aria-label=\"Child workflow ID\"", html);
         Assert.Contains("aria-label=\"Close child workflow extraction\"", html);
         Assert.Contains(ChildExtractionText.Consent("process-item", 3), text);
-        Assert.Contains("Creates and publishes workflow process-item (version 1) and replaces 3 nodes with a call to it. Undo restores this graph; the published workflow remains and can be deleted from Deleted workflows.", text);
+        Assert.Contains("Creates and publishes workflow process-item (version 1) and replaces 3 nodes with a call to it. Undo restores this graph and offers to delete the unused workflow; if you skip that, the published workflow remains and can be deleted from Deleted workflows.", text);
         Assert.Contains("1,024-pass", text);
         Assert.Contains("each/N/call", text);
         Assert.Contains(ChildExtractionText.ToolPermissions, text);
@@ -76,6 +76,25 @@ public sealed class ChildExtractionDialogTests
         // The consent sits next to the button, in the footer, and the button points at it.
         Assert.Matches(new Regex("<footer[^>]*>.*id=\"child-extraction-consent\".*aria-describedby=\"child-extraction-consent\".*</footer>", RegexOptions.Singleline), html);
         Assert.Matches(new Regex("string.*string", RegexOptions.Singleline), text);
+    }
+
+    [Fact]
+    public async Task A_packed_region_lists_each_packed_value_and_says_the_parent_gets_a_make_object_node()
+    {
+        var parent = WorkflowChildExtractionFlowTests.InlineParent(packedInput: true);
+        var preview = WorkflowChildExtractionFlow.Preview(parent, WorkflowLayout.Create(parent), "sequence", "process-item");
+        Assert.True(preview.CanExtract, string.Join("; ", preview.Diagnostics.Select(diagnostic => diagnostic.Message)));
+
+        var html = await Render(preview, parent);
+        var text = Text(html);
+
+        Assert.Contains("object, 2 fields", text);
+        Assert.Matches(new Regex("<section[^>]*aria-label=\"Packed input fields\""), html);
+        Assert.Contains(ChildExtractionText.Packing(2), text);
+        Assert.Contains("Pack inputs", text);
+        Assert.Contains("constant", text); // the packed names come from the source nodes
+        Assert.Contains("each item", text);
+        Assert.False(PrimaryDisabled(html));
     }
 
     [Fact]
@@ -125,17 +144,17 @@ public sealed class ChildExtractionDialogTests
     }
 
     [Fact]
-    public async Task A_real_refusal_names_nodes_as_the_author_sees_them_and_shows_no_generated_ids()
+    public async Task A_real_refusal_shows_a_plain_sentence_the_code_and_no_generated_ids()
     {
-        var parent = WorkflowChildExtractionFlowTests.InlineParent(secondInput: true);
-        var preview = WorkflowChildExtractionFlow.Preview(parent, WorkflowLayout.Create(parent), "sequence", "process-item");
+        var parent = WorkflowChildExtractionFlowTests.InlineParent();
+        var preview = WorkflowChildExtractionFlow.Preview(parent, WorkflowLayout.Create(parent), "sequence", "inline-parent");
 
         var html = await Render(preview, parent);
         var text = Text(html);
 
         Assert.False(preview.CanExtract);
-        Assert.Contains("A child workflow takes a single input", text);
-        Assert.Contains("extract.crossing.multiple", text);
+        Assert.Contains("Choose a child workflow ID", text);
+        Assert.Contains("extract.child-id", text);
         Assert.True(PrimaryDisabled(html));
         Assert.DoesNotMatch(new Regex("[0-9a-f]{32}"), text);
     }
@@ -197,7 +216,7 @@ public sealed class ChildExtractionDialogTests
         var html = await RenderEditor(Parent, "sequence", new WorkflowChildExtractionFlow(directory.Catalog));
 
         Assert.Matches(new Regex("<button[^>]*type=\"button\"(?![^>]*disabled)[^>]*>\\s*Extract to child workflow…\\s*</button>", RegexOptions.Singleline), html);
-        Assert.DoesNotContain("not available in folder projects", html);
+        Assert.DoesNotContain("no workflow catalog to publish the child into", html);
         // Other nodes never offer it.
         Assert.DoesNotContain("Extract to child workflow…", await RenderEditor(Parent, "agent", new WorkflowChildExtractionFlow(directory.Catalog)));
     }
@@ -208,7 +227,15 @@ public sealed class ChildExtractionDialogTests
         var html = await RenderEditor(Parent, "sequence", null);
 
         Assert.Matches(new Regex("<button[^>]*disabled[^>]*>\\s*Extract to child workflow…\\s*</button>", RegexOptions.Singleline), html);
-        Assert.Contains("not available in folder projects", System.Net.WebUtility.HtmlDecode(html));
+        var text = Text(html);
+        Assert.Contains(ChildExtractionText.FolderProjectUnavailable, text);
+        // The reason names the real cause (no revisions to pin, no catalog to publish into) and the way forward in Studio.
+        Assert.Contains("no workflow catalog to publish the child into", text);
+        Assert.Contains("folder projects keep draft source files only", text);
+        Assert.Contains("Download source snapshot", text);
+        Assert.Contains("Import as new project", text);
+        Assert.DoesNotContain("Open the project's workflow in a catalog project", text);
+        Assert.Matches(new Regex("<button[^>]*aria-describedby=\"child-extraction-unavailable-inspector\""), html);
     }
 
     private sealed class TempCatalog : IDisposable

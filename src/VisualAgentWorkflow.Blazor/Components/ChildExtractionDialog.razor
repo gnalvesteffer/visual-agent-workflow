@@ -43,7 +43,7 @@
                 <div>
                     <h3>Input and output</h3>
                     <ul>
-                        <li><span>Input</span><code>@(Boundary.InputSource is null ? "none (text, unused)" : Boundary.InputDataType)</code></li>
+                        <li><span>Input</span><code>@(Boundary.PackedInputs.Length > 0 ? $"object, {Boundary.PackedInputs.Length} fields" : Boundary.InputSource is null ? "none (text, unused)" : Boundary.InputDataType)</code></li>
                         <li><span>Exit</span><code>@(Boundary.OutputSource is null ? "none (passes the input through)" : Boundary.OutputDataType)</code></li>
                         <li><span>Replaces</span><small>@Preview.RegionNodeIds.Length nodes</small></li>
                     </ul>
@@ -60,6 +60,18 @@
                     }
                 </div>
             </section>
+            @if (Boundary.PackedInputs.Length > 0)
+            {
+                <section class="vaw-function-extraction-boundaries vaw-child-extraction-packed" aria-label="Packed input fields">
+                    <div>
+                    <h3>Packed input values</h3>
+                    <ul>
+                        @foreach (var packed in Boundary.PackedInputs) { <li @key="packed.FieldId"><span>@packed.Name</span><code>@packed.DataType</code></li> }
+                    </ul>
+                    <p class="vaw-help">@ChildExtractionText.Packing(Boundary.PackedInputs.Length)</p>
+                    </div>
+                </section>
+            }
             @if (Budget is not null)
             { <p class="vaw-help vaw-child-extraction-budget">@Budget.Message</p> }
             <p class="vaw-help vaw-child-extraction-tools">@ChildExtractionText.ToolPermissions</p>
