@@ -60,3 +60,217 @@ compatibility gates pass. Nested pin authoring for Approval-wrapped MCP calls
 remains gated until this decision's exact-action path is resolved. This
 boundary does not claim that current run evidence, legacy history, or values
 downstream from an MCP node are protected.
+
+## Protected approval-payload lifecycle: proposed contract (2026-12-05)
+
+**Status of this section: PROPOSAL. It has not had the three-role review (proponent, opponent, adjudicator), and
+the decision's Status above stays REVISE.** Nothing here is implemented, and no behaviour in
+[the approval contract](../approvals.md) changes until the staged plan below is reviewed and built. It answers each
+item of "Required contract before implementation" from the code as it exists today.
+
+### What the code does today (verified by reading, not by running)
+
+- `WorkflowApprovalAction` carries `Input` (at most 16,384 characters, enforced in `WorkflowApprovalEvidence.MatchesDefinition`)
+  and `InputHash`, an **unsalted** SHA-256 of the input. `ComputeHash()` is SHA-256 over the Web-serialized action, so
+  the action hash also depends on the plaintext input.
+- `ControlledRun.WaitForApprovalAsync` receives the action **in memory**, records `approval.requested` with the whole
+  `WorkflowApprovalRequest` as `ExecutionEvent.Data`, and keeps the request in `pendingApproval`. `DecideApproval`
+  compares `requestId` and `actionHash` with that in-memory request and never reads evidence. The dispatched bytes are
+  the runner's own `message` variable (the runner checks `permit.ActionHash == action.ComputeHash()` and reuses
+  `message`); the stored copy is not what is dispatched.
+- Evidence is read for exactly two purposes: `WorkflowApprovalEvidence.Pending(snapshot)` (panel and viewer) and
+  `RunSnapshot.Status`, which derives `waiting-approval` from the **kind** of the last approval event alone. A restart
+  marks unfinished runs interrupted (`MarkUnfinishedAsInterrupted`), and an old request can no longer be approved. So
+  the stored plaintext is needed for display and audit, not for approval or dispatch.
+- Egress surfaces for events today: the run viewer event tables print `evt.Data` raw, Studio `GET /api/runs/{id}/events`
+  returns events verbatim, the read-only observation API and its HTTP client return snapshots and event pages, and
+  `WorkflowWorkEvidence` reads only `requestId` from the request. There is no run export feature.
+- Studio's decision route uses the fixed actor `local-developer`. The only access control is development containment
+  middleware (loopback peer, loopback `Host`, same-origin and `Sec-Fetch-Site` checks). The Studio source says in terms
+  that this is not a production authentication boundary. **Production authentication and per-resource authorization do
+  not exist in this repository.** `IWorkflowApprovalClient` and `LocalWorkflowRuntime.DecideApprovalAsync(..., actor)`
+  accept an actor that a trusted host must derive; they are not an authentication system.
+- **The approval event is not the only copy.** The runner also records the string that reaches an
+  Approval node in `connection.received` (transfer data is the raw `message`), in `node.started` data (redacted only
+  when the node or its source is a direct MCP node, so an Approval node whose source is not one records plaintext),
+  and in the Approval node's `node.completed` data (`result`, which is reassigned to the resolved `message` after
+  approval in unified schema 2.0). Removing the payload from `approval.requested` alone would therefore not remove the
+  plaintext from history. This proposal treats those sinks as part of the contract (Stage 3), and every claim below is
+  scoped to the approval-specific copies. Whatever an upstream node recorded about the same value is general data
+  evidence and stays outside this contract.
+
+### Decision under review: store option
+
+| Option | Exact-action review | Audit after the fact | Restart | Operational cost |
+| --- | --- | --- | --- | --- |
+| A. Live-only, in the owning process (`ControlledRun` memory) | Preserved while pending | Lost once the request settles (only commitment and metadata remain) | Fails closed; request was already non-actionable | None; no key or store to operate |
+| B. Protected side store keyed by approval id, host-supplied, with retention | Preserved | Preserved for the retention window | Fails closed unless the host re-owns the continuation (not available today) | Host owns encryption, access, retention, deletion, backup |
+| C. Encrypted payload inside `approval.requested` | Preserved | Preserved as long as the key lives | Same as B | Key management, rotation and revocation do not exist; append-only history keeps ciphertext forever, so a later key leak exposes every payload |
+
+**Proposed:** A as the shipped default, with B as an optional host seam defined now (so the contract does not have to
+change later) and not implemented by the platform. **C is rejected for this milestone**: there is no key custody,
+the history is append-only and copied between stores, and ciphertext in a durable log turns a future key compromise
+into retroactive disclosure. The cost of A is stated plainly: after a request settles, an auditor can see that an
+action with a given commitment was approved or rejected, by whom and for which tool and contract, but cannot read
+what the arguments were unless the host chose B. That is the privacy-versus-audit trade and it is the reviewers' call.
+
+### Contract, item by item
+
+**1. Exact bytes shown and dispatched.** The reviewer reads the payload through a new optional capability
+`IWorkflowApprovalPayloadReader` (read-only, separate from `IWorkflowApprovalClient` and from the observation API). It
+returns the exact `Input` string for the one pending request owned by this runtime, together with `requestId`,
+`actionHash`, and `commitment`. The runtime verifies `HMAC-SHA256(salt, UTF-8(input))` against the recorded
+commitment before returning. Dispatch is unchanged: the runner keeps using its own `message`, and a new check compares
+the commitment of the dispatched string with the request's commitment immediately before the target tool call, so a
+divergence between displayed and dispatched bytes fails the node. The reviewer is never asked to approve a hash alone.
+
+**2. Binding.** The existing action fields already bind run, root revision and hash, nested `WorkflowPath` (each call
+node, pinned child revision and hash), executing revision, approval node and invocation, target node, reserved target
+invocation, tool binding and contract hash. For a protected request the action hash becomes a **version-2 hash**:
+SHA-256 over a domain-separated, canonically serialized binding that contains all of those fields, the
+`payloadCommitment`, the input length, and `hashVersion: 2`, but neither `Input` nor the unsalted `InputHash`. The
+commitment is `HMAC-SHA256(salt, input)` with a fresh 32-byte random salt per request. The salt is never written to
+evidence. It exists in process memory (A) or in the protected store (B). The unsalted `InputHash` is dropped from
+protected requests because it lets anyone confirm a guessed value, the same weakness
+[Decision 0082](0082-immutable-record-type.md) already forbids for protected fields. The decision event is unchanged
+in shape (`requestId`, `actionHash`, outcome, actor), so a decision binds to the commitment through the v2 hash.
+`MatchesDefinition` keeps validating the definition-side identity for both forms. A missing, stale or mismatched
+payload (wrong request id, request no longer pending, commitment mismatch, run no longer owned) returns no payload and
+no approval is possible.
+
+**3. Distinguishable states in ordinary evidence.** The new member goes on the request payload (`ExecutionEvent.Data`
+JSON), not on the event envelope and not on the run header:
+
+- `payload.state = "protected"` with `commitment`, `inputCharacters`, `hashVersion = 2`, and **no** `action.input` or
+  `action.inputHash`. New protected records can never be mistaken for an empty input, because the discriminator is
+  explicit and `Input` is absent rather than `""`.
+- Legacy plaintext: no `payload` member and `action.input` present, exactly today's shape and hash.
+- Absent: neither a `payload` member nor an input (a stripped, truncated, projected or malformed record). Readers classify it as non-actionable;
+  it is never presented as protected.
+
+Readers expose this as an `ApprovalPayloadState` classification (`LegacyPlaintext`, `Protected`,
+`ProtectedUnavailable` when the process no longer holds it, `Absent`). Writers emit only the first two shapes.
+
+**4. Persisted evidence change: new member, not new kind.** The repository's fencing rule for compatibility is to add
+a new member rather than change a value, and the real-older-build finding in
+[Decision 0080](0080-events-and-custom-entry-points.md) shows run-header reads are lenient (an older build silently
+drops an unknown header member, and its file journal rewrites the whole snapshot on append). So this proposal touches
+**neither the run header nor the event envelope nor any content hash**. `approval.requested` keeps its kind, because
+`RunSnapshot.Status` derives `waiting-approval` from the kind, `WorkflowWorkEvidence` starts an unresolved approval
+from it, and the viewer labels it. A new event kind such as `approval.requested.v2` would be ignored by older readers
+(`UnknownEventKindTests` pins that no Core reader rejects an unknown kind), so an older build would report the run as
+`running` while it is waiting and would not list the unresolved approval. The new member lives inside the `Data` JSON,
+which stores and observers carry as an opaque string, so both stores round-trip it unchanged. The stores and
+`RunStoreRecords.Validate` need no change.
+
+**5. Who may retrieve, and how access is authorized.** The capability is host-implemented. The contract requires of a
+host: authenticate the caller; authorize read access per run and resource, separately from decide access and from
+observation access; derive the actor server-side, never from request JSON; serve the payload over a route that is not
+part of the consumer observation group, with `Cache-Control: no-store`; keep the payload out of logs, exception text,
+telemetry and URLs; and record who read which request in the **host's** audit store (reads are not appended to the run
+evidence, matching [observation](../observation.md)). Studio's development implementation will serve it behind the
+same loopback containment and placeholder actor as the decision route, and says so: this is development containment,
+not a production control, and nothing in this proposal supplies production authentication. A host with no
+implementation gets an approval panel that cannot show the exact input, and the panel then **disables** the decision
+controls rather than offering approve on a hash. Retrieval is allowed only for the latest pending request at the live
+position; scrubbing history or an already settled request returns a stale-read error and shows commitment metadata only.
+
+**6. Lifecycle.** Under A: the runtime generates the salt and holds `(request, input, salt)` in `pendingApproval`,
+and clears the input and salt in the existing `finally` that already nulls `pendingApproval`, so approval, rejection,
+cancellation and terminal cleanup all drop the payload. The controller still holds the string in the runner's frame
+until dispatch; that is unchanged and unavoidable. Under B: the host store write happens **before** the event append.
+If the write fails, no request is recorded, the node fails with a named error, and nothing is approvable. If the
+append fails after the write, the runtime deletes the stored payload; a retention sweep removes orphans. The store
+deletes at terminal state unless the host sets a longer retention, and a deletion failure is reported to the host and
+never silently ignored. Cancellation records `approval.cancelled` as today and discards the payload.
+
+**7. Process restart and payload loss.** The continuation is process-owned today, so restart already makes the old
+request non-actionable and the run `interrupted`. With a protected request the same history now classifies as
+`ProtectedUnavailable` under A. Retrieval returns an explicit unavailable error, never an empty string. Under B, a
+payload that is missing, unreadable or fails its commitment is also unavailable. No path approves or dispatches from
+anything other than the live in-memory action. Reconciliation is unchanged and still lists the approval as unresolved
+historical evidence (`WorkflowWorkEvidence` reads only `requestId`); payload availability is a reader classification,
+not a recovery fact, and it adds no recovery or approval action. Whether to surface `payloadState` as optional
+reconciliation detail is left open (below).
+
+**8. Legacy and downgrade readers.** Existing events are never rewritten. Legacy plaintext requests continue to
+validate through the unchanged v1 path and to display as today. They are labelled `LegacyPlaintext` (never
+"redacted"). A protected request read by an **older** build: `JsonSerializer` with the Web defaults ignores the unknown
+member and leaves `Action.Input` null, `Pending` requires a non-null input and a matching v1 hash, so it returns null:
+no panel and no actionable request, status still `waiting-approval`, no crash. That reasoning is from the code; the
+older-build path must be exercised in Stage 0 with a slim record read through the real default options before anyone
+relies on it. An older build that appends to a new history preserves `Data` verbatim. Rolling back after protected
+history exists means the older build cannot show those payloads, which is the intended behaviour.
+
+**9. Redaction, export and viewers.** Protected events contain nothing to redact. Legacy events cannot be retroactively
+protected in place. This proposal adds an opt-in **read-side projection** applied by the observation API, the Studio
+events route and the viewer: it replaces `action.input` and `action.inputHash` with `payload.state = "withheld"`, labelled differently from `protected` because the source still contains plaintext. It
+never mutates a store, defaults off (so historic exact-action review keeps working), and is a host policy. The viewer's
+raw event table must route through the same projection. Local files and SQLite databases on disk keep legacy plaintext
+until the host deletes or archives them, and this contract does not claim otherwise.
+
+**10. Compatibility and hash impact.** Workflow content hashes, run-header hashes, layout/package formats, database
+schema 2 and the legacy action hash are unchanged. Only protected requests carry a v2 action hash; an older reader
+recomputing the v1 hash cannot match it, which is a second reason an older build fails closed. A new dependency on the
+.NET HMAC primitives is not needed beyond the base library.
+
+### Staged plan, gates and failing-first tests
+
+Each stage lands behind the one before and is a separate reviewed change. A protected request is emitted only when
+the host option `ProtectApprovalPayloads` is on, and that option defaults to **off** until Stage 5.
+
+0. **Characterization (tests only).** Failing-first: a whole-history scan asserting the approved string appears in no
+   event other than the allowed legacy forms (fails today and names every sink); a slim-record older-reader test over
+   a protected-shaped request through the default Web options (pins the null-input behaviour); golden legacy request
+   and action-hash bytes for file and SQLite histories. Gate: the sink list in this proposal is confirmed or amended.
+1. **Core contract.** `ApprovalPayloadState`, the protected request record, commitment and v2 hash, classification in
+   `WorkflowApprovalEvidence`, and unchanged legacy paths. Gate: legacy golden bytes identical; tests for each of
+   protected, legacy and absent; salt/commitment mismatch and tampered-hash cases fail closed.
+2. **Live path.** `ControlledRun` emission, in-memory custody and cleanup, `IWorkflowApprovalPayloadReader` on
+   `LocalWorkflowRuntime`, a Studio route with `no-store`, and the panel fetch on demand with controls disabled when
+   unavailable. Failing-first tests: reviewer sees the exact bytes; dispatched string equals displayed (fake MCP client);
+   denied host policy and a stale or settled request return no payload; cancel, reject, approve and terminal each clear
+   custody; a second runtime instance (restart simulation) reports `ProtectedUnavailable`; file and SQLite histories
+   round-trip protected requests; legacy histories still play back.
+3. **Sibling sinks.** Redact the approval-specific copies (the Approval node's transfer, start and completion data, using
+   the existing `payloadState = "redacted"` vocabulary). Gate: the Stage 0 scan passes for approvals whose upstream
+   recorded nothing; it is documented that upstream recorders are outside the claim.
+4. **Egress.** The read-side projection for observation, the events route and the viewer. Failing-first: legacy plaintext
+   is withheld under the projection, absent otherwise, and never labelled `protected`.
+5. **Default flip and optional store B.** Only after the mixed-version policy is agreed, and B only with a demonstrated
+   audit-retention requirement. Each is its own review.
+
+### Explicit non-goals
+
+No production authentication or authorization is supplied or implied; no recovery, replay or approval after restart;
+no rewrite or deletion of existing history; no protection of upstream or downstream evidence, agent-loop tool calls,
+model I/O or workflow Input/parameters; no key management or encryption feature; no new event kind; no change to
+workflow, layout, package or database schema; no Studio-only behaviour; no recording of payload reads in run evidence;
+no claim that the commitment hides low-entropy payloads from someone who also holds the salt.
+
+### What this unblocks for records, and what it does not
+
+If this proposal is accepted **and Stages 1 through 3 ship**, the single sentence in
+[Decision 0082](0082-immutable-record-type.md) P2 that a protected record "cannot feed an Approval-wrapped MCP call
+until Decision 0075's lifecycle is accepted" stops being a blocker, and nested pin authoring for Approval-wrapped
+calls in [Decision 0074](0074-nested-mcp-argument-pins.md) can proceed to its own remaining gates. Accepting the text
+alone unblocks nothing.
+
+It does **not** settle the rest of P2. A per-field `public`/`protected` class, mixed-class rules, salted hashing of
+protected record values in ordinary data and variable evidence, and record-aware redaction in `data.evaluated` are
+separate designs (the commitment here is approval-specific, though the salted-HMAC idea can be reused). It does not
+touch P1 declaration resolution, P3 capability gating or P4 migration and revision identity. The records first slice
+should still reject `protected` fields, as P2 already recommends.
+
+### Open questions the code could not settle
+
+- Whether auditors need to read approved payloads after settlement (option B) or a commitment plus metadata suffices.
+- The exact list of plaintext sinks for the Approval node and the approval-to-tool edge in each schema (explicit-graph
+  and unified 2.0); Stage 0 must enumerate it by scan, and `node.completed`'s `result` handling needs a closer read.
+- Whether a Blazor Server circuit rendering the payload counts as acceptable exposure (it crosses the SignalR channel).
+- Whether reconciliation items should carry an optional `payloadState` string, given `HttpWorkflowRunObserver` rejects
+  unknown enum values from a newer server (a string detail avoids that).
+- Whether an older build really ignores the new member in every reader (inferred from Web options; untested).
+- Whether the `ProtectApprovalPayloads` default should flip, and the supported mixed-version window.
+- Multi-process hosts: live-only custody works only where the owning process serves the read, which matches today's
+  single-owner model and says nothing about future distributed hosts.
