@@ -383,6 +383,75 @@ public sealed class LatentWaitMafSpikeTests(ITestOutputHelper output)
         Assert.Contains("has been ended", exception.Message, StringComparison.Ordinal);
     }
 
+    // Gaps recorded by the 2026-12-05 review of the production latent Wait (Decision 0081) --------------
+
+    [Fact]
+    public async Task Pin_two_requests_with_the_same_id_fault_the_run_and_never_reach_the_continuation()
+    {
+        var graph = new SpikeGraph(waitMessages: 2);
+        await using var run = await graph.StartAsync();
+        var host = new SpikeHost(run, graph);
+
+        var segment = await host.WatchToHaltAsync().WaitAsync(Timeout);
+
+        // The second request with the same id faults the run as soon as the port registers it; the host cannot post two
+        // concurrent waits under one id, so the production design must mint a unique id per Wait activation.
+        var error = Assert.Single(host.Events.OfType<WorkflowErrorEvent>());
+        Assert.Contains("Error invoking handler", error.Exception!.Message, StringComparison.Ordinal);
+        Assert.Contains("same key has already been added", error.Exception.InnerException!.Message, StringComparison.Ordinal);
+        Assert.True(segment.Faulted);
+        Assert.Equal(RunStatus.Ended, segment.Status);
+        Assert.Equal(0, graph.ContinuationCount);
+    }
+
+    [Fact]
+    public async Task Maf_limitation_a_response_that_never_reaches_the_continuation_leaves_the_sent_count_above_zero_at_the_idle_halt()
+    {
+        // The continuation edge rejects every response, standing in for a response the host sent that nothing consumes.
+        var graph = new SpikeGraph(continuationAccepts: false);
+        var counter = new ObservedMidRunCounter();
+        await using var run = await graph.StartAsync();
+        var host = new SpikeHost(run, graph);
+        await host.WatchToHaltAsync().WaitAsync(Timeout);
+
+        counter.BeforeSend();
+        await run.SendResponseAsync(host.Requests[0].CreateResponse(new LatentWaitElapsed(WaitId)));
+        var segment = await host.WatchToHaltAsync(evt => { counter.Observe(evt); return Task.CompletedTask; }).WaitAsync(Timeout);
+
+        // The halt is Idle with nothing running, yet the response was never consumed: the count stays above zero, so the
+        // host never sees a quiescent halt and a slot-release rule based on the count alone would hang. The design needs
+        // a fault path (for example a deadline on an unconsumed send) before it can rely on the counter.
+        Assert.Equal(RunStatus.Idle, segment.Status);
+        Assert.Equal(0, segment.ActiveHandlersAtHalt);
+        Assert.Equal(1, graph.ConditionSawResponse);
+        Assert.Equal(0, graph.ContinuationCount);
+        Assert.False(counter.IsQuiescentHalt);
+    }
+
+    [Fact]
+    public async Task A_wait_in_a_loop_posts_one_request_per_iteration_and_each_response_continues_once()
+    {
+        var graph = new SpikeGraph(loopWaits: 2);
+        await using var run = await graph.StartAsync();
+        var host = new SpikeHost(run, graph);
+
+        // One request per iteration, sent only after a halt: each iteration parks, resumes once, and re-parks with a fresh id.
+        var first = await host.WatchToHaltAsync().WaitAsync(Timeout);
+        Assert.Equal(RunStatus.PendingRequests, first.Status);
+        await run.SendResponseAsync(host.Requests[0].CreateResponse(new LatentWaitElapsed(host.Requests[0].RequestId)));
+        var second = await host.WatchToHaltAsync().WaitAsync(Timeout);
+        Assert.Equal(RunStatus.PendingRequests, second.Status);
+        Assert.Equal(["wait-1", "wait-2"], host.Requests.Select(request => request.RequestId).ToArray());
+        Assert.Equal(1, graph.ContinuationCount);
+        await run.SendResponseAsync(host.Requests[1].CreateResponse(new LatentWaitElapsed(host.Requests[1].RequestId)));
+        var third = await host.WatchToHaltAsync().WaitAsync(Timeout);
+
+        Assert.Equal(RunStatus.Idle, third.Status);
+        Assert.Equal(2, graph.ContinuationCount);
+        Assert.Equal(2, host.Requests.Count);
+        Assert.Empty(host.Events.OfType<WorkflowErrorEvent>());
+    }
+
     // Helpers --------------------------------------------------------------------------------------
 
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -532,7 +601,7 @@ public sealed class LatentWaitMafSpikeTests(ITestOutputHelper output)
     }
 
     private sealed class SpikeGraph(bool wrappedRequest = true, bool conditionalContinuationEdge = true,
-        bool continuationForwardsToD = false)
+        bool continuationForwardsToD = false, int waitMessages = 1, bool continuationAccepts = true, int loopWaits = 0)
     {
         public const string PortId = "wait-port";
         private readonly ConcurrentDictionary<string, Gate> gates = new(StringComparer.Ordinal);
@@ -540,9 +609,12 @@ public sealed class LatentWaitMafSpikeTests(ITestOutputHelper output)
         private int continuationCount;
         private int conditionSawResponse;
         private int conditionSawOtherType;
+        private int waiterCalls;
 
         public event Action? ContinuationStarted;
 
+        public int WaitMessages => waitMessages;
+        public int LoopWaits => loopWaits;
         public int ActiveHandlers => Volatile.Read(ref activeHandlers);
         public int ContinuationCount => Volatile.Read(ref continuationCount);
         public int ConditionSawResponse => Volatile.Read(ref conditionSawResponse);
@@ -589,7 +661,7 @@ public sealed class LatentWaitMafSpikeTests(ITestOutputHelper output)
                 builder.AddEdge<ExternalResponse>(portBinding, c, response =>
                 {
                     Interlocked.Increment(ref response is null ? ref conditionSawOtherType : ref conditionSawResponse);
-                    return response is not null;
+                    return response is not null && continuationAccepts;
                 });
             }
             else
@@ -598,6 +670,8 @@ public sealed class LatentWaitMafSpikeTests(ITestOutputHelper output)
             }
             if (continuationForwardsToD)
                 builder.AddEdge<LatentSpikeMessage>(c, d, message => message?.Kind == "continued");
+            if (loopWaits > 0)
+                builder.AddEdge<LatentSpikeMessage>(c, w, message => message?.Kind == "continued" && ContinuationCount < loopWaits);
             return builder.Build();
         }
 
@@ -607,6 +681,8 @@ public sealed class LatentWaitMafSpikeTests(ITestOutputHelper output)
                 CancellationToken cancellationToken = default)
             {
                 await graph.HandleAsync(Id, cancellationToken);
+                for (var index = 1; index < graph.WaitMessages; index++)
+                    await context.SendMessageAsync(new LatentSpikeMessage("wait"), cancellationToken);
                 await context.SendMessageAsync(new LatentSpikeMessage("wait"), cancellationToken);
                 return new LatentSpikeMessage("sibling");
             }
@@ -618,7 +694,9 @@ public sealed class LatentWaitMafSpikeTests(ITestOutputHelper output)
                 CancellationToken cancellationToken = default)
             {
                 await graph.HandleAsync(Id, cancellationToken);
-                return ExternalRequest.Create(port, new LatentWaitRequest(WaitId), WaitId);
+                // A looping Wait posts a fresh id per iteration; otherwise every request reuses the one id.
+                var id = graph.LoopWaits > 0 ? $"wait-{Interlocked.Increment(ref graph.waiterCalls)}" : WaitId;
+                return ExternalRequest.Create(port, new LatentWaitRequest(id), id);
             }
         }
 
