@@ -61,6 +61,16 @@ export function focusShapeControl(key) {
     return true;
 }
 
+// A field editor (select, checkbox or text box) is recreated after a refused edit so it shows the stored value; these two calls keep keyboard focus on it.
+export function shapeEditHasFocus(key) {
+    return document.activeElement?.getAttribute?.('data-shape-edit') === key;
+}
+
+export function focusShapeEdit(key) {
+    [...document.querySelectorAll(`[data-shape-edit="${CSS.escape(key)}"]`)].find(element => !element.disabled)?.focus({ preventScroll: true });
+    return true;
+}
+
 // After a rejected edit the inspector controls are recreated so they show the stored value; these two calls keep keyboard focus on the same control.
 export function activeAriaLabel() {
     return document.activeElement?.getAttribute?.('aria-label') ?? null;

@@ -25,12 +25,14 @@
             <legend>@(IsRoot ? $"Field {position + 1}" : $"Field {position + 1} of {ParentLabel}") · <code>@shapeField.Id</code></legend>
             <label>Display name
                 <input aria-label="Display name, @reference" value="@shapeField.Name" maxlength="@JsonObjectShapeLimits.MaximumNameCharacters"
-                       @onchange="args => Owner.Rename.InvokeAsync((path, args.Value?.ToString() ?? string.Empty))" disabled="@(!editable)" />
+                       @key="ControlKey(shapeField.Id, NameControl)" data-shape-edit="@ControlFocusKey(shapeField.Id, NameControl)"
+                       @onchange="args => Edited(shapeField.Id, NameControl, field => field.Name == (args.Value?.ToString() ?? string.Empty), Owner.Rename.InvokeAsync((path, args.Value?.ToString() ?? string.Empty)))" disabled="@(!editable)" />
             </label>
             <div class="vaw-shape-field-row">
                 <label>Type
                     <select aria-label="Type, @reference" value="@JsonObjectFieldKinds.KindOf(shapeField)"
-                            @onchange="args => Owner.ChangeKind(path, shapeField, args.Value?.ToString() ?? string.Empty)" disabled="@(!editable)">
+                            @key="ControlKey(shapeField.Id, TypeControl)" data-shape-edit="@ControlFocusKey(shapeField.Id, TypeControl)"
+                            @onchange="args => Edited(shapeField.Id, TypeControl, field => JsonObjectFieldKinds.KindOf(field) == (args.Value?.ToString() ?? string.Empty), Owner.ChangeKind(path, shapeField, args.Value?.ToString() ?? string.Empty))" disabled="@(!editable)">
                         <option value="string">Text</option><option value="integer">Integer</option><option value="number">Number</option><option value="boolean">Boolean</option>
                         <option value="@JsonObjectFieldKinds.List">List</option>
                         @if ((IsRoot && Owner.AllowObject) || shapeField.Type == JsonObjectFieldKinds.Object)
@@ -43,14 +45,16 @@
                 {
                     <label>Item type
                         <select aria-label="Item type, @reference" value="@shapeField.Element"
-                                @onchange="args => Owner.ChangeElement(path, args.Value?.ToString() ?? string.Empty)" disabled="@(!editable)">
+                                @key="ControlKey(shapeField.Id, ElementControl)" data-shape-edit="@ControlFocusKey(shapeField.Id, ElementControl)"
+                                @onchange="args => Edited(shapeField.Id, ElementControl, field => field.Element == (args.Value?.ToString() ?? string.Empty), Owner.ChangeElement(path, args.Value?.ToString() ?? string.Empty))" disabled="@(!editable)">
                             @foreach (var (elementValue, elementLabel) in JsonObjectFieldKinds.ElementTypes)
                             { <option value="@elementValue">@elementLabel</option> }
                         </select>
                     </label>
                 }
                 <label class="vaw-check"><input type="checkbox" aria-label="Required, @reference" checked="@shapeField.Required"
-                       @onchange="args => Owner.ChangeRequired.InvokeAsync((path, args.Value is true))" disabled="@(!editable)" /> Required</label>
+                       @key="ControlKey(shapeField.Id, RequiredControl)" data-shape-edit="@ControlFocusKey(shapeField.Id, RequiredControl)"
+                       @onchange="args => Edited(shapeField.Id, RequiredControl, field => field.Required == (args.Value is true), Owner.ChangeRequired.InvokeAsync((path, args.Value is true)))" disabled="@(!editable)" /> Required</label>
             </div>
             @if (!Owner.ReadOnly)
             {
@@ -96,6 +100,42 @@
     [Parameter] public string ParentName { get; set; } = "";
     /// <summary>True when this level lists the element fields of a list of objects rather than the fields of an object.</summary>
     [Parameter] public bool ForItems { get; set; }
+
+    private const string NameControl = "name", TypeControl = "type", ElementControl = "element", RequiredControl = "required";
+
+    /// <summary>A control whose edit was refused: the browser keeps what the user chose while the stored field is unchanged, and Blazor sends nothing for an unchanged value, so a refused edit recreates the control.</summary>
+    private readonly Dictionary<string, int> recreated = [];
+    private (string FieldId, string Control, Func<JsonObjectFieldShape, bool> Applied)? pendingEdit;
+    private string? focusAfterRecreate;
+
+    private (string FieldId, string Control, int Recreated) ControlKey(string fieldId, string control) => (fieldId, control, recreated.GetValueOrDefault(fieldId + "|" + control));
+
+    private string ControlFocusKey(string fieldId, string control) => Owner.KeyPrefix + "field:" + string.Join('/', ParentPath.Add(fieldId)) + ":" + control;
+
+    /// <summary>Runs the owner's edit and remembers what the control now claims; after the host has rendered, <see cref="OnAfterRenderAsync"/> compares it with the stored field.</summary>
+    private Task Edited(string fieldId, string control, Func<JsonObjectFieldShape, bool> applied, Task edit)
+    {
+        pendingEdit = (fieldId, control, applied);
+        return edit;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (focusAfterRecreate is { } focus)
+        {
+            focusAfterRecreate = null;
+            await Owner.FocusControl(focus, editField: true);
+        }
+        if (pendingEdit is not { } edit) return;
+        pendingEdit = null;
+        var stored = Fields.FirstOrDefault(field => field.Id == edit.FieldId);
+        if (stored is null || edit.Applied(stored)) return;
+        var key = ControlFocusKey(edit.FieldId, edit.Control);
+        var hadFocus = await Owner.HasFocus(key);
+        recreated[edit.FieldId + "|" + edit.Control] = recreated.GetValueOrDefault(edit.FieldId + "|" + edit.Control) + 1;
+        focusAfterRecreate = hadFocus ? key : null;
+        StateHasChanged();
+    }
 
     private string ParentLabel => ForItems ? $"each item in {ParentName}" : ParentName;
 
