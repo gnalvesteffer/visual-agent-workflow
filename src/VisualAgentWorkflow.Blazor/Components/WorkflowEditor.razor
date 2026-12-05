@@ -813,6 +813,20 @@
                             { <p class="vaw-help">Each item has @itemShape.Fields.Length @(itemShape.Fields.Length == 1 ? "field" : "fields"): @string.Join(", ", itemShape.Fields.Select(field => field.Name.Trim())). Wire the Item pin to a Get object field to read them with their declared types.</p> }
                             <p>Runs the body once per array item in order. Outputs the item and its zero-based index, then continues on Completed. Return the body to Feedback; add a Loop body node after Body.</p>
                             <p class="vaw-help">Limits: an array has at most @WorkflowJsonArrayLimits.MaximumItems items, and every item pass draws from one pool of @WorkflowLoopLimits.MaximumTotalBodyPassesPerRun.ToString("N0") body passes shared by all loops and For each nodes in the run, including pinned child workflows. A larger array or an exhausted pool fails the run when it happens, not when you edit. A body may hold at most one Break, on a linear path. To change the element type, first disconnect the Array input and any wired Item pin.</p>
+                            var perItemSequence = node.ForEach?.BodySequence == ForEachBodySequenceModes.PerItemBarrier;
+                            var perItemProblem = perItemSequence ? null : GraphEditing.ForEachBodySequenceBlockingIssue(Definition, id);
+                            var perItemHelp = $"per-item-sequence-help-{id}";
+                            <fieldset class="vaw-foreach-sequence" data-per-item-sequence="@(perItemSequence ? "on" : "off")">
+                                <legend>Per-item Sequence</legend>
+                                <label class="vaw-foreach-sequence-toggle">
+                                    <input type="checkbox" checked="@perItemSequence" aria-describedby="@perItemHelp" disabled="@(Disabled || ReadOnly || (!perItemSequence && perItemProblem is not null))"
+                                           @onchange="args => SetPerItemSequence(id, args)" />
+                                    Run a Sequence once per item (experimental)
+                                </label>
+                                <p id="@perItemHelp" class="vaw-help">@ForEachSequenceGuidance.ToggleLimits</p>
+                                @if (perItemProblem is not null)
+                                { <p class="vaw-help vaw-foreach-sequence-problem" role="note"><strong>Not available for this graph.</strong> @perItemProblem.Message @ForEachSequenceGuidance.Recovery(perItemProblem.Code)</p> }
+                            </fieldset>
                         }
                         else
                         {
@@ -1975,6 +1989,9 @@
         return GraphEditing.ReplaceNode(Definition, id, Definition.Nodes[id] with
         { ArrayLiteral = current with { ValuesJson = args.Value?.ToString() ?? "" } });
     });
+
+    private Task SetPerItemSequence(string id, ChangeEventArgs args) =>
+        Edit(() => GraphEditing.SetForEachBodySequence(Definition, id, args.Value is true), preserveSelection: id);
 
     private Task ChangeArrayElementType(string id, ChangeEventArgs args) => Edit(() =>
     {

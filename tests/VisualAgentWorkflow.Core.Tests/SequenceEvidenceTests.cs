@@ -539,6 +539,26 @@ public sealed class SequenceEvidenceTests
     }
 
     [Fact]
+    public void Scoped_playback_keeps_an_abandoned_pass_as_a_failed_snapshot_with_an_abandoned_output_beside_completed_passes()
+    {
+        // Decision 0070 increment 3: a marked For Each records pass k as an ordinary completed pass and the abandoned pass with a distinct
+        // abandoned output, so a viewer can group per item and show the abandoned one as outcome-unknown without reading anything else.
+        var runId = Guid.NewGuid();
+        var revisionId = Guid.NewGuid();
+        var one = Guid.NewGuid();
+        var abandonedPass = AbandonedHistory(ExecutionEventKinds.SequenceFailed)
+            .Select(evt => evt with { ScopeId = "each/2", Sequence = evt.Sequence + 10 }).ToArray();
+        var events = OneInvocation(runId, revisionId, one, 1, "each/1").Concat(abandonedPass).ToArray();
+
+        Assert.True(SequenceEvidence.TryReconstructScopedPlayback(events, out var snapshots));
+
+        Assert.Equal(["each/1", "each/2"], snapshots.Select(item => item.ScopeId));
+        Assert.Equal(["completed", "failed"], snapshots.Select(item => item.Status));
+        Assert.Equal(["completed"], snapshots[0].Outputs.Select(output => output.State));
+        Assert.Equal(["failed", "abandoned"], snapshots[1].Outputs.Select(output => output.State));
+    }
+
+    [Fact]
     public void Scoped_playback_fails_closed_for_top_level_mixed_shared_or_split_scopes()
     {
         var runId = Guid.NewGuid();

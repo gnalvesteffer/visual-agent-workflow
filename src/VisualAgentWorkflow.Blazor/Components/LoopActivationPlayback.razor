@@ -35,6 +35,17 @@
                                     }
                                 </ul>
                             }
+                            @foreach (var sequence in activation.SequenceRuns)
+                            {
+                                <p class="vaw-loop-activation-sequence" data-sequence-node="@sequence.NodeId">
+                                    Sequence @sequence.NodeId · @SequencePassEvidenceReader.PassLabel(sequence.Run):
+                                    @(sequence.Run.Snapshot is null ? "recorded events could not be read as one complete run." : string.Join("; ", sequence.Run.Snapshot.Outputs.OrderBy(output => output.Ordinal).Select(output => $"{sequence.Labels.GetValueOrDefault(output.OutputId, output.OutputId)} {SequencePassEvidenceReader.OutputLabel(output.State).ToLowerInvariant()}")))
+                                </p>
+                                @if (sequence.Run.HasUnknownOutcome)
+                                {
+                                    <p class="vaw-loop-activation-evidence" role="note"><strong>Outcome unknown.</strong> @SequencePassEvidenceReader.UnknownOutcomeGuidance</p>
+                                }
+                            }
                             @foreach (var join in activation.Joins)
                             {
                                 <p class="vaw-loop-activation-join">Parallel join @join.NodeId · @join.Status</p>
@@ -96,8 +107,15 @@
                 .Select(pair => new JoinActivity(pair.Key, JoinStatus(pair.Key, start.ScopeId, events)))
                 .ToArray();
 
+        var sequences = start.ScopeId is null || Definition is null
+            ? []
+            : Definition.Nodes.Where(pair => pair.Value.Type == NodeTypes.Sequence && Definition.Nodes.GetValueOrDefault(start.NodeId ?? "")?.Type == NodeTypes.ForEach)
+                .SelectMany(pair => SequencePassEvidenceReader.Read(Definition, bodyEvents, pair.Key)
+                    .Select(run => new SequenceActivity(pair.Key, run, pair.Value.Sequence?.Outputs.ToDictionary(output => output.Id, output => output.Label) ?? [])))
+                .ToArray();
+
         return new(start, start.NodeId ?? "Loop", Iteration(start), status, bodyEvents,
-            outcomeEvidence, joins);
+            outcomeEvidence, joins, sequences);
     }
 
     private static string? ToolOutcomeEvidence(ExecutionEvent[] bodyEvents, bool includeFailureDetails)
@@ -269,7 +287,10 @@
 
     private sealed record Activation(ExecutionEvent Start, string NodeId, int Iteration, string Status,
         IReadOnlyList<ExecutionEvent> BodyEvents, string? OutcomeEvidence,
-        IReadOnlyList<JoinActivity> Joins);
+        IReadOnlyList<JoinActivity> Joins, IReadOnlyList<SequenceActivity> SequenceRuns);
+
+    /// <summary>The marked inline Sequence's run in this item's pass scope (Decision 0070 increment 3), with the author's output labels.</summary>
+    private sealed record SequenceActivity(string NodeId, SequencePassRun Run, IReadOnlyDictionary<string, string> Labels);
 
     private sealed record JoinActivity(string NodeId, string Status);
 }

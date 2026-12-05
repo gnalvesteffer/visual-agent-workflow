@@ -183,7 +183,8 @@
                 <SequenceOutputsNote Definition="Snapshot.Header.Definition" NodeId="@nodeId" />
                 @if (node.Type == NodeTypes.Sequence && SequencePassEvidence(nodeId) is { } passEvidence)
                 {
-                    @SequencePassEvidenceMarkup(passEvidence, false)
+                    @if (passEvidence.PerItem && passEvidence.Readable) { <SequencePassPlayback Definition="Snapshot.Header.Definition" Events="VisibleEvents" NodeId="@nodeId" /> }
+                    else { @SequencePassEvidenceMarkup(passEvidence, false) }
                 }
                 else if (node.Type == NodeTypes.Sequence && SequencePlayback(nodeId) is { } playback)
                 {
@@ -220,7 +221,8 @@
                 <SequenceOutputsNote Definition="Snapshot.Header.Definition" NodeId="@selectedNode" Detailed="true" />
                 @if (node.Type == NodeTypes.Sequence && SequencePassEvidence(selectedNode) is { } passEvidence)
                 {
-                    @SequencePassEvidenceMarkup(passEvidence, true)
+                    @if (passEvidence.PerItem && passEvidence.Readable) { <SequencePassPlayback Definition="Snapshot.Header.Definition" Events="VisibleEvents" NodeId="@selectedNode" Detailed="true" /> }
+                    else { @SequencePassEvidenceMarkup(passEvidence, true) }
                 }
                 else if (node.Type == NodeTypes.Sequence && SequencePlayback(selectedNode) is { } playback)
                 {
@@ -914,10 +916,11 @@
     }
 
     /// <summary>
-    /// ADR 0070 slice (b): Sequence evidence recorded inside an iterator pass of the root definition. Per-pass playback is not
-    /// rendered yet, so the viewer reports that it exists instead of dropping it or showing root playback as the whole story.
+    /// ADR 0070: Sequence evidence recorded inside an iterator pass of the root definition. A For Each's passes (the marked inline Sequence) are
+    /// rendered per item by <see cref="SequencePassPlayback"/> (a pass that cannot be read says so beside the ones that can); a Loop's passes report that the
+    /// evidence exists instead of dropping it or showing root playback as the whole story.
     /// </summary>
-    private sealed record SequencePassEvidenceSummary(bool PerItem, int? RunCount);
+    private sealed record SequencePassEvidenceSummary(bool PerItem, int? RunCount, bool Readable);
 
     private SequencePassEvidenceSummary? SequencePassEvidence(string nodeId)
     {
@@ -926,7 +929,7 @@
         if (scoped.Length == 0) return null;
         var perItem = scoped.All(evt => InnermostIteratorType(evt.ScopeId!) == NodeTypes.ForEach);
         int? runs = SequenceEvidence.TryReconstructScopedPlayback(scoped, out var snapshots) ? snapshots.Count : null;
-        return new(perItem, runs);
+        return new(perItem, runs, perItem && SequencePassEvidenceReader.Read(Snapshot!.Header.Definition, scoped, nodeId).Count > 0);
     }
 
     private string? InnermostIteratorType(string passScopeId)

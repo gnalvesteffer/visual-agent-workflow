@@ -85,7 +85,7 @@ public sealed class ForEachBodySequenceMarkerTests
         { "empty-member", "foreach.bodySequence.unknown" },
     };
 
-    private static WorkflowDefinition Mutated(string name) => name switch
+    internal static WorkflowDefinition Mutated(string name) => name switch
     {
         // step-b reaches back to the Sequence instead of returning.
         "route-reaches-back" => Marked(execution: edges => edges.SetItem("return-b", Execution("step-b", "then", "sequence", "execute"))),

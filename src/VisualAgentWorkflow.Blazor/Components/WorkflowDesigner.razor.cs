@@ -524,6 +524,19 @@ public partial class WorkflowDesigner
         if (DraftSaved is not null) await DraftSaved();
     });
 
+    /// <summary>The For Each the draftable "unsupported" issue names, when marking it would give a graph the validator accepts; otherwise only extraction applies.</summary>
+    private string? PerItemSequenceCandidate(string issuePath) =>
+        definition is not null && ForEachSequenceGuidance.NodeIdOf(issuePath) is { } id && GraphEditing.ForEachBodySequenceProblem(definition, id) is null ? id : null;
+
+    private string? MarkedForEachId() => definition?.Nodes.FirstOrDefault(pair => pair.Value.ForEach is not null).Key;
+
+    private void SetPerItemSequence(string eachId, bool enabled)
+    {
+        if (definition is null) return;
+        try { Changed(GraphEditing.SetForEachBodySequence(definition, eachId, enabled)); }
+        catch (ArgumentException exception) { error = $"The graph edit is invalid: {exception.Message}"; }
+    }
+
     private void ExtractIssueToChild(string issuePath)
     {
         var eachId = issuePath["nodes.".Length..].Split('.')[0];

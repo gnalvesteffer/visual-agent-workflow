@@ -66,16 +66,16 @@ public sealed class SequencePassScopedViewerTests
     }
 
     [Fact]
-    public async Task Pass_scoped_sequence_evidence_shows_an_explicit_not_shown_state_instead_of_nothing()
+    public async Task Pass_scoped_sequence_evidence_of_a_for_each_renders_per_item_playback_not_the_not_shown_notice()
     {
         var html = await Render(NodeTypes.ForEach, (header, next) =>
             Invocation(header, next, "each/1").Concat(Invocation(header, next, "each/2")).ToArray());
 
-        Assert.Contains("aria-label=\"Sequence per-item evidence not shown\"", html, StringComparison.Ordinal);
-        Assert.Contains("Runs once per item. Per-item paths are recorded but not shown here.", html, StringComparison.Ordinal);
-        Assert.Contains("2 per-item runs recorded at this position.", html, StringComparison.Ordinal);
-        // No per-pass playback is drawn.
-        Assert.DoesNotContain("vaw-sequence-path ", html, StringComparison.Ordinal);
+        Assert.Contains("aria-label=\"Sequence per-item playback\"", html, StringComparison.Ordinal);
+        Assert.Contains("data-sequence-passes=\"2\"", html, StringComparison.Ordinal);
+        Assert.Contains("Runs once per item. 2 items recorded at this position: 2 completed.", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("recorded but not shown here", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("evidence not shown", html, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -85,6 +85,7 @@ public sealed class SequencePassScopedViewerTests
             Invocation(header, next, null).Concat(Invocation(header, next, "each/1")).ToArray());
 
         Assert.Contains("Runs once per item.", html, StringComparison.Ordinal);
+        Assert.Contains("1 item recorded at this position: 1 completed.", html, StringComparison.Ordinal);
         Assert.DoesNotContain("aria-label=\"Recorded Sequence path evidence\"", html, StringComparison.Ordinal);
     }
 
@@ -104,7 +105,8 @@ public sealed class SequencePassScopedViewerTests
         var html = await Render(NodeTypes.ForEach, (header, next) =>
             Invocation(header, next, "each/1").Concat(Invocation(header, next, "each/1")).ToArray());
 
-        Assert.Contains("Runs once per item. Per-item paths are recorded but not shown here.", html, StringComparison.Ordinal);
-        Assert.Contains("The recorded per-item evidence could not be read as complete runs.", html, StringComparison.Ordinal);
+        Assert.Contains("data-sequence-passes=\"1\"", html, StringComparison.Ordinal);
+        Assert.Contains("could not be read as one complete run", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("vaw-sequence-path ", html, StringComparison.Ordinal);
     }
 }
