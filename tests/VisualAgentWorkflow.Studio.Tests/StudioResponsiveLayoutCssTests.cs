@@ -32,6 +32,19 @@ public sealed partial class StudioResponsiveLayoutCssTests
     }
 
     [Fact]
+    public void The_function_editor_container_rules_give_the_five_child_workspace_a_track_per_visible_child()
+    {
+        var css = File.ReadAllText(Path.Combine(StudioRoot, "wwwroot", "studio.css"));
+        var medium = string.Concat(MediaBlocks(css, "@container vaw-function-editor (max-width: 70rem)"));
+        var narrow = string.Concat(MediaBlocks(css, "@container vaw-function-editor (max-width: 40rem)"));
+
+        // Library, splitter and canvas: a two-track template once pushed the canvas into a 12rem column and the inspector onto its own row.
+        Assert.Contains("grid-template-columns: var(--vaw-library-width, 12rem) .5rem minmax(0, 1fr)", medium, StringComparison.Ordinal);
+        Assert.Contains("[data-pane-resizer=\"inspector\"] { display: none; }", medium, StringComparison.Ordinal);
+        Assert.Contains(".vaw-pane-resizer-horizontal { display: none; }", narrow, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Splitters_keep_an_eight_pixel_look_with_a_twenty_four_pixel_hit_area()
     {
         var css = File.ReadAllText(Path.Combine(BlazorRoot, "wwwroot", "workflow.css"));

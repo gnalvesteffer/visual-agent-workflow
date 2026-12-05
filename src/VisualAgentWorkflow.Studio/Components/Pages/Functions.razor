@@ -90,6 +90,7 @@
             <button type="button" class="vaw-secondary" @onclick="() => AddValueNode(NodeTypes.ArrayRemove)">Array remove</button>
             <button type="button" class="vaw-secondary" @onclick="() => AddValueNode(NodeTypes.ArrayConcatenate)">Concatenate arrays</button>
             <button type="button" class="vaw-secondary" @onclick="() => AddValueNode(NodeTypes.ArrayContains)">Array contains</button>
+            <button type="button" class="vaw-secondary" @onclick="() => AddValueNode(NodeTypes.ObjectMake)">Make object</button>
                 </NodeLibrary>
                 <NodeContent Context="nodeId">
                     @if (editor.Nodes.TryGetValue(nodeId, out var node) && node.Type == NodeTypes.StringConstant) { <span>@(node.StringConstant?.Value ?? "")</span> }
@@ -97,7 +98,8 @@
                     else if (node?.Type == NodeTypes.IntegerConstant) { <span>@node.IntegerConstant?.Value</span> }
                     else if (node?.Type == NodeTypes.NumberConstant) { <span>@node.NumberConstant?.Value</span> }
             else if (node?.Type == NodeTypes.ArrayLiteral) { <span>@node.ArrayLiteral?.ValuesJson</span> }
-                    else if (node?.Type == NodeTypes.FunctionInput) { <span>Interface input · @node.OutputDataType</span> }
+                    else if (node?.Type == NodeTypes.ObjectMake) { <span>@(node.ObjectMake is { Fields.IsDefault: false } makeFields ? $"Make object · {makeFields.Fields.Length} {(makeFields.Fields.Length == 1 ? "field" : "fields")}" : "Make object · no fields")</span> }
+            else if (node?.Type == NodeTypes.FunctionInput) { <span>Interface input · @node.OutputDataType</span> }
                     else if (node?.Type == NodeTypes.FunctionOutput) { <span>Interface output · @node.InputDataType</span> }
                     else if (node is not null) { <span>@NodeDescription(node)</span> }
                 </NodeContent>
@@ -114,6 +116,8 @@
             { <label>Element type <select value="@node.ArrayLiteral?.ElementType" @onchange="args => SetArrayLiteralType(nodeId, args)"><option value="string">String</option><option value="boolean">Boolean</option><option value="integer">Integer</option><option value="number">Number</option><option value="json">JSON value</option></select></label><label>Array values (JSON) <textarea rows="4" value="@node.ArrayLiteral?.ValuesJson" @onchange="args => SetArrayLiteral(nodeId, args)" /></label><p class="vaw-help">Primitive arrays contain up to 64 typed values. JSON arrays allow mixed values, null, and nesting (depth 32). All arrays are limited to 16 KiB.</p> }
                     else if (node?.Type is NodeTypes.ArrayLength or NodeTypes.ArrayGet or NodeTypes.ArrayAppend or NodeTypes.ArrayInsert or NodeTypes.ArrayReplace or NodeTypes.ArrayRemove or NodeTypes.ArrayConcatenate or NodeTypes.ArrayContains)
             { <label>Element type <select value="@node.ArrayElementType" @onchange="args => SetArrayElementType(nodeId, args)"><option value="string">String</option><option value="boolean">Boolean</option><option value="integer">Integer</option><option value="number">Number</option>@if (node.Type != NodeTypes.ArrayContains) { <option value="json">JSON value</option> }</select></label><p class="vaw-help">@ArrayOperationHelp(node.Type)</p> }
+            else if (node?.Type == NodeTypes.ObjectMake)
+            { <FunctionMakeInspector Function="BuildFunction()" NodeId="@nodeId" EditFunction="EditShape" /> }
             else if (node?.Type is NodeTypes.FunctionInput or NodeTypes.FunctionOutput)
                     { <p class="vaw-help">This boundary is part of the function's declared interface. Change its name or type above.</p> }
                     else { <p class="vaw-help">This node is deterministic and has no additional settings.</p> }
@@ -123,7 +127,7 @@
 
             @if (!functionIssues.IsEmpty)
             {
-                <section class="vaw-graph-issues" aria-label="Function validation issues"><h3>Resolve these issues before saving</h3><ul>@foreach (var issue in functionIssues) { <li><strong>@issue.Path</strong> · @issue.Message</li> }</ul></section>
+                <section class="vaw-graph-issues" aria-label="Function validation issues"><h3>Resolve these issues before saving</h3><ul>@foreach (var issue in functionIssues) { <li><strong title="@($"{issue.Code} · {issue.Path}")">@VisualAgentWorkflow.Blazor.IssueLocation.DescribeFunctionIssue(editor, layout, issue.Path)</strong> · @issue.Message</li> }</ul></section>
             }
             <div class="vaw-provider-form-actions"><button type="button" class="vaw-primary" @onclick="Save" disabled="@(!functionIssues.IsEmpty)">Save immutable function version</button><button type="button" class="vaw-secondary" @onclick="NewFunction">Discard editor changes</button></div>
         </div>
@@ -229,7 +233,13 @@
             _ => new NodeDefinition(type, "1.0.0")
         };
         var previousNodeIds = editor.Nodes.Keys.ToHashSet(StringComparer.Ordinal);
-        editor = GraphEditing.AddUnconnectedNode(editor, node);
+        if (type == NodeTypes.ObjectMake)
+        {
+            // A body make is a scalar-only make; it is added through the function helper so the pure-function draft keeps its schema.
+            var made = GraphFunctionObjectMakeEditing.AddObjectMake(BuildFunction());
+            ApplyFunction(made.Function);
+        }
+        else editor = GraphEditing.AddUnconnectedNode(editor, node);
         layout = layout.Reconcile(editor);
         selectedNode = editor.Nodes.Keys.First(id => !previousNodeIds.Contains(id)); error = null;
         return Task.CompletedTask;
