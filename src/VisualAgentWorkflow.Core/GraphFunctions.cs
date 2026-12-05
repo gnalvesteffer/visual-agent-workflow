@@ -182,19 +182,14 @@ public static class GraphFunctionJson
                 continue;
             }
             var currentNode = node;
-            if (currentNode.Type == NodeTypes.ObjectMake)
-            {
-                Error(JsonObjectShapes.MakeFunctionCode, $"graphFunction.definition.nodes.{id}", "A function body cannot make an object; core.object.make belongs to workflow graphs, and function ports declare shapes only through their ports.");
-                continue;
-            }
             var supportedNode = currentNode.Type is (NodeTypes.FunctionInput or NodeTypes.FunctionOutput or NodeTypes.StringConstant or
                 NodeTypes.TextConcat or NodeTypes.StringEquals or NodeTypes.BooleanConstant or NodeTypes.BooleanNot or NodeTypes.IntegerConstant or NodeTypes.IntegerAdd or NodeTypes.IntegerEquals);
             supportedNode |= allowNumber && (currentNode.Type == NodeTypes.NumberConstant || allowNumberAdd && currentNode.Type == NodeTypes.NumberAdd);
-            supportedNode |= allowJsonPorts && currentNode.Type == NodeTypes.ObjectGet;
+            supportedNode |= allowJsonPorts && currentNode.Type is (NodeTypes.ObjectGet or NodeTypes.ObjectMake);
             supportedNode |= (allowPrimitiveArrays || allowJsonArrays) && currentNode.Type is (NodeTypes.ArrayLiteral or NodeTypes.ArrayLength or NodeTypes.ArrayGet or NodeTypes.ArrayAppend or NodeTypes.ArrayInsert or NodeTypes.ArrayReplace or NodeTypes.ArrayRemove or NodeTypes.ArrayConcatenate or NodeTypes.ArrayContains);
             if (!supportedNode)
             {
-                Error("function.node.unsupported", $"graphFunction.definition.nodes.{id}", "Function bodies support only function boundaries and deterministic string, Boolean, integer, finite number, and enabled bounded-array value nodes.");
+                Error("function.node.unsupported", $"graphFunction.definition.nodes.{id}", UnsupportedNodeMessage(currentNode.Type));
                 continue;
             }
 
@@ -212,6 +207,15 @@ public static class GraphFunctionJson
                          JsonObjectShapes.CheckGetSource(JsonObjectShapes.SourceShape(function, objectSource), objectGet,
                              "Object get reads a shaped JSON object directly; connect it to a function input that declares a JSON object shape.") is { } problem)
                     Error("object.get.source", problem.Member.Length == 0 ? $"graphFunction.definition.nodes.{id}" : $"graphFunction.definition.nodes.{id}.objectGet.{problem.Member}", problem.Message);
+            }
+
+            if (currentNode.Type == NodeTypes.ObjectMake)
+            {
+                if (JsonObjectShapes.CheckMakeShape(currentNode.ObjectMake) is { } makeProblem)
+                    Error(makeProblem.Code, $"graphFunction.definition.nodes.{id}.objectMake", makeProblem.Message);
+                else if (currentNode.ObjectMake!.Fields.Any(field => JsonObjectShapes.IsObjectField(field) || JsonObjectShapes.IsObjectListField(field)))
+                    Error(JsonObjectShapes.MakeFunctionCode, $"graphFunction.definition.nodes.{id}.objectMake",
+                        "A function body can make only scalar and scalar-array fields; a nested object or a list of objects needs an element shape that function ports do not declare.");
             }
 
             if (currentNode.Type is NodeTypes.FunctionInput or NodeTypes.FunctionOutput)
@@ -281,7 +285,7 @@ public static class GraphFunctionJson
             {
                 var shapePath = $"graphFunction.definition.outputs.{outputPortId}.shape";
                 if (JsonObjectShapes.SourceShape(function, edge.Source) is not { } wiredShape)
-                    Error("graphFunction.shape.source-required", shapePath, "A shaped function output must be wired directly from a shaped function input; its source guarantees no shape.");
+                    Error("graphFunction.shape.source-required", shapePath, "A shaped function output must be wired directly from a shaped function input or from a Make object; its source guarantees no shape.");
                 else if (JsonObjectShapes.CheckCompatible(wiredShape, outputShape) is { } mismatch)
                     Error("object.shape.incompatible", shapePath, $"The wired source shape is not compatible with this output's shape. {mismatch}");
             }
@@ -293,8 +297,18 @@ public static class GraphFunctionJson
 
         foreach (var (id, node) in function.Nodes)
             foreach (var port in Inputs(node, function))
-                if (incoming.GetValueOrDefault((id, port.Id)) != 1)
-                    Error("function.input.degree", $"graphFunction.definition.nodes.{id}.inputs.{port.Id}", "Every function data input must have exactly one source.");
+            {
+                var degree = incoming.GetValueOrDefault((id, port.Id));
+                if (degree == 1) continue;
+                // A make pin of an optional field may stay unwired (the field is then absent); a required one is named like the workflow rule.
+                if (node.Type == NodeTypes.ObjectMake && degree == 0)
+                {
+                    if (JsonObjectShapes.Find(node.ObjectMake, port.Id) is { Required: true })
+                        Error(JsonObjectShapes.MakeMissingPinCode, $"graphFunction.definition.nodes.{id}.inputs.{port.Id}", $"The required field '{port.Id}' has no wire; connect a value to its pin or make the field optional.");
+                    continue;
+                }
+                Error("function.input.degree", $"graphFunction.definition.nodes.{id}.inputs.{port.Id}", "Every function data input must have exactly one source.");
+            }
 
         if (HasCycle(adjacency)) Error("function.cycle", "graphFunction.definition.connections", "Function data dependencies must be acyclic.");
         var reachable = new HashSet<string>(StringComparer.Ordinal);
@@ -458,6 +472,7 @@ public static class GraphFunctionJson
                     NodeTypes.ArrayConcatenate when portId == "out" => EvaluateArrayConcatenation(nodeId, node),
                     NodeTypes.ArrayContains when portId == "out" => EvaluateArrayContains(nodeId, node),
                     NodeTypes.ObjectGet when portId == "out" => EvaluateObjectGet(nodeId, node),
+                    NodeTypes.ObjectMake when portId == "out" => EvaluateObjectMake(nodeId, node),
                     _ => throw new InvalidOperationException("The function data source is not a supported pure value node.")
                 };
                 if (result.DataType == "string" && result.Value is string text && text.Length > GraphFunctionLimits.MaximumStringLength)
@@ -503,6 +518,29 @@ public static class GraphFunctionJson
             if (!JsonObjectShapes.TryReadField(shape, json, configuration.FieldId, configuration.Path, out var value, out var error))
                 throw new GraphFunctionEvaluationException(nodeId, $"Object get could not read field '{JsonObjectShapes.GetLabel(configuration)}': {error}");
             return new(configuration.DataType, value!, []);
+        }
+
+        GraphFunctionEvaluation EvaluateObjectMake(string nodeId, NodeDefinition node)
+        {
+            var shape = node.ObjectMake;
+            if (shape is null || JsonObjectShapes.CheckMakeShape(shape) is not null ||
+                shape.Fields.Any(field => JsonObjectShapes.IsObjectField(field) || JsonObjectShapes.IsObjectListField(field)))
+                throw new InvalidOperationException("The function make node is not configured with a scalar or scalar-array shape.");
+            var values = new Dictionary<string, object?>(StringComparer.Ordinal);
+            foreach (var field in shape.Fields)
+            {
+                var wire = function.Connections.Values.FirstOrDefault(connection => connection.Target.NodeId == nodeId && connection.Target.PortId == field.Id);
+                if (wire is null)
+                {
+                    if (field.Required)
+                        throw new GraphFunctionEvaluationException(nodeId, $"Object make has no wire for required field '{field.Id}'.");
+                    continue;
+                }
+                values[field.Id] = ResolveInput(nodeId, field.Id, JsonObjectShapes.MakeWireType(field)!).Value;
+            }
+            if (!JsonObjectShapes.TryMake(shape, values, out var canonical, out var error))
+                throw new GraphFunctionEvaluationException(nodeId, $"Object make could not assemble the object: {error}");
+            return new(WorkflowDataTypes.Json, canonical, []);
         }
 
         GraphFunctionEvaluation EvaluateArrayLiteral(NodeDefinition node)
@@ -666,6 +704,16 @@ public static class GraphFunctionJson
         if (boundary is null) return;
     }
 
+    private static string UnsupportedNodeMessage(string? nodeType)
+    {
+        const string support = "Function bodies support only function boundaries and deterministic string, Boolean, integer, finite number, and enabled bounded-array value nodes.";
+        if (ReaderFeatureRegistry.Current.FeatureForNodeType(nodeType) is not { } feature) return support;
+        // A type this build does not know is a newer node; a type it knows but this body does not admit (for example below schema 2.0) is not.
+        return nodeType is not null && WorkflowNodeContractCatalog.TryGet(nodeType, out _)
+            ? $"{support} This node type belongs to reader feature {feature.Id}, which this function body does not admit."
+            : $"{support} Unknown node type; requires newer reader: {feature.Id}.";
+    }
+
     private static ImmutableArray<WorkflowPort> Inputs(NodeDefinition node, GraphFunctionDefinition function) => node.Type switch
     {
         NodeTypes.FunctionOutput when node.FunctionPortId is { } id && function.Outputs.TryGetValue(id, out var output) => [new("in", node.InputDataType ?? output.DataType)],
@@ -683,6 +731,7 @@ public static class GraphFunctionJson
         NodeTypes.NumberConstant => [],
         NodeTypes.BooleanNot => [new("value", "boolean")],
         NodeTypes.ObjectGet => [new("in", WorkflowDataTypes.Json)],
+        NodeTypes.ObjectMake => JsonObjectShapes.MakePins(node.ObjectMake),
         _ => []
     };
 
@@ -690,6 +739,7 @@ public static class GraphFunctionJson
     {
         NodeTypes.FunctionInput when node.FunctionPortId is { } id && function.Inputs.TryGetValue(id, out var input) => [new("out", node.OutputDataType ?? input.DataType)],
         NodeTypes.ObjectGet => [new("out", node.ObjectGet?.DataType ?? WorkflowDataTypes.String)],
+        NodeTypes.ObjectMake => [new("out", WorkflowDataTypes.Json)],
         NodeTypes.StringConstant or NodeTypes.TextConcat => [new("out", "string")],
         NodeTypes.IntegerConstant or NodeTypes.IntegerAdd => [new("out", "integer")],
         NodeTypes.NumberConstant or NodeTypes.NumberAdd => [new("out", "number")],
@@ -707,7 +757,7 @@ public static class GraphFunctionJson
             node.Condition is not null || node.Approval is not null || node.Termination is not null || node.ParameterId is not null ||
             node.JsonPropertySelection is not null ||
             node.JsonProjection is not null || node.TextTemplate is not null || node.Loop is not null || node.WorkflowCall is not null ||
-            node.GraphFunction is not null || node.ObjectMake is not null;
+            node.GraphFunction is not null || node.ObjectMake is not null && node.Type != NodeTypes.ObjectMake;
         return hasCommonConfiguration || node.Type switch
         {
             NodeTypes.FunctionInput => node.StringConstant is not null || node.BooleanConstant is not null || node.IntegerConstant is not null || node.NumberConstant is not null || node.InputDataType is not null || node.ArrayLiteral is not null || node.ArrayElementType is not null,

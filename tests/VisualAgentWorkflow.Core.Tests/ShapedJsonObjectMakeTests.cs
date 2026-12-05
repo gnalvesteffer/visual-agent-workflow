@@ -340,18 +340,23 @@ public sealed class ShapedJsonObjectMakeTests
         Assert.NotNull(JsonObjectShapes.CheckGetSource(Person, new("qty", "string"), "x"));
     }
 
-    // ---- gate 2: function bodies refuse make ---------------------------------------------------------------------------
+    // ---- gate 2: function bodies (the 2026-12-05 ruling lifted the blanket refusal; FunctionBodyObjectMakeTests owns the body matrix) ----
 
     [Fact]
-    public void A_function_body_refuses_a_make_node_with_a_named_code_and_never_the_generic_one()
+    public void A_function_body_refuses_only_a_nested_or_list_make_with_the_named_code_and_never_the_generic_one()
     {
         var function = ShapedJsonNestedFieldTests.NestedFunction();
-        var body = function with { Nodes = function.Nodes.SetItem("make", new NodeDefinition(NodeTypes.ObjectMake, "1.0.0") { ObjectMake = Person }) };
+        var nested = Shape(Scalar("name", "string"), new JsonObjectFieldShape("customer", "Customer", "object", true) { Shape = Shape(Scalar("age", "integer")) });
+        var body = function with { Nodes = function.Nodes.SetItem("make", new NodeDefinition(NodeTypes.ObjectMake, "1.0.0") { ObjectMake = nested }) };
         var issues = GraphFunctionJson.Validate(body, allowNumber: true, allowNumberAdd: true, allowPrimitiveArrays: true, allowJsonArrays: true, allowJsonPorts: true);
         var issue = Assert.Single(issues, candidate => candidate.Code == "function.object.make.unsupported");
-        Assert.Equal("graphFunction.definition.nodes.make", issue.Path);
-        Assert.Contains("workflow graphs", issue.Message, StringComparison.Ordinal);
+        Assert.Equal("graphFunction.definition.nodes.make.objectMake", issue.Path);
+        Assert.Contains("scalar", issue.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(issues, candidate => candidate.Code == "function.node.unsupported");
+        // A scalar make is no longer refused by that code.
+        var scalar = function with { Nodes = function.Nodes.SetItem("make", new NodeDefinition(NodeTypes.ObjectMake, "1.0.0") { ObjectMake = Person }) };
+        Assert.DoesNotContain(GraphFunctionJson.Validate(scalar, allowNumber: true, allowNumberAdd: true, allowPrimitiveArrays: true, allowJsonArrays: true, allowJsonPorts: true),
+            candidate => candidate.Code == "function.object.make.unsupported");
         // The configuration member on any other function node is refused as unexpected configuration.
         var stray = function with { Nodes = function.Nodes.SetItem("input", function.Nodes["input"] with { ObjectMake = Person }) };
         Assert.Contains(GraphFunctionJson.Validate(stray, allowNumber: true, allowNumberAdd: true, allowPrimitiveArrays: true, allowJsonArrays: true, allowJsonPorts: true),

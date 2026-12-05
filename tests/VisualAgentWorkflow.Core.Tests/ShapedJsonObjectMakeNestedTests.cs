@@ -240,7 +240,7 @@ public sealed class ShapedJsonObjectMakeNestedTests
     }
 
     [Fact]
-    public void Function_bodies_still_refuse_a_make()
+    public void Function_bodies_still_refuse_a_nested_make_with_the_named_code()
     {
         var function = ShapedJsonNestedFieldTests.NestedFunction();
         var body = function with { Nodes = function.Nodes.SetItem("make", new NodeDefinition(NodeTypes.ObjectMake, "1.0.0") { ObjectMake = Outer }) };
