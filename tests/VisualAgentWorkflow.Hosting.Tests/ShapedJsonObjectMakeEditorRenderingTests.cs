@@ -79,21 +79,12 @@ public sealed class ShapedJsonObjectMakeEditorRenderingTests
     }
 
     [Fact]
-    public async Task The_make_kind_select_offers_scalars_and_list_but_never_object_or_list_of_objects()
+    public async Task The_make_kind_select_offers_scalars_list_object_and_list_of_objects_like_a_shaped_input()
     {
         var html = (await Arrays.Render(Pipeline(), "make")).Html;
         var type = Regex.Match(html, "<select aria-label=\"Type, field 1 Customer name\".*?</select>", RegexOptions.Singleline).Value;
         Assert.NotEmpty(type);
-        foreach (var kind in new[] { "string", "integer", "number", "boolean", "array" }) Assert.Contains($"value=\"{kind}\"", type);
-        Assert.DoesNotContain("value=\"object\"", type);
-        Assert.DoesNotContain("value=\"objects\"", type);
-        // A shaped Input still offers both: the restriction belongs to the make owner, not the shared editor.
-        var input = new WorkflowDefinition(WorkflowSchemaVersions.UnifiedWorkflowGraph, "shaped", "input",
-            Arrays.Sorted(("input", new NodeDefinition(NodeTypes.Input, "1.0.0") { InputDataType = "json", InputShape = MakeShape() }), ("output", new NodeDefinition(NodeTypes.Output, "1.0.0") { OutputDataType = "json" })),
-            Arrays.Sorted<ConnectionDefinition>());
-        var inputHtml = (await Arrays.Render(input, "input")).Html;
-        Assert.Contains("value=\"object\"", inputHtml);
-        Assert.Contains("value=\"objects\"", inputHtml);
+        foreach (var kind in new[] { "string", "integer", "number", "boolean", "array", "object", "objects" }) Assert.Contains($"value=\"{kind}\"", type);
     }
 
     [Fact]
@@ -101,15 +92,15 @@ public sealed class ShapedJsonObjectMakeEditorRenderingTests
     {
         var plain = Pipeline(wired: false, withGet: false);
         var rendered = await Arrays.Render(plain, "make");
-        await rendered.Call("AddMakeField", ["make"]);
+        await rendered.Call("AddMakeField", ["make", ImmutableArray<string>.Empty]);
         Assert.Equal(3, rendered.Edit()!.Definition.Nodes["make"].ObjectMake!.Fields.Length);
 
         var typed = await Arrays.Render(plain, "make");
-        await typed.Call("ChangeMakeFieldType", ["make", "name", "integer", null]);
+        await typed.Call("ChangeMakeFieldType", ["make", ImmutableArray.Create("name"), "integer", null]);
         Assert.Equal("integer", typed.Edit()!.Definition.Nodes["make"].ObjectMake!.Fields[0].Type);
 
         var renamed = await Arrays.Render(plain, "make");
-        await renamed.Call("RenameMakeField", ["make", "name", "Buyer"]);
+        await renamed.Call("RenameMakeField", ["make", ImmutableArray.Create("name"), "Buyer"]);
         Assert.Equal("Buyer", renamed.Edit()!.Definition.Nodes["make"].ObjectMake!.Fields[0].Name);
     }
 
@@ -117,12 +108,12 @@ public sealed class ShapedJsonObjectMakeEditorRenderingTests
     public async Task Retyping_or_removing_a_wired_field_or_one_a_get_reads_is_refused_as_a_readable_alert_and_leaves_the_definition_alone()
     {
         var wired = await Arrays.Render(Pipeline(withGet: false), "make");
-        await wired.Call("ChangeMakeFieldType", ["make", "name", "integer", null]);
+        await wired.Call("ChangeMakeFieldType", ["make", ImmutableArray.Create("name"), "integer", null]);
         Assert.Null(wired.Edit());
         Assert.Matches("<p role=\"alert\" class=\"vaw-error\">The graph edit is invalid: [^<]*cannot be retyped", Decoded(await wired.Refresh()));
 
         var removed = await Arrays.Render(Pipeline(withGet: false), "make");
-        await removed.Call("RemoveMakeField", ["make", "name"]);
+        await removed.Call("RemoveMakeField", ["make", ImmutableArray.Create("name")]);
         Assert.Null(removed.Edit());
         var alert = Decoded(await removed.Refresh());
         Assert.Matches("role=\"alert\" class=\"vaw-error\">The graph edit is invalid: [^<]*cannot be removed", alert);
@@ -132,7 +123,7 @@ public sealed class ShapedJsonObjectMakeEditorRenderingTests
         var read = Pipeline() with { };
         read = read with { Nodes = read.Nodes.SetItem("get", new NodeDefinition(NodeTypes.ObjectGet, "1.0.0") { ObjectGet = new("tags", "array<string>") }) };
         var reader = await Arrays.Render(read, "make");
-        await reader.Call("RemoveMakeField", ["make", "tags"]);
+        await reader.Call("RemoveMakeField", ["make", ImmutableArray.Create("tags")]);
         Assert.Null(reader.Edit());
         Assert.Matches("role=\"alert\" class=\"vaw-error\">The graph edit is invalid: [^<]*cannot be removed", Decoded(await reader.Refresh()));
     }
@@ -171,7 +162,7 @@ public sealed class ShapedJsonObjectMakeEditorRenderingTests
         {
             [nameof(JsonObjectShapeEditor.Fields)] = MakeShape().Fields,
             [nameof(JsonObjectShapeEditor.ReadOnly)] = true,
-            [nameof(JsonObjectShapeEditor.AllowObject)] = false
+            [nameof(JsonObjectShapeEditor.AllowObject)] = true
         }, out _)));
         Assert.Contains("Customer name", html);
         Assert.DoesNotContain("Move up, field", html);

@@ -10,9 +10,9 @@
     [Parameter] public ImmutableArray<JsonObjectFieldShape> Fields { get; set; } = [];
     [Parameter] public bool ReadOnly { get; set; }
     [Parameter] public bool Disabled { get; set; }
-    /// <summary>Offer the Object kind. A Make object node assembles scalar and scalar-array fields only, so it turns this off.</summary>
+    /// <summary>Offer the Object kind. Every host offers it: a workflow Input, a function port's shape and a Make object node (one nested level; deeper nesting is never offered).</summary>
     [Parameter] public bool AllowObject { get; set; } = true;
-    /// <summary>Offer the List of objects kind. Only a workflow Input can author one; a function port's shape cannot hold an element shape.</summary>
+    /// <summary>Offer the List of objects kind. A workflow Input and a Make object node can author one; a function port's shape cannot hold an element shape, so it leaves this off.</summary>
     [Parameter] public bool AllowObjectList { get; set; }
     [Parameter] public string EmptyHelp { get; set; } = "No shape: any valid JSON is accepted. Declare fields to accept only a closed object and read its fields with Get object field.";
     [Parameter] public string DeclaredHelp { get; set; } = "Run input must be one JSON object with exactly these fields. Fields are wired by their generated ID, so renaming never breaks a connection.";

@@ -96,6 +96,34 @@ public static partial class GraphEditing
     }
 
     /// <summary>
+    /// Gives a nested-object or list-of-objects field the shape of the source wired into its pin (the make-side counterpart of
+    /// <see cref="SetOutputShapeFromSource"/>): field IDs are generated, so an author cannot type a shape that matches a source. An object pin takes
+    /// <see cref="JsonObjectShapes.SourceShape(WorkflowDefinition, PortReference)"/>; a list pin takes the item shape of the wired Get. This is the one
+    /// edit that changes the inner shape of a wired field, so it is refused while a get (or a For Each over one) reads the field.
+    /// </summary>
+    public static WorkflowDefinition SetObjectMakeFieldShapeFromSource(WorkflowDefinition definition, string nodeId, string fieldId)
+    {
+        var (node, fields) = MakeFields(definition, nodeId);
+        var existing = JsonObjectShapeFieldEditing.Locate(fields, [fieldId]);
+        var isList = JsonObjectShapes.IsObjectListField(existing);
+        if (!isList && !JsonObjectShapes.IsObjectField(existing))
+            throw new ArgumentException($"Field '{fieldId}' is not a nested object or a list of objects, so it has no shape to copy.", nameof(fieldId));
+        var edge = definition.Connections.Values.FirstOrDefault(candidate => candidate.Kind == "data" && candidate.Target.NodeId == nodeId && candidate.Target.PortId == fieldId)
+            ?? throw new ArgumentException($"Connect a source to the pin of field '{fieldId}' first.", nameof(fieldId));
+        JsonObjectShape copied = (isList
+            ? definition.Nodes.TryGetValue(edge.Source.NodeId, out var source) && edge.Source.PortId == "out" ? source?.ObjectGet?.ItemShape : null
+            : JsonObjectShapes.SourceShape(definition, edge.Source))
+            ?? throw new ArgumentException(isList
+                ? $"The pin of field '{fieldId}' needs a Get object field that carries an item shape; connect one first."
+                : $"The pin of field '{fieldId}' needs a source that declares a shape (a shaped Input, a child Output or another Make object); connect one first.", nameof(fieldId));
+        var readers = ObjectGetReaders.ForInput(definition, nodeId);
+        JsonObjectShapeFieldEditing.RequireNoReaders(readers, [fieldId], "given the connected shape");
+        JsonObjectShapeFieldEditing.RequireNoElementReaders(readers, [fieldId], "given the connected shape");
+        return WithMakeShape(definition, nodeId, node, InMakeLevel(fields, [fieldId], (level, id) =>
+            [.. level.Select(field => field.Id == id ? (isList ? field with { ElementShape = copied } : field with { Shape = copied }) : field)]));
+    }
+
+    /// <summary>
     /// Marks a field required or optional. Allowed on a top-level field while the pin is wired, like the same edit of a shaped Input: it never
     /// invalidates a wire, and a required pin without a wire is the draftable <c>object.make.pin.missing</c> issue. Inside a wired field it is refused.
     /// </summary>

@@ -101,6 +101,12 @@ public partial class WorkflowGraphCanvas
                 ? WorkflowPortCardinality.ExactlyOne
                 : WorkflowPortCardinality.Many
         };
+    /// <summary>The type text beside a pin. A Make object pin for a nested object or a list of objects reads as the author declared it (<c>object</c>, <c>list of objects (2 fields)</c>; the inspector lists the nested fields) instead of the wire type <c>json</c> or <c>array&lt;json&gt;</c>; sockets keep the wire type.</summary>
+    private static string PortTypeText(NodeDefinition node, WorkflowPortDescriptor port) =>
+        node.Type == NodeTypes.ObjectMake && port.Direction == WorkflowPortDirection.Input && JsonObjectShapes.Find(node.ObjectMake, port.Id) is { } field
+            && (JsonObjectShapes.IsObjectField(field) || JsonObjectShapes.IsObjectListField(field))
+            ? (JsonObjectShapes.IsObjectField(field) ? "object" : JsonObjectFieldKinds.Describe(field))
+            : port.DataType ?? "execution";
     private string Title(string id) => string.IsNullOrWhiteSpace(Layout.Nodes[id].Label) ? FriendlyName(Definition.Nodes[id]) : Layout.Nodes[id].Label;
     private static string TooltipId(string id) => $"vaw-node-comment-{id}";
 

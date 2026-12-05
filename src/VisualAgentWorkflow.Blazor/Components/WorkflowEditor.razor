@@ -191,16 +191,32 @@
                     }
                     else if (node.Type == NodeTypes.ObjectMake)
                     {
-                        <JsonObjectShapeEditor Fields="@(node.ObjectMake is { Fields.IsDefault: false } makeShape ? makeShape.Fields : [])" ReadOnly="ReadOnly" Disabled="Disabled" AllowObject="false" AllowObjectList="false"
+                        <JsonObjectShapeEditor Fields="@(node.ObjectMake is { Fields.IsDefault: false } makeShape ? makeShape.Fields : [])" ReadOnly="ReadOnly" Disabled="Disabled" AllowObject="true" AllowObjectList="true"
                                                KeyPrefix="@($"make:{id}:")"
                                                EmptyHelp="This node has no fields, so it cannot make an object yet. Declare at least one field; each field becomes an input pin."
-                                               DeclaredHelp="Each field is an input pin labeled by its display name; wire a value of the field's type into it. The output is one closed object with exactly these fields. Renaming a field never breaks a wire; changing its type or removing it needs the pin unwired and no Get object field reading it."
-                                               Add="_ => AddMakeField(id)"
-                                               Remove="fieldPath => RemoveMakeField(id, fieldPath[0])"
-                                               Move="move => MoveMakeField(id, move.Path[0], move.Direction)"
-                                               Rename="rename => RenameMakeField(id, rename.Path[0], rename.Name)"
-                                               ChangeType="change => ChangeMakeFieldType(id, change.Path[0], change.Type, change.Element)"
-                                               ChangeRequired="change => ChangeMakeFieldRequired(id, change.Path[0], change.Required)" />
+                                               DeclaredHelp="Each field is an input pin labeled by its display name; wire a value of the field's type into it. The output is one closed object with exactly these fields. Renaming a field never breaks a wire; changing its type or removing it needs the pin unwired and no Get object field reading it. A nested object or list of objects is edited one level deep; most inner edits are refused while its pin is wired."
+                                               Add="parentPath => AddMakeField(id, parentPath)"
+                                               Remove="fieldPath => RemoveMakeField(id, fieldPath)"
+                                               Move="move => MoveMakeField(id, move.Path, move.Direction)"
+                                               Rename="rename => RenameMakeField(id, rename.Path, rename.Name)"
+                                               ChangeType="change => ChangeMakeFieldType(id, change.Path, change.Type, change.Element)"
+                                               ChangeToObjectList="path => ChangeMakeFieldToObjectList(id, path)"
+                                               ChangeRequired="change => ChangeMakeFieldRequired(id, change.Path, change.Required)" />
+                        @foreach (var (shapedField, shapedIndex) in (node.ObjectMake?.Fields ?? []).Select((field, index) => (field, index)).Where(pair => pair.field is not null && (JsonObjectShapes.IsObjectField(pair.field) || JsonObjectShapes.IsObjectListField(pair.field))))
+                        {
+                            var pinSource = Definition.Connections.Values.FirstOrDefault(edge => edge.Kind == "data" && edge.Target.NodeId == id && edge.Target.PortId == shapedField.Id)?.Source;
+                            if (pinSource is null)
+                            {
+                                <p class="vaw-help" @key="shapedField.Id">@MakePinSourceHelp(shapedField)</p>
+                            }
+                            else if (!ReadOnly && MakePinSourceShape(shapedField, pinSource) is { } sourceShape && !MakePinShapeMatches(shapedField, sourceShape))
+                            {
+                                <div @key="shapedField.Id">
+                                    <p class="vaw-help">The source wired to pin @shapedField.Name.Trim() has a different shape. Field IDs are generated, so copy the source's shape instead of retyping it.</p>
+                                    <button type="button" disabled="@Disabled" @onclick="() => AdoptMakePinShape(id, shapedField, shapedIndex)">Use the connected shape for @shapedField.Name.Trim()</button>
+                                </div>
+                            }
+                        }
                         <p class="vaw-help">Wire the <strong>out</strong> pin to a Get object field to read one field back, or to a JSON Output and use its connected shape. A required field with no wire keeps the workflow a draft that cannot be published.</p>
                     }
                     else if (node.Type == NodeTypes.ObjectGet)
@@ -1246,12 +1262,37 @@
     private static string LeafValue(ImmutableArray<string> path) => string.Join('/', path);
 
     // Make object field edits: each is one pure Core edit, so a refusal (a wire on the pin, a Get reading the field) reaches the same graph-edit alert as every other edit.
-    private Task AddMakeField(string nodeId) => Edit(() => GraphEditing.AddObjectMakeField(Definition, nodeId));
-    private Task RemoveMakeField(string nodeId, string fieldId) => Edit(() => GraphEditing.RemoveObjectMakeField(Definition, nodeId, fieldId));
-    private Task MoveMakeField(string nodeId, string fieldId, int direction) => Edit(() => GraphEditing.MoveObjectMakeField(Definition, nodeId, fieldId, direction));
-    private Task RenameMakeField(string nodeId, string fieldId, string name) => Edit(() => GraphEditing.RenameObjectMakeField(Definition, nodeId, fieldId, name));
-    private Task ChangeMakeFieldType(string nodeId, string fieldId, string type, string? element) => Edit(() => GraphEditing.SetObjectMakeFieldType(Definition, nodeId, fieldId, type, element));
-    private Task ChangeMakeFieldRequired(string nodeId, string fieldId, bool required) => Edit(() => GraphEditing.SetObjectMakeFieldRequired(Definition, nodeId, fieldId, required));
+    // Fields are addressed by id path (top-level ID first); a nested object or list of objects is edited one level deep.
+    private Task AddMakeField(string nodeId, ImmutableArray<string> parentPath) => Edit(() => GraphEditing.AddObjectMakeField(Definition, nodeId, parentPath));
+    private Task RemoveMakeField(string nodeId, ImmutableArray<string> fieldPath) => Edit(() => GraphEditing.RemoveObjectMakeField(Definition, nodeId, fieldPath));
+    private Task MoveMakeField(string nodeId, ImmutableArray<string> fieldPath, int direction) => Edit(() => GraphEditing.MoveObjectMakeField(Definition, nodeId, fieldPath, direction));
+    private Task RenameMakeField(string nodeId, ImmutableArray<string> fieldPath, string name) => Edit(() => GraphEditing.RenameObjectMakeField(Definition, nodeId, fieldPath, name));
+    private Task ChangeMakeFieldType(string nodeId, ImmutableArray<string> fieldPath, string type, string? element) => Edit(() => GraphEditing.SetObjectMakeFieldType(Definition, nodeId, fieldPath, type, element));
+    private Task ChangeMakeFieldRequired(string nodeId, ImmutableArray<string> fieldPath, bool required) => Edit(() => GraphEditing.SetObjectMakeFieldRequired(Definition, nodeId, fieldPath, required));
+    private Task ChangeMakeFieldToObjectList(string nodeId, ImmutableArray<string> fieldPath) =>
+        Edit(() => fieldPath.Length == 1 ? GraphEditing.SetObjectMakeFieldToObjectList(Definition, nodeId, fieldPath[0])
+            : throw new ArgumentException("A list of objects can only be a top-level field of the shape."));
+
+    /// <summary>The shape the source wired to a nested object or list pin offers: its source shape for an object, the item shape of a Get for a list; null when the source declares none.</summary>
+    private JsonObjectShape? MakePinSourceShape(JsonObjectFieldShape field, PortReference source) =>
+        JsonObjectShapes.IsObjectListField(field)
+            ? source.PortId == "out" && Definition.Nodes.TryGetValue(source.NodeId, out var getNode) ? getNode?.ObjectGet?.ItemShape : null
+            : JsonObjectShapes.SourceShape(Definition, source);
+
+    private static bool MakePinShapeMatches(JsonObjectFieldShape field, JsonObjectShape offered) =>
+        JsonObjectShapes.IsObjectListField(field) ? field.ElementShape!.Equals(offered) : JsonObjectShapes.CheckCompatible(offered, field.Shape!) is null;
+
+    /// <summary>Copies the wired source's shape onto the field; focus returns to the field's display name because the button goes away once the shapes match.</summary>
+    private Task AdoptMakePinShape(string nodeId, JsonObjectFieldShape field, int index)
+    {
+        pendingLabelFocus = $"Display name, field {index + 1} {field.Name.Trim()}";
+        return Edit(() => GraphEditing.SetObjectMakeFieldShapeFromSource(Definition, nodeId, field.Id));
+    }
+
+    /// <summary>What can feed a nested object or list-of-objects make pin that has no wire yet.</summary>
+    private static string MakePinSourceHelp(JsonObjectFieldShape field) => JsonObjectShapes.IsObjectListField(field)
+        ? $"Pin {field.Name.Trim()} (list of objects) needs a source that declares a shape: wire a Get object field with an item shape that reads the same list. Its item fields must match this list's fields, names and order."
+        : $"Pin {field.Name.Trim()} (object) needs a source that declares a shape: wire a shaped Input, a workflow call's child Output that declares a shape, or another Make object's out pin. Project and merge results carry no shape.";
 
     private Task SelectObjectGetLeaf(string nodeId, string value) =>
         Edit(() => GraphEditing.SetObjectGetPath(Definition, nodeId, [.. value.Split('/')]));
