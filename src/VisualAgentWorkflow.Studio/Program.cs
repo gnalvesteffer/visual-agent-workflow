@@ -94,6 +94,9 @@ var runStoreKind = builder.Configuration["WorkflowStudio:RunStore"] ?? "file";
 if (runStoreKind == "sqlite")
     builder.Services.AddSingleton<IWorkflowRunStore>(_ => new SqliteWorkflowRunStore(Path.Combine(studioDataDirectory, "runs.sqlite3")));
 else if (runStoreKind != "file") throw new InvalidOperationException("RunStore must be file or sqlite.");
+// EXPERIMENTAL and off by default (Decision 0075): the default Studio run keeps today's plaintext approval request.
+var approvalPayloadOptions = StudioApprovalPayloadSetting.FromConfiguration(builder.Configuration);
+builder.Services.AddSingleton(approvalPayloadOptions);
 builder.Services.AddLocalWorkflowRuntime(Path.Combine(studioDataDirectory, "runs"));
 builder.Services.AddScoped<IWorkflowCatalog>(services => services.GetRequiredService<StudioProjectWorkspace>().Catalog);
 builder.Services.AddScoped<PublishedWorkflowClient>(services => (PublishedWorkflowClient)services.GetRequiredService<StudioProjectWorkspace>().Client);
@@ -110,6 +113,8 @@ builder.Services.AddScoped<IGraphTemplateCatalog>(services => services.GetRequir
 builder.Services.AddSingleton<ObservationSources>();
 builder.Services.AddSingleton(StudioEditorOptions.FromConfiguration(builder.Configuration));
 var app = builder.Build();
+if (approvalPayloadOptions.ProtectApprovalPayloads)
+    app.Logger.LogWarning("EXPERIMENTAL: approval requests record a commitment instead of the exact input (Decision 0075). The run input and upstream node evidence stay plaintext. Development containment only; not a production control.");
 
 // The document is the cache-busting boundary for the interactive shell. Never
 // let a browser reuse an old HTML document after a Studio rebuild; its versioned
@@ -383,6 +388,7 @@ app.MapPost("/api/runs/{id:guid}/approvals/{requestId:guid}/decision", async (Gu
     catch (WorkflowApprovalConflictException) { return Results.Conflict(new { error = "The recorded action is no longer awaiting this decision." }); }
     catch (WorkflowRunControlException) { return Results.Conflict(new { error = "This runtime no longer owns that continuation." }); }
 });
+app.MapApprovalPayloadRoute();
 app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
 app.Run();
 

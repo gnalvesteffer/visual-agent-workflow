@@ -50,3 +50,8 @@ Record commands, actual results, and material untested behavior in the owning mi
 When starting a new run while an old completed graph remains visible, browser checks must wait for the selected run identity to change before clicking its output. A completed node from the previous run is not proof the new run has been admitted; slower storage exposed this race in the maximum-input UI check.
 
 For reconciliation tests include terminal status with an unresolved external call, repeated/ambiguous legacy calls, failure before versus after authorization, cursor races, unsupported sources, source replacement and loss. Assert inspection leaves evidence unchanged and excludes prompts/results/native state. A canceled approval can race terminal cleanup; public approval decisions must consistently return their documented conflict type.
+
+## Mutation checks and masked goldens
+
+When a mutation check edits a source file and restores it, restore with `cp` from a backup taken just before (a fresh modification time) and rebuild afterwards. A restore that keeps an older timestamp (`mv` of the backup) can leave MSBuild's incremental check treating the mutated assembly as current, so later runs silently test mutated code; this once hid a changed legacy approval hash that only a real older-build read exposed. Keep mutation scripts in a private scratch directory, never a shared one, and give hang-prone assertions a timeout so a surviving mutant fails fast. When comparing histories against a parent-build golden, do not mask hashes alone as the compatibility proof: also load the new history with the parent build's real readers.
+

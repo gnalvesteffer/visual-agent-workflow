@@ -12,13 +12,21 @@ public sealed class LocalWorkflowRuntime(IWorkflowRunStore journal, ILogger<Loca
     INodeToolBroker? tools = null, IAgentNodeExecutor? agents = null,
     ParallelCollaborationRuntimeOptions? collaborationOptions = null,
     IWorkflowAdmissionSnapshotProvider? admissionProvider = null)
-    : BackgroundService, IWorkflowClient, IParameterizedWorkflowClient, IWorkflowRunControl, IWorkflowDebugControl, IWorkflowApprovalClient, IWorkflowRunListingClient
+    : BackgroundService, IWorkflowClient, IParameterizedWorkflowClient, IWorkflowRunControl, IWorkflowDebugControl, IWorkflowApprovalClient, IWorkflowApprovalPayloadReader, IWorkflowRunListingClient
 {
     // Preserve the original constructor for existing source and binary consumers.
     public LocalWorkflowRuntime(FileRunJournal journal, ILogger<LocalWorkflowRuntime> logger, INodeToolBroker? tools = null,
         IAgentNodeExecutor? agents = null, ParallelCollaborationRuntimeOptions? collaborationOptions = null,
         IWorkflowAdmissionSnapshotProvider? admissionProvider = null)
         : this((IWorkflowRunStore)journal, logger, tools, agents, collaborationOptions, admissionProvider) { }
+
+    /// <summary>
+    /// EXPERIMENTAL, default off (Decision 0075). When on, new approval requests record a commitment instead of the exact
+    /// input, which is held in this process only while the request is pending and read through
+    /// <see cref="IWorkflowApprovalPayloadReader"/>. Only the approval-specific <c>approval.requested</c> copy changes; the run
+    /// input and upstream node evidence stay plaintext. Single-process, development containment; not a production control.
+    /// </summary>
+    public bool ProtectApprovalPayloads { get; init; }
 
     private readonly SequenceDrainOptions? sequenceDrainOptions;
     private TimeProvider clock = TimeProvider.System;
@@ -197,7 +205,7 @@ public sealed class LocalWorkflowRuntime(IWorkflowRunStore journal, ILogger<Loca
             var waitCapacityFull = holdsWait && ownedRuns.Values.Count(run => run.HoldsWaitCapacity) >= waitOptions.MaximumWaitingRuns;
             if (accepting && ownedRuns.Count < MaximumOwnedRuns && !waitCapacityFull)
             {
-                var control = new ControlledRun(journal, snapshot.Header, executionSlot, clock, waitOptions);
+                var control = new ControlledRun(journal, snapshot.Header, executionSlot, clock, waitOptions, ProtectApprovalPayloads);
                 if (startPaused) control.RequestPause();
                 ownedRuns[snapshot.Header.RunId] = control;
                 if (queue.Writer.TryWrite(new(snapshot.Header.RunId, revision, input, parameters, control)))
@@ -255,6 +263,26 @@ public sealed class LocalWorkflowRuntime(IWorkflowRunStore journal, ILogger<Loca
         }
         return Task.CompletedTask;
     }
+
+    /// <inheritdoc />
+    public Task<ApprovalPayloadReadResult?> ReadApprovalPayloadAsync(Guid runId, Guid requestId, CancellationToken cancellationToken = default)
+    {
+        var snapshot = journal.Get(runId);
+        var recorded = snapshot?.Events.Where(e => e.Kind == ExecutionEventKinds.ApprovalRequested)
+            .Select(WorkflowApprovalEvidence.ReadRequest).FirstOrDefault(r => r?.RequestId == requestId);
+        if (recorded is null) return Task.FromResult<ApprovalPayloadReadResult?>(null);
+        var state = WorkflowApprovalEvidence.Classify(recorded);
+        if (state != ApprovalPayloadState.Protected) return Task.FromResult<ApprovalPayloadReadResult?>(new(state, requestId, null, null, null));
+        ApprovalPayloadReadResult? live = null;
+        lock (admission)
+        {
+            if (accepting && ownedRuns.TryGetValue(runId, out var control) && control.TryReadApprovalPayload(requestId, out live) &&
+                (live?.ActionHash != recorded.ActionHash || live.Commitment != recorded.Payload?.Commitment)) live = null;
+        }
+        return Task.FromResult<ApprovalPayloadReadResult?>(live ?? new(ApprovalPayloadState.ProtectedUnavailable, requestId, recorded.ActionHash, recorded.Payload?.Commitment, null));
+    }
+
+    internal ControlledRun? OwnedRunForTest(Guid runId) => ownedRuns.TryGetValue(runId, out var control) ? control : null;
 
     private static bool AcknowledgesRecordedDecision(RunSnapshot snapshot, Guid requestId, string actionHash, bool approve)
     {

@@ -237,7 +237,7 @@
                     </details>
                 }
             </section>
-        <WorkflowApprovalPanel Snapshot="VisibleSnapshot" Client="ApprovalClient" CanDecide="@(follow && !Snapshot.IsTerminal)" OnDecision="ApprovalChanged" />
+        <WorkflowApprovalPanel Snapshot="VisibleSnapshot" Client="ApprovalClient" PayloadReader="ApprovalPayloadReader" CanDecide="@(follow && !Snapshot.IsTerminal)" OnDecision="ApprovalChanged" />
             </NodeInspector>
         </WorkflowGraphCanvas>
         <button type="button" class="vaw-pane-resizer vaw-pane-resizer-vertical" data-pane-resizer="bottom" role="separator" aria-orientation="horizontal" aria-label="Resize recorded events panel" aria-valuemin="128" aria-valuemax="520" aria-valuenow="192" title="Resize recorded events panel"></button>
@@ -312,6 +312,7 @@
 @code {
     [Parameter] public RunSnapshot? Snapshot { get; set; }
     [Parameter] public IWorkflowApprovalClient? ApprovalClient { get; set; }
+    [Parameter] public IWorkflowApprovalPayloadReader? ApprovalPayloadReader { get; set; }
     [Parameter] public IWorkflowRunControl? RunControl { get; set; }
     [Parameter] public IWorkflowDebugControl? DebugControl { get; set; }
     [Parameter] public EventCallback ApprovalChanged { get; set; }

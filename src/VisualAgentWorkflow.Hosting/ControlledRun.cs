@@ -6,9 +6,17 @@ namespace VisualAgentWorkflow.Hosting;
 
 /// <summary>One process-owned continuation and sequenced journal writer. The framework still executes the graph.</summary>
 internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header, SemaphoreSlim executionSlot,
-    TimeProvider? timeProvider = null, WorkflowWaitOptions? waitOptions = null)
-    : IWorkflowFrameExecutionGate, IWorkflowApprovalGate, IWorkflowWaitGate, IDisposable
+    TimeProvider? timeProvider = null, WorkflowWaitOptions? waitOptions = null, bool protectApprovalPayloads = false)
+    : IWorkflowFrameExecutionGate, IWorkflowApprovalGate, IWorkflowApprovalPayloadPolicy, IWorkflowWaitGate, IDisposable
 {
+    /// <summary>Decision 0075 (experimental, default off): record approval requests with a commitment instead of the input.</summary>
+    public bool ProtectApprovalPayloads { get; } = protectApprovalPayloads;
+    /// <summary>The in-memory input and protection of the one pending protected request. Guarded by <see cref="gate"/>.</summary>
+    private sealed record ApprovalCustody(Guid RequestId, string ActionHash, string Input, ApprovalPayloadProtection Protection);
+    private ApprovalCustody? custody;
+    /// <summary>True while the plaintext input of a protected request is held in memory. Cleared by every exit of the wait.</summary>
+    internal bool HoldsApprovalPayload { get { lock (gate) return custody is not null; } }
+
     private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
     private readonly WorkflowWaitOptions waits = waitOptions ?? WorkflowWaitOptions.Default;
     /// <summary>True while this run counts toward the host's waiting-run cap (its definition contains a Wait node).</summary>
@@ -239,7 +247,13 @@ internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header,
             cancellationToken.ThrowIfCancellationRequested();
             ValidateAction(action, prompt);
             if (pendingApproval is not null) throw new InvalidOperationException("An approval is already pending.");
-            request = new(Guid.NewGuid(), action, action.ComputeHash(), prompt, clock.GetUtcNow());
+            request = new(Guid.NewGuid(), action, action.ComputeBoundHash(), prompt, clock.GetUtcNow()) { Payload = action.Protection?.Descriptor };
+            if (action.Protection is { } protection)
+            {
+                // The persisted copy carries the commitment and no input; the plaintext stays in memory until the wait ends.
+                request = request with { Action = action.ForEvidence() };
+                custody = new(request.RequestId, request.ActionHash, action.Input, protection);
+            }
             RecordApproval(ExecutionEventKinds.ApprovalRequested, request, action.ApprovalNodeId, action.ApprovalInvocationId, action.ScopeId);
             pendingApproval = request;
             approvalSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -271,6 +285,7 @@ internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header,
             {
                 pendingApproval = null;
                 approvalSignal = null;
+                ClearApprovalCustody();
             }
         }
         if (!approved) throw new WorkflowApprovalRejectedException();
@@ -424,6 +439,28 @@ internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header,
         clock.GetUtcNow(), kind, request.NodeId, request.InvocationId, Data: JsonSerializer.Serialize(data, JsonSerializerOptions.Web))
     { ScopeId = request.ScopeId });
 
+    private void ClearApprovalCustody()
+    {
+        custody?.Protection.Clear();
+        custody = null;
+    }
+
+    /// <summary>
+    /// Returns the held input only for the live pending request: same id, no decision recorded yet, run not cancelling, and the
+    /// input still verifying against its commitment. Anything else, including a settled request, returns false.
+    /// </summary>
+    public bool TryReadApprovalPayload(Guid requestId, out ApprovalPayloadReadResult? result)
+    {
+        lock (gate)
+        {
+            result = null;
+            if (custody is not { } held || held.RequestId != requestId || approvalDecision is not null || cancellationRequested ||
+                Cancellation.IsCancellationRequested || disposed || !held.Protection.Verify(held.Input)) return false;
+            result = new(ApprovalPayloadState.Protected, held.RequestId, held.ActionHash, held.Protection.Descriptor.Commitment, held.Input);
+            return true;
+        }
+    }
+
     public void DecideApproval(Guid requestId, string actionHash, bool approve, string actor)
     {
         TaskCompletionSource<bool> signal;
@@ -453,6 +490,10 @@ internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header,
         if (!WorkflowApprovalEvidence.MatchesDefinition(header.Definition, header.RunId, header.RevisionId,
             header.ContentHash, action, prompt))
             throw new InvalidOperationException("Approval action does not match the captured workflow.");
+        // A host that asked for protection never records plaintext, and a protection must commit to exactly the input dispatched.
+        if (ProtectApprovalPayloads != (action.Protection is not null) ||
+            action.Protection is not null && !WorkflowApprovalEvidence.MatchesProtection(action))
+            throw new InvalidOperationException("Approval payload protection does not match the host policy or the captured input.");
     }
 
     private void RecordApproval<T>(string kind, T data, string nodeId, Guid invocationId, string? scopeId = null) => Append(new(header.RunId, header.RevisionId, 0,
@@ -486,6 +527,7 @@ internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header,
         {
             if (disposed) return;
             disposed = true;
+            ClearApprovalCustody();
             // A wait still pending when the owner goes away is settled now, so a live journal never keeps an unsettled request.
             foreach (var settle in pendingWaits.Values.ToArray())
                 settle(ExecutionEventKinds.WaitInterrupted, "The run's owner stopped while the wait was pending.");

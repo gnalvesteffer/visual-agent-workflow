@@ -80,7 +80,7 @@ Runtime registration alone still maps no endpoints. Hosts can explicitly registe
 
 ## Optional approval capability
 
-Local-runtime registration now also supplies `IWorkflowApprovalClient` as an alias of the same worker, preserving existing host registrations. `LocalWorkflowRuntime` has a trusted decision overload accepting a server-derived actor. Direct adapter execution without a coordinator cannot auto-approve a workflow. The existing sample direct mode has no approval coordinator; approval-enabled consumers must use the controlled runtime or implement the trusted gate. See [approvals](approvals.md).
+Local-runtime registration now also supplies `IWorkflowApprovalClient` as an alias of the same worker, preserving existing host registrations. `LocalWorkflowRuntime` has a trusted decision overload accepting a server-derived actor. Direct adapter execution without a coordinator cannot auto-approve a workflow. The existing sample direct mode has no approval coordinator; approval-enabled consumers must use the controlled runtime or implement the trusted gate. See [approvals](approvals.md). `LocalWorkflowRuntime` also implements the optional `IWorkflowApprovalPayloadReader`, registered by the same helper; it returns an exact input only when the experimental, default-off `ProtectApprovalPayloads` option is on (register an `ApprovalPayloadProtectionOptions` before `AddLocalWorkflowRuntime`), and the host must authorize its callers.
 
 ## Optional operation start shim
 
