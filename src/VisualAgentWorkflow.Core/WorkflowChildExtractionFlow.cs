@@ -37,12 +37,35 @@ public sealed record WorkflowChildExtractionPreview(WorkflowChildExtractionPlan?
     public bool CanExtract => Plan is { IsExtractable: true } && !Diagnostics.Any(diagnostic => diagnostic.Severity == "error");
 }
 
+public enum WorkflowChildDiscardStatus
+{
+    /// <summary>The unused child was moved to Deleted workflows (reversible; its revision and history are kept).</summary>
+    Archived,
+    /// <summary>A saved draft or published revision of another workflow still calls the child. Nothing was changed.</summary>
+    InUse,
+    /// <summary>The child was edited, published again or has another version since the extraction created it. Nothing was changed.</summary>
+    Changed,
+    /// <summary>The child workflow no longer exists (or is already deleted). Nothing was changed.</summary>
+    NotFound,
+    /// <summary>The catalog cannot remove workflows. Nothing was changed.</summary>
+    Unsupported,
+    /// <summary>The catalog failed. Nothing was changed.</summary>
+    Failed
+}
+
+public sealed record WorkflowChildDiscardOutcome(WorkflowChildDiscardStatus Status, string Message)
+{
+    public bool Succeeded => Status == WorkflowChildDiscardStatus.Archived;
+}
+
 public sealed record WorkflowChildExtractionOutcome(WorkflowChildExtractionStatus Status, string Message,
     WorkflowDefinition? Definition = null, WorkflowLayout? Layout = null, string? CallNodeId = null,
     string? ChildWorkflowId = null, int? Version = null, string? SuggestedChildId = null, bool ReusedChild = false,
     ImmutableArray<WorkflowChildExtractionDiagnostic> Diagnostics = default)
 {
     public bool Succeeded => Status == WorkflowChildExtractionStatus.Extracted;
+    /// <summary>The content hash of the child this extraction created or reused; what <see cref="WorkflowChildExtractionFlow.DiscardUnusedChildAsync"/> must still find.</summary>
+    public string? ChildContentHash { get; init; }
 }
 
 /// <summary>
@@ -220,8 +243,55 @@ public sealed class WorkflowChildExtractionFlow(IWorkflowDesignCatalog catalog)
         }
         return new(WorkflowChildExtractionStatus.Extracted,
             $"Created and published workflow {childId} (version {published.Version}) and replaced {preview.RegionNodeIds.Length} nodes with a call to it.",
-            binding.Definition, layout, binding.CallNodeId, childId, published.Version, ReusedChild: reused);
+            binding.Definition, layout, binding.CallNodeId, childId, published.Version, ReusedChild: reused) { ChildContentHash = expectedHash };
     }
+
+    /// <summary>
+    /// Moves the child an extraction created to Deleted workflows once the extraction was undone. It is a reversible archive, never a hard delete,
+    /// and it is refused (nothing changes) unless the child is still exactly what the extraction made: one published version with the planned
+    /// content hash, a draft that was not edited since, and no saved draft or published revision of any other workflow that calls it. Not scanned:
+    /// archived workflows and interface implementation libraries (a pin there needs a deliberate manual step).
+    /// </summary>
+    public async Task<WorkflowChildDiscardOutcome> DiscardUnusedChildAsync(string childId, string expectedContentHash)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(childId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedContentHash);
+        if (catalog is not IWorkflowArchiveCatalog archive)
+            return new(WorkflowChildDiscardStatus.Unsupported, $"This catalog cannot remove workflows, so workflow {childId} was left as it is.");
+        try
+        {
+            var draft = await catalog.GetDraftAsync(childId);
+            if (draft is null)
+                return new(WorkflowChildDiscardStatus.NotFound, $"Workflow {childId} no longer exists, so there is nothing to remove.");
+            var revisions = await catalog.ListRevisionsAsync(childId);
+            if (revisions.Count != 1 || !string.Equals(revisions[0].Revision.ContentHash, expectedContentHash, StringComparison.Ordinal))
+                return new(WorkflowChildDiscardStatus.Changed, $"Workflow {childId} has been published again or has another version since it was created, so it was not removed.");
+            if (!SameContent(draft.Definition, expectedContentHash))
+                return new(WorkflowChildDiscardStatus.Changed, $"Workflow {childId} was edited since it was created, so it was not removed.");
+            foreach (var other in await catalog.ListDraftsAsync())
+            {
+                var otherId = other.Definition.WorkflowId;
+                if (string.Equals(otherId, childId, StringComparison.Ordinal)) continue;
+                if (CallsWorkflow(other.Definition, childId))
+                    return new(WorkflowChildDiscardStatus.InUse, $"The saved draft of workflow {otherId} still calls {childId}, so it was not removed. Save or edit {otherId} first.");
+                foreach (var published in await catalog.ListRevisionsAsync(otherId))
+                    if (CallsWorkflow(published.Revision.Definition, childId))
+                        return new(WorkflowChildDiscardStatus.InUse, $"Version {published.Version} of workflow {otherId} is published with a call to {childId}, so it was not removed.");
+            }
+            await archive.ArchiveWorkflowAsync(childId, draft.Generation);
+            return new(WorkflowChildDiscardStatus.Archived,
+                $"Moved workflow {childId} to Deleted workflows. Its published version stays and you can restore it from there.");
+        }
+        catch (Exception exception)
+        {
+            return new(WorkflowChildDiscardStatus.Failed, $"Workflow {childId} could not be removed and was left as it is: {exception.Message}");
+        }
+    }
+
+    /// <summary>True when any node of the definition, or of a pinned child embedded in it, calls <paramref name="workflowId"/>.</summary>
+    public static bool CallsWorkflow(WorkflowDefinition definition, string workflowId) =>
+        definition.Nodes.Values.Any(node => node.WorkflowCall is { } call &&
+            (string.Equals(call.WorkflowId, workflowId, StringComparison.Ordinal) || CallsWorkflow(call.Definition, workflowId)));
 
     private async Task<(WorkflowDraft? Draft, PublishedWorkflowRevision? Published)> FindReusableAsync(string childId, string expectedHash)
     {

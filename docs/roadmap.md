@@ -381,10 +381,19 @@ replacement for one Sequence plus its routes in a For each body. Studio now has 
 action ("Extract to child workflow…": context menu, inspector button and the Problems row for
 `foreach.sequence.unsupported`), implemented by `WorkflowChildExtractionFlow` in Core: stale-parent
 check, plan plus a dry-run bind before any write, child save with expected generation 0, publish,
-hash check, bind, then one editor edit (one undo step). Limitations: the child workflow remains
-after undo; unpublish and authorization semantics, nested or general collapse, a "wrap selection"
-entry and widening the planner (multi-input packing) are deferred; folder projects do not publish
-and do not get the action. The inline Sequence in a For each became an editable draft state
+hash check, bind, then one editor edit (one undo step). **Gaps closed (2026-12-05):** after
+Undo the editor offers to move the child it created to Deleted workflows (a reversible archive
+through the optional Core `IWorkflowArchiveCatalog`, refused when the child was edited or
+republished or any other draft or published revision calls it; a retry-reused child is not
+offered); two or more outside string, integer, number or boolean values are packed into a shaped
+child Input read back by Get object field nodes, with a Make object node in the parent (JSON and
+list values and more than 32 values are refused with a precise message; a lone integer is still
+refused); folder projects stay unavailable, now with the structural reason (no revisions to pin)
+and the snapshot-import route. Limitations: only text packing is proven end to end (integer,
+number and boolean packing is unit-tested without a drawable route node); the removal offer lives
+only in the open editor and does not scan archived workflows or interface implementation libraries;
+unpublish and authorization semantics, nested or general collapse and a "wrap selection" entry
+are deferred. The inline Sequence in a For each became an editable draft state
 (`foreach.sequence.unsupported` is draftable, like `loop.sequence.unsupported`); strict
 serialization, publish and run still refuse it.
 

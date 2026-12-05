@@ -1136,6 +1136,29 @@
             Connect="ApplyConnectPin" Disconnect="ApplyDisconnectPin" Cancel="CancelConnectPin" />
     }
     @if (childExtractionNotice is not null) { <p role="status" class="vaw-function-extraction-status vaw-child-extraction-status">@childExtractionNotice</p> }
+    @if (ShowsChildLeftover && childLeftover is { } leftover)
+    {
+        <section class="vaw-function-extraction-status vaw-child-extraction-status vaw-child-extraction-leftover" aria-label="Unused child workflow">
+            <p>The undo restored this graph, but workflow <code>@leftover.ChildId</code> (version @leftover.Version), created by the extraction, still exists and nothing here calls it.</p>
+            @if (childLeftoverAsking)
+            {
+                <p id="child-leftover-confirm">@ChildExtractionText.DiscardConsent(leftover.ChildId)</p>
+                <div class="vaw-child-extraction-leftover-actions">
+                    <button type="button" @ref="leftoverKeepButton" aria-label="Keep the unused child workflow" disabled="@childLeftoverBusy" @onclick="KeepUnusedChild">Keep it</button>
+                    <button type="button" class="vaw-primary" aria-describedby="child-leftover-confirm" disabled="@childLeftoverBusy" @onclick="ConfirmDiscardUnusedChild">@(childLeftoverBusy ? "Moving…" : "Move to Deleted workflows")</button>
+                </div>
+            }
+            else
+            {
+                <div class="vaw-child-extraction-leftover-actions">
+                    <button type="button" aria-label="Delete the unused child workflow @leftover.ChildId" @onclick="AskDiscardUnusedChild">Delete the unused child…</button>
+                    <button type="button" aria-label="Keep the unused child workflow" @onclick="KeepUnusedChild">Keep it</button>
+                </div>
+            }
+            @if (childLeftoverError is not null) { <p role="alert" class="vaw-error">@childLeftoverError</p> }
+        </section>
+    }
+    @if (childLeftoverNotice is not null) { <p role="status" class="vaw-function-extraction-status vaw-child-extraction-status">@childLeftoverNotice</p> }
     @if (functionExtractionNotice is not null) { <p role="status" class="vaw-function-extraction-status">@functionExtractionNotice</p> }
     @if (error is not null) { <p role="alert" class="vaw-error">@error</p> }
 </section>
@@ -1240,6 +1263,13 @@
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         await AfterConnectPinRenderAsync();
+        if (focusLeftoverKeep)
+        {
+            // Asking replaces the button that had focus, so land on the safe choice (Keep it), not on the page body.
+            focusLeftoverKeep = false;
+            try { await leftoverKeepButton.FocusAsync(); }
+            catch (Exception exception) when (exception is JSException or InvalidOperationException or JSDisconnectedException) { }
+        }
         if (pendingLabelFocus is { } label)
         {
             pendingLabelFocus = null;

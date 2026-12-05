@@ -23,6 +23,15 @@ public interface IWorkflowCatalog
     Task<IReadOnlyList<WorkflowAuditEntry>> ReadAuditAsync(string workflowId);
 }
 
+/// <summary>
+/// Optional reversible removal of a workflow from the active list ("Deleted workflows" in Studio). Revisions, audit and run history are kept
+/// and the workflow can be restored, so this is the least destructive way to remove a workflow a user no longer wants.
+/// </summary>
+public interface IWorkflowArchiveCatalog
+{
+    Task ArchiveWorkflowAsync(string workflowId, long expectedGeneration);
+}
+
 /// <summary>Optional catalog boundary for explicitly publishing a migration candidate.</summary>
 public interface IWorkflowMigrationCatalog
 {

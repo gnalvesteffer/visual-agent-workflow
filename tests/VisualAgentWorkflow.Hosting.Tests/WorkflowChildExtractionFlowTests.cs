@@ -29,15 +29,14 @@ public sealed class WorkflowChildExtractionFlowTests : IDisposable
         new(new(from, fromPin), new(to, toPin), "data");
 
     /// <summary>The invalid shape: a For Each over three items whose body holds an inline Sequence with two deterministic routes reading <c>item</c>.</summary>
-    internal static WorkflowDefinition InlineParent(string workflowId = "inline-parent", bool secondInput = false) =>
-        WithSecondInput(Base(workflowId), secondInput);
+    internal static WorkflowDefinition InlineParent(string workflowId = "inline-parent", bool packedInput = false) =>
+        packedInput ? WithConstantOnSecondRoute(Base(workflowId)) : Base(workflowId);
 
-    /// <summary>The Sequence's second route reads the For Each index (as text) as well as the item: two outside values, which the planner refuses.</summary>
-    private static WorkflowDefinition WithSecondInput(WorkflowDefinition parent, bool secondInput) => !secondInput ? parent : parent with
+    /// <summary>The Sequence's second route reads a string constant instead of the item: two outside values, packed into the child's object input.</summary>
+    private static WorkflowDefinition WithConstantOnSecondRoute(WorkflowDefinition parent) => parent with
     {
-        Nodes = parent.Nodes.Add("index-text", new(NodeTypes.IntegerToString, "1.0.0")),
-        Connections = parent.Connections.SetItem("item-upper", Data("index-text", "out", "upper", "in"))
-            .Add("index-link", Data("each", "index", "index-text", "in"))
+        Nodes = parent.Nodes.Add("constant", new(NodeTypes.StringConstant, "1.0.0") { StringConstant = new("x") }),
+        Connections = parent.Connections.SetItem("item-upper", Data("constant", "out", "upper", "in"))
     };
 
     private static WorkflowDefinition Base(string workflowId) => new(
@@ -148,6 +147,139 @@ public sealed class WorkflowChildExtractionFlowTests : IDisposable
         Assert.Equal(["a", "b", "c"], inputs);
     }
 
+    [Fact]
+    public async Task Two_outside_values_are_packed_published_bound_and_the_parent_runs_with_the_same_agent_inputs()
+    {
+        var catalog = Sqlite;
+        var parent = InlineParent(packedInput: true);
+        await catalog.SaveDesignAsync(parent, WorkflowLayout.Create(parent), 0);
+
+        var outcome = await new WorkflowChildExtractionFlow(catalog).ExtractAsync(Request(parent));
+
+        Assert.True(outcome.Succeeded, outcome.Message);
+        Assert.Empty(WorkflowValidator.Validate(outcome.Definition!));
+        var pack = Assert.Single(outcome.Definition!.Nodes, pair => pair.Value.Type == NodeTypes.ObjectMake);
+        Assert.Equal(2, pack.Value.ObjectMake!.Fields.Length);
+        var publication = Assert.Single(await catalog.ListRevisionsAsync("extracted-child"));
+        Assert.Equal(2, publication.Revision.Definition.Nodes[publication.Revision.Definition.EntryNodeId].InputShape!.Fields.Length);
+
+        var savedParent = await catalog.SaveDesignAsync(outcome.Definition!, outcome.Layout!, 1);
+        var parentRevision = await catalog.PublishAsync("inline-parent", savedParent.Draft.Generation);
+        var inputs = new ConcurrentQueue<string>();
+        var result = await new WorkflowRunner(agents: new EchoAgent(inputs)).ExecuteWithOutcomeAsync(Guid.NewGuid(), parentRevision.Revision, "start", null,
+            _ => ValueTask.CompletedTask).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.False(result.Failed, result.Output);
+        Assert.Equal("c", result.Output);
+        Assert.Equal(["a", "b", "c"], inputs);
+    }
+
+    [Fact]
+    public async Task A_retried_packed_extraction_reuses_the_saved_child_because_the_field_ids_are_deterministic()
+    {
+        var inner = Sqlite;
+        var catalog = new FaultingCatalog(inner);
+        var parent = InlineParent(packedInput: true);
+        catalog.FailPublish = () => new InvalidOperationException("publish failed");
+        var first = await new WorkflowChildExtractionFlow(catalog).ExtractAsync(Request(parent));
+        Assert.Equal(WorkflowChildExtractionStatus.SavedNotPublished, first.Status);
+        catalog.FailPublish = null;
+
+        var second = await new WorkflowChildExtractionFlow(catalog).ExtractAsync(Request(parent));
+
+        Assert.True(second.Succeeded, second.Message);
+        Assert.True(second.ReusedChild);
+        Assert.Equal("extracted-child", second.ChildWorkflowId);
+    }
+
+    private async Task<(SqliteWorkflowCatalog Catalog, WorkflowChildExtractionOutcome Outcome, WorkflowDefinition Parent)> Extracted()
+    {
+        var catalog = Sqlite;
+        var parent = InlineParent();
+        await catalog.SaveDesignAsync(parent, WorkflowLayout.Create(parent), 0);
+        var outcome = await new WorkflowChildExtractionFlow(catalog).ExtractAsync(Request(parent));
+        Assert.True(outcome.Succeeded, outcome.Message);
+        Assert.False(string.IsNullOrEmpty(outcome.ChildContentHash));
+        return (catalog, outcome, parent);
+    }
+
+    [Fact]
+    public async Task An_unused_child_of_an_undone_extraction_moves_to_deleted_workflows_and_keeps_its_revision()
+    {
+        var (catalog, outcome, _) = await Extracted();
+
+        var discard = await new WorkflowChildExtractionFlow(catalog).DiscardUnusedChildAsync("extracted-child", outcome.ChildContentHash!);
+
+        Assert.Equal(WorkflowChildDiscardStatus.Archived, discard.Status);
+        Assert.Contains("Deleted workflows", discard.Message, StringComparison.Ordinal);
+        Assert.Equal(["inline-parent"], await WorkflowIds(catalog));
+        Assert.Equal(["extracted-child"], (await catalog.ListArchivedDraftsAsync()).Select(draft => draft.Definition.WorkflowId));
+        Assert.Single(await catalog.ListRevisionsAsync("extracted-child")); // reversible: nothing was destroyed
+        var archived = Assert.Single(await catalog.ListArchivedDraftsAsync());
+        await catalog.RestoreArchivedWorkflowAsync("extracted-child", archived.Generation);
+        Assert.Equal(["extracted-child", "inline-parent"], await WorkflowIds(catalog));
+    }
+
+    [Fact]
+    public async Task A_child_that_the_saved_parent_draft_still_calls_is_never_removed()
+    {
+        var (catalog, outcome, _) = await Extracted();
+        var saved = await catalog.SaveDesignAsync(outcome.Definition!, outcome.Layout!, 1); // the author saved the extracted parent, then undid in the editor
+        Assert.NotNull(saved);
+
+        var discard = await new WorkflowChildExtractionFlow(catalog).DiscardUnusedChildAsync("extracted-child", outcome.ChildContentHash!);
+
+        Assert.Equal(WorkflowChildDiscardStatus.InUse, discard.Status);
+        Assert.Contains("inline-parent", discard.Message, StringComparison.Ordinal);
+        Assert.Equal(["extracted-child", "inline-parent"], await WorkflowIds(catalog));
+        Assert.Empty(await catalog.ListArchivedDraftsAsync());
+    }
+
+    [Fact]
+    public async Task A_child_pinned_by_a_published_revision_of_another_workflow_is_never_removed_even_after_that_draft_changed()
+    {
+        var (catalog, outcome, parent) = await Extracted();
+        var saved = await catalog.SaveDesignAsync(outcome.Definition!, outcome.Layout!, 1);
+        var published = await catalog.PublishAsync("inline-parent", saved.Draft.Generation);
+        Assert.Equal(1, published.Version);
+        var after = (await catalog.GetDraftAsync("inline-parent"))!;
+        await catalog.SaveDesignAsync(parent, WorkflowLayout.Create(parent), after.Generation); // the draft goes back to the inline shape; the revision keeps the call
+
+        var discard = await new WorkflowChildExtractionFlow(catalog).DiscardUnusedChildAsync("extracted-child", outcome.ChildContentHash!);
+
+        Assert.Equal(WorkflowChildDiscardStatus.InUse, discard.Status);
+        Assert.Contains("published", discard.Message, StringComparison.Ordinal);
+        Assert.Empty(await catalog.ListArchivedDraftsAsync());
+    }
+
+    [Fact]
+    public async Task A_child_edited_or_republished_since_the_extraction_is_not_removed()
+    {
+        var (catalog, outcome, _) = await Extracted();
+        var flow = new WorkflowChildExtractionFlow(catalog);
+        var draft = (await catalog.GetDraftAsync("extracted-child"))!;
+        var edited = await catalog.SaveDesignAsync(draft.Definition with { Nodes = draft.Definition.Nodes.SetItem("upper", new(NodeTypes.SequenceReverse, "1.0.0")) },
+            WorkflowLayout.Create(draft.Definition), draft.Generation);
+
+        Assert.Equal(WorkflowChildDiscardStatus.Changed, (await flow.DiscardUnusedChildAsync("extracted-child", outcome.ChildContentHash!)).Status);
+
+        await catalog.PublishAsync("extracted-child", edited.Draft.Generation); // a second version now exists
+        var republished = await flow.DiscardUnusedChildAsync("extracted-child", outcome.ChildContentHash!);
+        Assert.Equal(WorkflowChildDiscardStatus.Changed, republished.Status);
+        Assert.Empty(await catalog.ListArchivedDraftsAsync());
+    }
+
+    [Fact]
+    public async Task A_catalog_that_cannot_remove_workflows_and_a_missing_child_leave_everything_as_it_is()
+    {
+        var (catalog, outcome, _) = await Extracted();
+
+        Assert.Equal(WorkflowChildDiscardStatus.Unsupported,
+            (await new WorkflowChildExtractionFlow(new FaultingCatalog(catalog)).DiscardUnusedChildAsync("extracted-child", outcome.ChildContentHash!)).Status);
+        Assert.Equal(WorkflowChildDiscardStatus.NotFound,
+            (await new WorkflowChildExtractionFlow(catalog).DiscardUnusedChildAsync("never-created", outcome.ChildContentHash!)).Status);
+        Assert.Equal(["extracted-child", "inline-parent"], await WorkflowIds(catalog));
+    }
+
     private sealed class EchoAgent(ConcurrentQueue<string> inputs) : IAgentNodeExecutor
     {
         public Task<IReadOnlyList<AgentProviderDescriptor>> ListProvidersAsync() =>
@@ -164,12 +296,12 @@ public sealed class WorkflowChildExtractionFlowTests : IDisposable
     public async Task A_refused_plan_writes_nothing()
     {
         var catalog = new FaultingCatalog(Sqlite);
-        var parent = InlineParent(secondInput: true); // two outside values would have to cross into the child
+        var parent = InlineParent();
 
-        var outcome = await new WorkflowChildExtractionFlow(catalog).ExtractAsync(Request(parent));
+        var outcome = await new WorkflowChildExtractionFlow(catalog).ExtractAsync(Request(parent, childId: "not a valid id!"));
 
         Assert.Equal(WorkflowChildExtractionStatus.Refused, outcome.Status);
-        Assert.Contains(outcome.Diagnostics, diagnostic => diagnostic.Code == WorkflowChildExtractionCodes.MultipleCrossingInputs);
+        Assert.Contains(outcome.Diagnostics, diagnostic => diagnostic.Code == WorkflowChildExtractionCodes.ChildId);
         Assert.StartsWith("Nothing was written.", outcome.Message, StringComparison.Ordinal);
         Assert.Empty(catalog.Calls);
         Assert.Empty(await catalog.ListDraftsAsync());

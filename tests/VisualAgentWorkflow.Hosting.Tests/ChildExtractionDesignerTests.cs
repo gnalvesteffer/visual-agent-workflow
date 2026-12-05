@@ -138,4 +138,112 @@ public sealed class ChildExtractionDesignerTests : IDisposable
         await renderer.Dispatcher.InvokeAsync(() => designer!.GetType().GetMethod("Redo", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(designer, null));
         Assert.DoesNotContain("replaced the Sequence routes", await Render());
     }
+
+    private sealed record Harness(SqliteWorkflowCatalog Catalog, WorkflowDesigner Designer, WorkflowEditor Editor, HtmlRenderer Renderer,
+        Func<Task<string>> Render)
+    {
+
+        public Task Designer_(string method) => Renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            if (Designer.GetType().GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(Designer, null) is Task task) await task;
+        });
+        public Task Editor_(string method) => Renderer.Dispatcher.InvokeAsync(() => Call(Editor, method));
+    }
+
+    private async Task<Harness> ExtractedDesigner(string database)
+    {
+        var catalog = new SqliteWorkflowCatalog(Path.Combine(directory, database), "designer");
+        var parent = WorkflowChildExtractionFlowTests.InlineParent();
+        await catalog.SaveDesignAsync(parent, WorkflowLayout.Create(parent), 0);
+        var services = new ServiceCollection().AddLogging().AddSingleton<Microsoft.JSInterop.IJSRuntime, NoopJsRuntime>().BuildServiceProvider();
+        var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        WorkflowDesigner? designer = null;
+        var root = await renderer.Dispatcher.InvokeAsync(() => renderer.BeginRenderingComponent<ComponentLifecycleTests.CaptureHost<WorkflowDesigner>>(
+            ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["ChildParameters"] = new Dictionary<string, object?>
+                {
+                    [nameof(WorkflowDesigner.Catalog)] = catalog,
+                    [nameof(WorkflowDesigner.Client)] = new NoRuns(),
+                    [nameof(WorkflowDesigner.InitialWorkflowId)] = "inline-parent",
+                    [nameof(WorkflowDesigner.AllowIteratorAuthoring)] = true
+                },
+                ["Capture"] = (Action<WorkflowDesigner>)(value => designer = value)
+            })));
+        await root.QuiescenceTask.WaitAsync(TimeSpan.FromSeconds(10));
+        var editor = Field<WorkflowEditor>(designer!, "editor");
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            Assert.True(editor.OpenChildExtractionForIterator("each"));
+            await Call(editor, "ApplyChildExtraction");
+        });
+        async Task<string> Render()
+        {
+            await renderer.Dispatcher.InvokeAsync(() => typeof(ComponentBase).GetMethod("StateHasChanged", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(designer, null));
+            await root.QuiescenceTask.WaitAsync(TimeSpan.FromSeconds(10));
+            return await renderer.Dispatcher.InvokeAsync(root.ToHtmlString);
+        }
+        return new(catalog, designer!, editor, renderer, Render);
+    }
+
+    [Fact]
+    public async Task After_undo_the_unused_child_is_offered_and_is_moved_to_deleted_workflows_only_after_an_explicit_confirmation()
+    {
+        var h = await ExtractedDesigner("leftover.db");
+        Assert.DoesNotContain("Delete the unused child", await h.Render()); // the graph still calls the child
+
+        await h.Designer_("Undo");
+        var undone = await h.Render();
+        Assert.Contains("Delete the unused child", undone);
+        Assert.Contains("item-workflow", undone);
+        Assert.Contains("undo restored this graph", undone);
+
+        await h.Editor_("AskDiscardUnusedChild");
+        var asking = await h.Render();
+        Assert.Contains("Move to Deleted workflows", asking);
+        Assert.Contains("Keep the unused child workflow", asking);
+        Assert.Contains("item-workflow", (await h.Catalog.ListDraftsAsync()).Select(draft => draft.Definition.WorkflowId)); // asking changed nothing
+
+        await h.Editor_("ConfirmDiscardUnusedChild");
+        var done = await h.Render();
+        Assert.Contains("Moved workflow item-workflow to Deleted workflows", done);
+        Assert.DoesNotContain("Delete the unused child", done);
+        Assert.DoesNotContain("item-workflow", (await h.Catalog.ListDraftsAsync()).Select(draft => draft.Definition.WorkflowId));
+        Assert.Equal(["item-workflow"], (await h.Catalog.ListArchivedDraftsAsync()).Select(draft => draft.Definition.WorkflowId));
+        Assert.Single(await h.Catalog.ListRevisionsAsync("item-workflow"));
+    }
+
+    [Fact]
+    public async Task The_offer_is_hidden_while_the_graph_calls_the_child_returns_after_undo_and_goes_away_with_keep()
+    {
+        var h = await ExtractedDesigner("leftover-redo.db");
+        await h.Designer_("Undo");
+        Assert.Contains("Delete the unused child", await h.Render());
+
+        await h.Designer_("Redo");
+        Assert.DoesNotContain("Delete the unused child", await h.Render());
+
+        await h.Designer_("Undo");
+        Assert.Contains("Delete the unused child", await h.Render());
+        await h.Editor_("KeepUnusedChild");
+        Assert.DoesNotContain("Delete the unused child", await h.Render());
+        Assert.Contains("item-workflow", (await h.Catalog.ListDraftsAsync()).Select(draft => draft.Definition.WorkflowId));
+    }
+
+    [Fact]
+    public async Task A_child_that_the_saved_parent_still_calls_is_not_removed_and_the_editor_says_why()
+    {
+        var h = await ExtractedDesigner("leftover-saved.db");
+        await h.Designer_("Save"); // the author saved the extracted parent, then undid
+        await h.Designer_("Undo");
+        await h.Render();
+        await h.Editor_("AskDiscardUnusedChild");
+        await h.Editor_("ConfirmDiscardUnusedChild");
+
+        var html = await h.Render();
+
+        Assert.Contains("still calls item-workflow", html);
+        Assert.Contains("item-workflow", (await h.Catalog.ListDraftsAsync()).Select(draft => draft.Definition.WorkflowId));
+        Assert.Empty(await h.Catalog.ListArchivedDraftsAsync());
+    }
 }

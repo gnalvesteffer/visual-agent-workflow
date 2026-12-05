@@ -7,7 +7,7 @@ namespace VisualAgentWorkflow.Hosting;
 
 /// <summary>Transactional local definition store. The development host supplies a placeholder actor.</summary>
 public sealed class SqliteWorkflowCatalog : IWorkflowDesignCatalog, IWorkflowMigrationCatalog,
-    IWorkflowDraftPromotionCatalog, IWorkflowNormalizationCatalog, IWorkflowCatalogFileOperations
+    IWorkflowDraftPromotionCatalog, IWorkflowNormalizationCatalog, IWorkflowCatalogFileOperations, IWorkflowArchiveCatalog
 {
     private readonly string connectionString;
     private readonly string actor;
