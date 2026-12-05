@@ -58,7 +58,10 @@ public sealed class ReaderFeatureRegistry(IEnumerable<ReaderFeature> features)
         // type reports node.unsupported, which names this row through FeatureForNodeType. The member row names the strict-load failure on the
         // `objectMake` member (the last path segment of a new node member, ahead of the shape's own members, so the shape rows never match first).
         new("object-make-node", "Typed Make object node", [$"**.type={NodeTypes.ObjectMake}"]),
-        new("object-make-shape", "Typed Make object shape on a node", ["**.objectMake"])
+        new("object-make-shape", "Typed Make object shape on a node", ["**.objectMake"]),
+        // `mode` is the last segment of a new member of a Wait node's `wait` configuration (nodes.<id>.wait.mode). An older strict reader
+        // fails on it; an older validator never sees it. No other node member is named `wait`, so no earlier row can match first. The one ambiguous spelling is a node whose id is "wait" with a stray `mode` member, which has no feature to name anyway.
+        new("latent-wait", "Latent Wait mode on a Wait node", ["**.wait.mode"])
     ]);
 
     /// <summary>The registry loaders consult: a scoped override (tests, hosts) or <see cref="Default"/>.</summary>

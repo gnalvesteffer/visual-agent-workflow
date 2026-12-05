@@ -50,6 +50,10 @@ separate boundary from this private scheduler proof.
 
 Do not promise universal exactly-once external effects. Separate browser independence from crash recovery and checkpoint recovery from historical playback. Apply [audit-playback-review](../audit-playback-review/SKILL.md) when changing event instrumentation.
 
+## Latent Wait contract (inert)
+
+`WaitConfiguration.Mode = "latent"` is declared but not executable (Decision 0081, 2026-12-05, increment 1). The validator rejects it (`wait.mode.unavailable`, draftable only), so no runner path may assume a latent Wait exists; derive any future latent behaviour from the explicit member and `WorkflowWaitPlacement.LatentWaitVerdicts`, never from topology or the host. A new optional member on an existing record must be `WhenWritingNull` and tested against an unchanged serial hash; its reader marker path includes the parent member (`**.wait.mode`), because a bare `**.mode` would be ambiguous.
+
 ## Verified local pause boundary
 
 The current runtime parks the same in-process Agent Framework continuation at awaited node boundaries and before completion. Paused contexts release the shared execution permit but still count against the 32-context admission budget. Test current-node completion, no next-node admission, cancellation while parked, and other work progressing; do not describe this as durable checkpoint recovery. Restart interrupts unfinished owners. See [run control](../../../docs/run-control.md).
