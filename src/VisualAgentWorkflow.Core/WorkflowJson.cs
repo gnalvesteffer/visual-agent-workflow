@@ -64,7 +64,7 @@ public static class WorkflowJson
         return !issues.IsEmpty && issues.All(issue => IsDraftableIssue(definition, issue));
     }
 
-    private static bool IsDraftableIssue(WorkflowDefinition definition, ValidationIssue issue) =>
+    internal static bool IsDraftableIssue(WorkflowDefinition definition, ValidationIssue issue) =>
         definition.SchemaVersion == WorkflowSchemaVersions.UnifiedWorkflowGraph &&
         (issue.Code is "array.literal" or "array.element-type" or "array.contains.type" ||
          issue.Code == "variable.definition" ||

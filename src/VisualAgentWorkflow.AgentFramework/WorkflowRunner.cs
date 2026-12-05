@@ -382,6 +382,9 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         ArgumentNullException.ThrowIfNull(record);
         if (runId == Guid.Empty) throw new ArgumentException("A run ID is required.", nameof(runId));
         if (input.Length > 16_384) throw new ArgumentException("Input exceeds 16,384 characters.", nameof(input));
+        // Inline Sequence in For Each, increment 1: every run entry (root, child call, controlled, checkpoint, proof seams) funnels here, and
+        // nothing runs a marked definition yet, whatever validation or internal-proof flags are set.
+        WorkflowValidator.ThrowIfExecutionRefused(revision.Definition);
         if (bodyLocalSequenceBarrierProof)
         {
             // Decision 0070 slice (b) increment 3 (internal test seam only): public validation routes any Sequence graph to

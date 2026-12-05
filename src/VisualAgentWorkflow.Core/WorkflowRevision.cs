@@ -52,8 +52,16 @@ public sealed record WorkflowRevision
         ContentHash = storedContentHash ?? computedHash;
     }
 
-    public static WorkflowRevision Create(WorkflowDefinition definition, string author, Guid? parentRevisionId = null) =>
-        new(definition, author, parentRevisionId);
+    /// <summary>
+    /// Publishes a new revision. A marked inline For Each Sequence is valid to edit and save but refused here until the runtime increment ships;
+    /// <see cref="Rehydrate"/> still reads a stored marked revision so history is never unreadable, and every run entry refuses it separately.
+    /// </summary>
+    public static WorkflowRevision Create(WorkflowDefinition definition, string author, Guid? parentRevisionId = null)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        WorkflowValidator.ThrowIfExecutionRefused(definition);
+        return new(definition, author, parentRevisionId);
+    }
 
     /// <summary>Creates an internal, non-publishable revision for runtime proof harnesses.</summary>
     internal static WorkflowRevision CreateProofOnly(WorkflowDefinition definition, string author) =>
