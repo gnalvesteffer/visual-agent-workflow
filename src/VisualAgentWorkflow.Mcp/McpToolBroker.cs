@@ -86,7 +86,7 @@ public sealed class McpToolBroker : INodeToolBroker
 
     public INodeToolScope OpenScope(NodeInvocationContext invocation)
     {
-        WorkflowValidator.ThrowIfInvalid(invocation.Revision.Definition);
+        WorkflowValidator.ThrowIfInvalidForExecution(invocation.Revision.Definition);
         if (invocation.RunId == Guid.Empty || invocation.InvocationId == Guid.Empty ||
             !invocation.Revision.Definition.Nodes.TryGetValue(invocation.NodeId, out var node))
             throw new ArgumentException("Invalid runtime invocation context.", nameof(invocation));

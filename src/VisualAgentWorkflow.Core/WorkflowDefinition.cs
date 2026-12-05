@@ -132,6 +132,24 @@ public sealed record NodeDefinition(string Type, string TypeVersion,
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public JsonObjectShape? ObjectMake { get; init; }
+    /// <summary>
+    /// Per-iterator marker of a <see cref="NodeTypes.ForEach"/> node (Decision 0070, inline Sequence in For Each, increment 1). Its only
+    /// value admits one body-local Sequence barrier in that For Each body; it is persisted shape and validation only, and execution of a
+    /// marked definition is refused. Declared last and omitted when null so every existing definition keeps its bytes and hash; an older
+    /// strict reader rejects the unknown member instead of ignoring it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ForEachConfiguration? ForEach { get; init; }
+}
+
+/// <summary>Per-iterator configuration of a For Each node. Today it only carries the body-Sequence marker.</summary>
+public sealed record ForEachConfiguration(string? BodySequence);
+
+/// <summary>The closed set of <see cref="ForEachConfiguration.BodySequence"/> values.</summary>
+public static class ForEachBodySequenceModes
+{
+    /// <summary>One shared barrier per item: the body Sequence's outputs all return before the pass completes.</summary>
+    public const string PerItemBarrier = "per-item-barrier";
 }
 
 /// <summary>Portable, normalized metadata for one direct MCP argument pin.</summary>

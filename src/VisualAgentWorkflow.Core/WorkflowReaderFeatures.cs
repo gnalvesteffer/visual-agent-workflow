@@ -54,6 +54,10 @@ public sealed class ReaderFeatureRegistry(IEnumerable<ReaderFeature> features)
         // Type-value markers cannot fail a strict load (a node type is just a string); an older reader rejects them in
         // validation as node.unsupported, which names this feature through FeatureForNodeType.
         new("for-each", "Typed For Each and Break nodes", [$"**.type={NodeTypes.ForEach}", $"**.type={NodeTypes.Break}"]),
+        // Inline Sequence in For Each (Decision 0070): the marker is a new member of a node, so a strict older reader fails on `forEach` itself
+        // (path `nodes.<id>.forEach`), not on its `bodySequence` child; the marker therefore names the member under `nodes.*`, which
+        // also keeps a node whose id is "forEach" from matching. Required-feature derivation matches the same path.
+        new("for-each-body-sequence", "Inline Sequence in a For Each body", ["**.nodes.*.forEach"]),
         // Typed Make object: two rows, the node row first. A type value cannot fail a strict load, so an older reader that sees only the node
         // type reports node.unsupported, which names this row through FeatureForNodeType. The member row names the strict-load failure on the
         // `objectMake` member (the last path segment of a new node member, ahead of the shape's own members, so the shape rows never match first).

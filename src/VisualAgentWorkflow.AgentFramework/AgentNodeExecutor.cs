@@ -140,7 +140,7 @@ public sealed class AgentNodeExecutor(IEnumerable<AgentProviderRegistration> pro
 
     public async Task<string> ExecuteAsync(NodeInvocationContext invocation, string input, CancellationToken cancellationToken = default)
     {
-        WorkflowValidator.ThrowIfInvalid(invocation.Revision.Definition);
+        WorkflowValidator.ThrowIfInvalidForExecution(invocation.Revision.Definition);
         var configuration = invocation.Revision.Definition.Nodes[invocation.NodeId].Agent
             ?? throw new ArgumentException("The invocation is not an agent node.");
         return await ExecuteConfigurationAsync(invocation, configuration, input, true, cancellationToken);

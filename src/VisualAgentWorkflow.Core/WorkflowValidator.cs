@@ -861,8 +861,12 @@ public static class WorkflowValidator
         // or Loop runtime. Reject every iterator in such a graph explicitly instead of relying on each Sequence topology
         // contract to leave it off its paths (the schema 1.57 control contract checks only the first output).
         // A Loop needs the activation frame owner only on the unified schema, so older Sequence schemas keep their Loop rules.
+        ForEachBodySequence.ValidateMember(definition, Error);
+        // Increment 1 carve-out (inline Sequence in For Each): a valid marker on a For Each exempts that iterator, and only that one, from the
+        // graph-wide rule below; the marked graph is then validated by the loop arm with the Sequence barrier rule (see ValidateUnifiedGraph) instead.
         if (definition.Nodes.Values.Any(node => node?.Type == NodeTypes.Sequence))
-            foreach (var (iteratorId, iterator) in definition.Nodes.Where(entry => entry.Value?.Type == NodeTypes.ForEach ||
+            foreach (var (iteratorId, iterator) in definition.Nodes.Where(entry => entry.Value?.Type == NodeTypes.ForEach &&
+                !(definition.SchemaVersion == WorkflowSchemaVersions.UnifiedWorkflowGraph && entry.Value.ForEach?.BodySequence == ForEachBodySequenceModes.PerItemBarrier) ||
                 entry.Value?.Type == NodeTypes.Loop && definition.SchemaVersion == WorkflowSchemaVersions.UnifiedWorkflowGraph))
                 Error(iterator.Type == NodeTypes.ForEach ? "foreach.sequence.unsupported" : "loop.sequence.unsupported", $"nodes.{iteratorId}",
                     iterator.Type == NodeTypes.ForEach
@@ -1023,6 +1027,12 @@ public static class WorkflowValidator
         }
         // Current graphs share typed-pin validation. Specialized control regions
         // retain their bounded contracts, selected from the authored topology.
+        if (ForEachBodySequence.IsMarked(definition))
+        {
+            ForEachBodySequence.ValidateCounts(definition, error);
+            ValidateUnifiedLoopGraph(definition, error, allowBodySequenceBarrier: true);
+            return;
+        }
         if (definition.Nodes.Values.Any(node => node?.Type == NodeTypes.Sequence))
         {
             if (definition.Nodes.Values.Any(node => node?.Type == NodeTypes.WorkflowCall) &&
@@ -1083,7 +1093,7 @@ public static class WorkflowValidator
         }
     }
 
-    private static void ValidateUnifiedLoopGraph(WorkflowDefinition definition, Action<string, string, string> error)
+    private static void ValidateUnifiedLoopGraph(WorkflowDefinition definition, Action<string, string, string> error, bool allowBodySequenceBarrier = false)
     {
         var dataLoopId = definition.Nodes.FirstOrDefault(pair => pair.Value?.Type == NodeTypes.Loop).Key;
         if (definition.Variables is not { Count: > 0 } &&
@@ -1122,14 +1132,16 @@ public static class WorkflowValidator
         }
         if (invalidEdge) return;
 
+        // The marker-keyed carve-out asks the proof for the body-local Sequence barrier rule, which needs the explicit feedback pin.
         var topology = LoopFeedbackTopologyProofAnalyzer.Analyze(definition,
-            LoopFeedbackPinShape.ExplicitFeedbackInput);
-        if (loops.Length == 1 && topology.Issues.Any(issue => issue.Code == "loop.feedback.pin"))
+            LoopFeedbackPinShape.ExplicitFeedbackInput, allowBodySequenceBarrier);
+        if (!allowBodySequenceBarrier && loops.Length == 1 && topology.Issues.Any(issue => issue.Code == "loop.feedback.pin"))
             topology = LoopFeedbackTopologyProofAnalyzer.Analyze(definition,
                 LoopFeedbackPinShape.InferredFromBodyTopology);
         foreach (var issue in topology.Issues)
             error(issue.Code, issue.Path, issue.Message);
         if (!topology.IsValid) return;
+        if (allowBodySequenceBarrier) ForEachBodySequence.ValidateTopology(definition, topology, error);
 
         var ownedBodyNodes = topology.Regions.SelectMany(region => region.BodyNodeIds)
             .ToImmutableHashSet(StringComparer.Ordinal);
@@ -1156,6 +1168,7 @@ public static class WorkflowValidator
             // WorkflowWaitPlacement and WorkflowWaitOptions.Check, not by this profile.
             NodeTypes.Wait
         };
+        if (allowBodySequenceBarrier) supportedBodyNodes.Add(NodeTypes.Sequence);
         if (loops.Length == 1)
             supportedBodyNodes.UnionWith([NodeTypes.ParallelFork, NodeTypes.ParallelBranch, NodeTypes.ParallelJoin]);
         foreach (var region in topology.Regions)
@@ -1172,7 +1185,9 @@ public static class WorkflowValidator
                         "A bounded Loop body may contain supported processing nodes and nested Loops.");
         }
 
-        var feedbackConnections = topology.Regions.Select(region => region.FeedbackConnectionId)
+        // A body Sequence barrier returns once per output; every joined return is a feedback edge removed for the DAG analysis.
+        var feedbackConnections = topology.Regions
+            .SelectMany(region => region.SequenceBarrier?.ReturnConnectionIds ?? [region.FeedbackConnectionId])
             .ToImmutableHashSet(StringComparer.Ordinal);
         var returnPinPaths = feedbackConnections.Select(connectionId => execution[connectionId])
             .Select(edge => $"nodes.{edge.Source.NodeId}.outputs.{edge.Source.PortId}")
@@ -3229,6 +3244,31 @@ public static class WorkflowValidator
             return false;
         }
         return nodes.Any(Visit);
+    }
+
+    /// <summary>
+    /// The named refusal (<c>foreach.sequence.entry</c>) for a definition that carries the inline For Each Sequence marker, or null.
+    /// Validation admits a correctly shaped marker so it can be edited, saved and packaged; this refusal is what keeps it from being
+    /// published or run until the runtime increment ships. It is deliberately not part of <see cref="Validate"/>.
+    /// </summary>
+    public static ValidationIssue? ExecutionRefusal(WorkflowDefinition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        return ForEachBodySequence.ExecutionRefusal(definition);
+    }
+
+    /// <summary>Throws <see cref="ArgumentException"/> naming <c>foreach.sequence.entry</c> when the definition carries the marker; otherwise does nothing.</summary>
+    public static void ThrowIfExecutionRefused(WorkflowDefinition definition)
+    {
+        if (ExecutionRefusal(definition) is { } refusal)
+            throw new ArgumentException($"{refusal.Code} at {refusal.Path}: {refusal.Message}", nameof(definition));
+    }
+
+    /// <summary><see cref="ThrowIfInvalid"/> for publish and run entries: also refuses a marked definition, which validation admits for editing.</summary>
+    public static void ThrowIfInvalidForExecution(WorkflowDefinition definition)
+    {
+        ThrowIfExecutionRefused(definition);
+        ThrowIfInvalid(definition);
     }
 
     public static void ThrowIfInvalid(WorkflowDefinition definition)

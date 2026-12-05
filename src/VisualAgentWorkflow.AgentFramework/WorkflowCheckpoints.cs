@@ -249,7 +249,7 @@ public sealed partial class WorkflowRunner
     public static void ValidateCheckpointGraph(WorkflowDefinition definition, bool allowLoopCheckpointRecovery = false,
         bool allowForEachCheckpointRecovery = false)
     {
-        WorkflowValidator.ThrowIfInvalid(definition);
+        WorkflowValidator.ThrowIfInvalidForExecution(definition);
         // Decision 0081: a wait is in-process and non-resumable, so a checkpoint can never promise to recover it.
         if (definition.Nodes.Values.Any(node => node.Type == NodeTypes.Wait))
             throw new InvalidOperationException("Checkpoint recovery rejects Wait nodes: a wait is in-process, bounded, and never resumed after a restart.");

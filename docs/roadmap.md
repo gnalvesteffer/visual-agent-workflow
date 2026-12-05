@@ -397,6 +397,15 @@ are deferred. The inline Sequence in a For each became an editable draft state
 (`foreach.sequence.unsupported` is draftable, like `loop.sequence.unsupported`); strict
 serialization, publish and run still refuse it.
 
+**Inline Sequence in For Each, increment 1 (2026-12-05, persisted shape and validation only):**
+`NodeDefinition.ForEach` (`forEach: { bodySequence: "per-item-barrier" }`, schema 2.0, omitted when
+absent), reader row `for-each-body-sequence`, and a marker-keyed validator carve-out with the negative
+cycle suite are implemented and tested. Nothing runs: the marked shape validates for editing, drafts and
+packages, while `WorkflowRevision.Create`, every runner entry, the Agent executor, the MCP broker and
+checkpoint admission refuse it with `foreach.sequence.entry`. Studio does not write the marker, there is
+no runtime, and `foreach.sequence.unsupported` stays the state of an unmarked inline Sequence. Increments 2
+(runtime) and 3 (Studio) are not started.
+
 **Progress:** ordinary execution and the private iterator proof now share the
 same serialized event writer for event construction, accepted sequence
 advancement, and activation-ledger transitions. Recorder uncertainty, root
