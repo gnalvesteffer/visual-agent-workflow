@@ -17,6 +17,10 @@
                                Rename="rename => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.RenameField(function, PortId, rename.Path, rename.Name))"
                                ChangeType="change => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.SetFieldType(function, PortId, change.Path, change.Type, change.Element))"
                                ChangeRequired="change => EditShape.InvokeAsync(function => GraphFunctionShapeEditing.SetFieldRequired(function, PortId, change.Path, change.Required))" />
+        @if (ShapeTemplates is not null)
+        {
+            <ShapeTemplateControls Catalog="ShapeTemplates" Subject="@($"input port {PortId}")" KeyPrefix="@($"in:{PortId}:")" SaveFields="fields" Insert="InsertTemplateAsync" />
+        }
     }
     else
     {
@@ -54,7 +58,21 @@
     [Parameter, EditorRequired] public GraphFunctionDefinition Function { get; set; } = null!;
     [Parameter, EditorRequired] public string PortId { get; set; } = "";
     [Parameter] public bool IsInput { get; set; }
+    /// <summary>The project's shape-template library; null hides the save and insert controls (the function library page has none).</summary>
+    [Parameter] public IShapeTemplateCatalog? ShapeTemplates { get; set; }
     [Parameter, EditorRequired] public EventCallback<Func<GraphFunctionDefinition, GraphFunctionDefinition>> EditShape { get; set; }
+
+    /// <summary>
+    /// Inserts a copy of a template into this input port as one edit. The pure call runs once first: a refusal is returned for the template
+    /// control to show beside itself and the function is left unchanged; an accepted insert then goes through the host's edit. Null means applied.
+    /// </summary>
+    private async Task<string?> InsertTemplateAsync(JsonObjectShape template)
+    {
+        try { _ = GraphFunctionShapeEditing.InsertShape(Function, PortId, template); }
+        catch (ArgumentException exception) { return VisualAgentWorkflow.Blazor.Components.ArgumentGuidance.WithoutParameterSuffix(exception.Message); }
+        await EditShape.InvokeAsync(function => GraphFunctionShapeEditing.InsertShape(function, PortId, template));
+        return null;
+    }
 
     private GraphFunctionPort Port => (IsInput ? Function.Inputs : Function.Outputs).TryGetValue(PortId, out var port) ? port : new("", "");
 }

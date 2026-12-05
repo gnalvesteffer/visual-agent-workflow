@@ -23,7 +23,7 @@
                 {
                     <div class="vaw-function-port-group" @key="portId">
                         <div class="vaw-function-port"><label>@portId name <input value="@port.DisplayName" maxlength="160" @onchange="args => RenamePort(true, portId, args)" /></label><label>Type <select value="@port.DataType" @onchange="args => UpdatePortType(true, portId, args)">@FunctionPortShape.PortTypeOptions</select></label><button type="button" class="vaw-danger-quiet" aria-label="Remove input @port.DisplayName" @onclick="() => RemovePort(true, portId)">Remove</button></div>
-                        <FunctionPortShape Function="functionSnapshot" PortId="@portId" IsInput="true" EditShape="EditShape" />
+                        <FunctionPortShape Function="functionSnapshot" PortId="@portId" IsInput="true" EditShape="EditShape" ShapeTemplates="ShapeTemplates" />
                     </div>
                 }
                 <div class="vaw-function-add-port"><label>Input ID <input maxlength="128" @bind="newInputId" /></label><label>Name <input maxlength="160" @bind="newInputName" /></label><label>Type <select @bind="newInputType">@FunctionPortShape.PortTypeOptions</select></label><button type="button" class="vaw-secondary" @onclick="() => AddPort(true)">Add input</button></div>
@@ -117,6 +117,7 @@
     [Parameter, EditorRequired] public StudioFolderGraphFunctionCatalog Source { get; set; } = null!;
     [Parameter, EditorRequired] public string ExpectedManifestHash { get; set; } = "";
     [Parameter] public string? TargetDirectory { get; set; }
+    [Parameter] public IShapeTemplateCatalog? ShapeTemplates { get; set; }
     [Parameter] public StudioFolderGraphFunction? Asset { get; set; }
     [Parameter] public EventCallback<StudioFolderGraphFunction> Saved { get; set; }
     [Parameter] public EventCallback Discarded { get; set; }
