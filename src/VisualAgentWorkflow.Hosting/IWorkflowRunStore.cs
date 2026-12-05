@@ -19,6 +19,14 @@ public interface IParameterizedWorkflowRunStore : IWorkflowRunStore
     RunSnapshot Create(WorkflowRevision revision, string input, System.Collections.Immutable.ImmutableSortedDictionary<string, string>? parameters);
 }
 
+/// <summary>Optional persistence capability for header-level, host-asserted operation-start provenance (Decision 0080).
+/// Stores lacking it cannot start a run with a context; the runtime throws <see cref="NotSupportedException"/> first.</summary>
+public interface IStartContextWorkflowRunStore : IParameterizedWorkflowRunStore
+{
+    RunSnapshot Create(WorkflowRevision revision, string input, System.Collections.Immutable.ImmutableSortedDictionary<string, string>? parameters,
+        WorkflowStartContext? startContext);
+}
+
 /// <summary>Optional capability: list readable runs and report unreadable ones. Strict <see cref="IWorkflowRunStore.List"/> is unchanged.</summary>
 public interface IReadableWorkflowRunStore : IWorkflowRunStore
 {
