@@ -57,3 +57,14 @@ internal static class LatentWaitFixtures
         };
     }
 }
+
+/// <summary>A latent-capable gate with no behaviour: the Core tests only ask whether the capability exists.</summary>
+internal sealed class InertLatentGate : IWorkflowLatentWaitGate
+{
+    public int MaximumConcurrentWaits => 4;
+    public Guid RegisterLatentWait(WorkflowWaitRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public WorkflowLatentHalt ReadQuiescentHalt() => throw new NotSupportedException();
+    public Task WhenLatentSignalAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+    public ValueTask ResumeLatentWaitAsync(Guid waitId, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public void SettleLatentWaits(WorkflowLatentSettlement reason) => throw new NotSupportedException();
+}

@@ -12,8 +12,8 @@ public sealed record WaitConfiguration(
 {
     /// <summary>
     /// Opt-in execution mode (Decision 0081, 2026-12-05). Omitted from the serialized form when null, which is a serial Wait, so every
-    /// existing definition and hash is unchanged. <see cref="WorkflowWaitModes.Latent"/> is the only well-formed value and is not yet
-    /// executable: the validator rejects it with <c>wait.mode.unavailable</c> until the latent runtime exists. Declared last so no
+    /// existing definition and hash is unchanged. <see cref="WorkflowWaitModes.Latent"/> is the only well-formed value; it runs only on a
+    /// host that implements <see cref="IWorkflowLatentWaitGate"/> and only on a linear top-level Sequence output path. Declared last so no
     /// earlier member moves.
     /// </summary>
     [JsonPropertyName("mode"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -23,7 +23,7 @@ public sealed record WaitConfiguration(
 /// <summary>The author-chosen Wait execution modes. Absent means serial.</summary>
 public static class WorkflowWaitModes
 {
-    /// <summary>Sibling Sequence outputs may run during the wait. Declared in the contract; not executable yet.</summary>
+    /// <summary>Sibling Sequence outputs may run during the wait. The resume waits for sibling work to halt; this is not Delay parity.</summary>
     public const string Latent = "latent";
 }
 
@@ -40,6 +40,9 @@ public static class WorkflowWaitLimits
 
     /// <summary>Hard ceiling for runs allowed to hold waits at once. The runtime admits 32 owned runs in all.</summary>
     public const int MaximumWaitingRunsCeiling = 16;
+
+    /// <summary>Hard ceiling for latent waits parked at once in one run (the host gate may only tighten it).</summary>
+    public const int MaximumConcurrentLatentWaits = 8;
 }
 
 /// <summary>
@@ -110,6 +113,12 @@ public sealed record WorkflowWaitOptions
         if (total > CumulativeBudget.TotalMilliseconds)
             issues.Add(new("wait.budget", "nodes",
                 $"The workflow's waits total {total} ms, above the host per-run budget of {(long)CumulativeBudget.TotalMilliseconds} ms."));
+        // Latent waits can all be parked at once, so their count is bounded by the host ceiling (Decision 0081, 2026-12-05). The cumulative
+        // budget above stays the conservative serial sum of every wait.
+        var latentWaits = closure.Waits.Count(wait => string.Equals(wait.Mode, WorkflowWaitModes.Latent, StringComparison.Ordinal));
+        if (latentWaits > WorkflowWaitLimits.MaximumConcurrentLatentWaits)
+            issues.Add(new("wait.latent.concurrent", "nodes",
+                $"The workflow has {latentWaits} latent waits, above the host limit of {WorkflowWaitLimits.MaximumConcurrentLatentWaits} that may be parked at once."));
         return issues.ToImmutable();
     }
 
@@ -411,18 +420,34 @@ public static class WorkflowWaitPlacement
     }
 
     /// <summary>
-    /// Returns the Sequence nodes whose outputs can reach a Wait: a Wait node, or a call whose pinned child contains a Wait at any
-    /// depth, execution-reachable from any of the Sequence's output pins (through nested regions too). The runner dispatches such a
-    /// Sequence's outputs one at a time, and the validator and Studio use the same predicate (Decision 0081, 2026-12-03).
-    /// Without an edge table every Sequence is named when any Wait exists (fail closed toward one-at-a-time).
+    /// Returns the Sequence nodes whose outputs can reach a serial Wait: a Wait node without the latent mode, or a call whose pinned child
+    /// contains a Wait at any depth, execution-reachable from any of the Sequence's output pins (through nested regions too). The runner
+    /// dispatches such a Sequence's outputs one at a time, and the validator and Studio use the same predicate (Decision 0081, 2026-12-03).
+    /// A Sequence that reaches only latent Waits is not named: its outputs start together and a Wait yields (see <see cref="SequencesWithLatentWaitingOutputs"/>).
+    /// Without an edge table every Sequence is named when any serial Wait or waiting call exists (fail closed toward one-at-a-time).
     /// </summary>
-    public static ImmutableArray<string> SequencesWithWaitingOutputs(WorkflowDefinition definition)
+    public static ImmutableArray<string> SequencesWithWaitingOutputs(WorkflowDefinition definition) =>
+        SequencesReaching(definition, serialOnly: true);
+
+    /// <summary>
+    /// Returns the Sequence nodes whose outputs reach a latent Wait and no serial Wait or waiting call. Such a Sequence starts its outputs
+    /// together, and a latent Wait yields while siblings run (Decision 0081, 2026-12-05). Disjoint from <see cref="SequencesWithWaitingOutputs"/>.
+    /// </summary>
+    public static ImmutableArray<string> SequencesWithLatentWaitingOutputs(WorkflowDefinition definition)
+    {
+        var serial = SequencesWithWaitingOutputs(definition);
+        return [.. SequencesReaching(definition, serialOnly: false).Where(id => !serial.Contains(id, StringComparer.Ordinal))];
+    }
+
+    /// <summary>Every Sequence whose outputs reach any Wait (serial or latent) or a waiting call: the set that can lift a Wait onto a linear output path.</summary>
+    private static ImmutableArray<string> SequencesReaching(WorkflowDefinition definition, bool serialOnly)
     {
         ArgumentNullException.ThrowIfNull(definition);
         if (definition.Nodes is null) return [];
         var sequences = definition.Nodes.Where(entry => entry.Value?.Type == NodeTypes.Sequence).Select(entry => entry.Key).ToArray();
         if (sequences.Length == 0) return [];
-        bool Waits(NodeDefinition? node) => node?.Type == NodeTypes.Wait ||
+        bool Waits(NodeDefinition? node) => node?.Type == NodeTypes.Wait &&
+                (!serialOnly || !string.Equals(node.Wait?.Mode, WorkflowWaitModes.Latent, StringComparison.Ordinal)) ||
             node is { } && (node.WorkflowCall is not null || node.WorkflowInterfaceCall is not null) && WorkflowWaitClosure.CallContainsWait(node, definition.WorkflowId);
         if (definition.ExecutionConnections is not { } edges)
             return definition.Nodes.Values.Any(Waits) ? [.. sequences.Order(StringComparer.Ordinal)] : [];
@@ -452,7 +477,7 @@ public static class WorkflowWaitPlacement
         foreach (var loopId in definition.Nodes.Where(entry => entry.Value?.Type is NodeTypes.Loop or NodeTypes.ForEach).Select(entry => entry.Key))
             loopReach.UnionWith(LoopBodyNodes(definition, outgoing, loopId));
         var sequenceReach = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var sequenceId in SequencesWithWaitingOutputs(definition))
+        foreach (var sequenceId in SequencesReaching(definition, serialOnly: false))
             sequenceReach.UnionWith(OutputReach(definition, outgoing, sequenceId));
         string? CodeOf(string id) =>
             forkRegion.Contains(id) ? WorkflowLatentWaitCodes.Fork
@@ -466,6 +491,10 @@ public static class WorkflowWaitPlacement
     /// <summary>True when <paramref name="sequenceNodeId"/> is one of <see cref="SequencesWithWaitingOutputs"/>.</summary>
     public static bool RunsOutputsOneAtATime(WorkflowDefinition definition, string sequenceNodeId) =>
         SequencesWithWaitingOutputs(definition).Contains(sequenceNodeId, StringComparer.Ordinal);
+
+    /// <summary>True when <paramref name="sequenceNodeId"/> is one of <see cref="SequencesWithLatentWaitingOutputs"/>: its outputs start together and a Wait yields.</summary>
+    public static bool StartsOutputsTogetherWithYieldingWait(WorkflowDefinition definition, string sequenceNodeId) =>
+        SequencesWithLatentWaitingOutputs(definition).Contains(sequenceNodeId, StringComparer.Ordinal);
 
     /// <summary>
     /// The Wait nodes that sit only on linear Sequence output paths and are therefore legal (Decision 0081, 2026-12-03). A Wait qualifies
@@ -482,9 +511,8 @@ public static class WorkflowWaitPlacement
         foreach (var loopId in definition.Nodes.Where(entry => entry.Value?.Type is NodeTypes.Loop or NodeTypes.ForEach).Select(entry => entry.Key))
             loopReach.UnionWith(LoopBodyNodes(definition, outgoing, loopId));
         var reachingSequences = new Dictionary<string, List<bool>>(StringComparer.Ordinal);
-        // Only the Sequences named by the shared predicate can lift a Wait: a Sequence reaching a Wait is one of them by definition,
-        // and narrowing the predicate (for example for a later non-blocking Wait) narrows the lift in the same place.
-        foreach (var sequenceId in SequencesWithWaitingOutputs(definition))
+        // Only a Sequence that reaches a Wait (serial or latent) can lift it; the run-one-at-a-time predicate is the serial subset of these.
+        foreach (var sequenceId in SequencesReaching(definition, serialOnly: false))
         {
             var reach = OutputReach(definition, outgoing, sequenceId);
             var linear = !anyRegion.Contains(sequenceId) && !loopReach.Contains(sequenceId) && !reach.Contains(sequenceId) &&
@@ -678,8 +706,8 @@ public static class WorkflowLatentWaitCodes
     /// <summary>The mode member is not a known mode.</summary>
     public const string Invalid = "wait.mode.invalid";
 
-    /// <summary>The mode is well formed but latent execution does not exist yet, so the definition cannot be published or run. Draftable.</summary>
-    public const string Unavailable = "wait.mode.unavailable";
+    /// <summary>The run was refused because the host gate does not implement <see cref="IWorkflowLatentWaitGate"/> (a runner code, never a validation issue).</summary>
+    public const string Unsupported = "wait.mode.unsupported";
 
     /// <summary>The Wait is on a path that no Sequence output reaches, so there is no sibling work to overlap.</summary>
     public const string NotInSequence = "wait.mode.placement.not-in-sequence";
@@ -697,16 +725,63 @@ public static class WorkflowLatentWaitCodes
     public const string Unproven = "wait.mode.placement.unproven";
 }
 
+/// <summary>The state a latent-wait run loop reads at a quiescent halt (Decision 0081, 2026-12-05).</summary>
+/// <param name="Due">Waits claimed at this halt, in the order their timers fired; each has already been settled <c>wait.elapsed</c> and is returned exactly once.</param>
+/// <param name="Pending">Latent waits still parked after the claim.</param>
+/// <param name="Stopping">The run was stopped, cancelled or disposed: every pending wait was settled cancelled or interrupted and nothing may be sent.</param>
+/// <param name="Cancelled">With <paramref name="Stopping"/>: the stop was a host cancel (the waits settled <c>wait.cancelled</c>), which the runner ends as Cancelled even before the host's token is cancelled. An owner dispose is not a cancel: its waits settle <c>wait.interrupted</c> and the run ends Failed.</param>
+public readonly record struct WorkflowLatentHalt(IReadOnlyList<Guid> Due, int Pending, bool Stopping, bool Cancelled = false);
+
+/// <summary>Why the runner settles still-parked latent waits before the run's terminal event.</summary>
+public enum WorkflowLatentSettlement
+{
+    /// <summary>The host stopped or cancelled the run.</summary>
+    Cancelled,
+    /// <summary>A sibling output or node failed, so the run is ending as failed.</summary>
+    SiblingFailed,
+    /// <summary>The run ended for another reason (for example it was abandoned after its cancel grace).</summary>
+    RunEnded
+}
+
 /// <summary>
 /// Optional trusted capability of an <see cref="IWorkflowExecutionGate"/>: run a latent Wait, letting sibling Sequence outputs execute during
-/// the wait (Decision 0081, 2026-12-05). It is separate from <see cref="IWorkflowWaitGate"/> so a host opts in explicitly and a gate that lacks it
-/// fails closed: <see cref="WorkflowLatentWaits.CanRun"/> is false for a definition that contains a latent Wait. No host implements it yet, and the
-/// validator rejects a latent Wait, so this increment only fixes the shape of the opt-in.
+/// the wait (Decision 0081, 2026-12-05, c1 "halt then send"). It is separate from <see cref="IWorkflowWaitGate"/> so a host opts in explicitly and a
+/// gate that lacks it fails closed: <see cref="WorkflowLatentWaits.CanRun"/> is false for a definition that contains a latent Wait, and the runner
+/// refuses to start one with <see cref="WorkflowLatentWaitCodes.Unsupported"/>. Timers only enqueue signals: the runner reads
+/// <see cref="ReadQuiescentHalt"/> only after a halt (nothing executing), and every claim is exactly-once. Resume waits for sibling work to halt;
+/// this is not Delay parity, and a latent wait has no durable form (a crash leaves <c>wait.requested</c> unsettled).
+/// A gate must set <see cref="WorkflowLatentHalt.Cancelled"/> when a stopping halt is a host cancel: a stop reported without it is treated as an owner dispose,
+/// so the run ends failed with its parked waits settled as interrupted (fail-safe, but not a cancelled run). A host cancel racing an owner dispose ends
+/// cancelled with the waits already settled as interrupted by the dispose.
 /// </summary>
 public interface IWorkflowLatentWaitGate
 {
     /// <summary>Host cap on latent waits parked at once in one run. The workflow's own limit is derived from the definition and capped by this value.</summary>
     int MaximumConcurrentWaits { get; }
+
+    /// <summary>
+    /// Called by the Wait node while it is executing. Records <c>wait.requested</c> and starts a timer that only signals. It does not touch the in-flight
+    /// count or the execution slot: siblings may still be executing, so the slot is released and a pause acknowledged only at a quiescent halt
+    /// (<see cref="ReadQuiescentHalt"/>) or a later boundary. Returns the wait's unique id.
+    /// </summary>
+    Guid RegisterLatentWait(WorkflowWaitRequest request, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Called by the run loop at a halt it has read (no handler is executing, nothing has been sent since). Under the host's lock it first checks stop,
+    /// cancel and dispose (settling every pending wait and returning <see cref="WorkflowLatentHalt.Stopping"/>), then rebalances the in-flight count to
+    /// zero (finished nodes never decrement it), claims each due wait exactly once (recording <c>wait.elapsed</c> at the claim), and, when waits remain
+    /// parked with none due, releases the execution slot and acknowledges a requested pause.
+    /// </summary>
+    WorkflowLatentHalt ReadQuiescentHalt();
+
+    /// <summary>Completes when a timer has fired, or the run was stopped, cancelled, resumed or disposed; otherwise waits. Throws when <paramref name="cancellationToken"/> is cancelled.</summary>
+    Task WhenLatentSignalAsync(CancellationToken cancellationToken);
+
+    /// <summary>Called by the continuation of a claimed wait: reacquires execution ownership (honouring pause and stop) before the node completes.</summary>
+    ValueTask ResumeLatentWaitAsync(Guid waitId, CancellationToken cancellationToken);
+
+    /// <summary>Settles every still-parked latent wait <c>wait.cancelled</c> with an additive reason. Idempotent; called before the run's terminal event.</summary>
+    void SettleLatentWaits(WorkflowLatentSettlement reason);
 }
 
 /// <summary>Fail-closed helpers for latent Waits.</summary>

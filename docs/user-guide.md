@@ -201,8 +201,15 @@ outputs **one at a time**: each output starts only after the previous one has
 finished, and the Sequence node says **Outputs currently run one at a time**
 in the editor and the run viewer. This differs from Unreal Engine, where a
 Sequence fires `Then 1` as soon as `Then 0` reaches a Delay. It is current
-behaviour, not a permanent contract: a non-blocking Wait that lets later
-outputs start sooner is under investigation. See
+behaviour, not a permanent contract. To let later outputs start while a Wait
+is pending, set that Wait's **Mode** to **Latent** in the inspector (Serial is
+the default). A Sequence that reaches only latent Waits says **Outputs start
+together; a Wait yields**: sibling outputs run during the wait. Resume waits
+for sibling work to halt, so a short latent Wait beside a long tool call still
+resumes only after that call; this is not Delay parity. A latent Wait runs in
+one process only, is not durable, cannot be checkpointed, and a stop settles it
+as cancelled. It is valid only on a straight Sequence output path and needs a
+host that supports it (the local runtime does). See
 [Decision 0081](decisions/0081-latent-and-time-based-work.md#sequence-output-wait-implementation-2026-12-03).
 
 Current Sequence paths support direct MCP tools, Agents, deterministic text

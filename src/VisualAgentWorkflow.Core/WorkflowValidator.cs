@@ -43,16 +43,21 @@ public static class WorkflowValidator
 
     /// <summary>
     /// Non-blocking notes about how a definition will run. They are never returned by <see cref="Validate"/>, never block saving,
-    /// publishing or running, and reuse <see cref="ValidationIssue"/> only for its code/path/message shape. Today the only note is
+    /// publishing or running, and reuse <see cref="ValidationIssue"/> only for its code/path/message shape. Notes are
     /// <c>sequence.outputs.sequential</c> on each Sequence named by <see cref="WorkflowWaitPlacement.SequencesWithWaitingOutputs"/>:
-    /// its outputs currently run one at a time (Decision 0081, 2026-12-03; current behaviour, not a permanent contract).
+    /// its outputs currently run one at a time (Decision 0081, 2026-12-03; current behaviour, not a permanent contract), and
+    /// <c>sequence.outputs.latent</c> on each Sequence named by <see cref="WorkflowWaitPlacement.SequencesWithLatentWaitingOutputs"/>:
+    /// its outputs start together and a latent Wait yields (Decision 0081, 2026-12-05).
     /// </summary>
     public static ImmutableArray<ValidationIssue> Notes(WorkflowDefinition definition)
     {
         ArgumentNullException.ThrowIfNull(definition);
         return [.. WorkflowWaitPlacement.SequencesWithWaitingOutputs(definition).Select(sequenceId => new ValidationIssue(
             "sequence.outputs.sequential", $"nodes.{sequenceId}",
-            "Outputs currently run one at a time, because an output contains a Wait: each output starts only after the previous one finishes. This is current behaviour, not a permanent contract; a non-blocking Wait is under investigation."))];
+            "Outputs currently run one at a time, because an output contains a Wait: each output starts only after the previous one finishes. This is current behaviour, not a permanent contract.")),
+            .. WorkflowWaitPlacement.SequencesWithLatentWaitingOutputs(definition).Select(sequenceId => new ValidationIssue(
+            "sequence.outputs.latent", $"nodes.{sequenceId}",
+            "Outputs start together; a Wait yields. A latent Wait lets sibling outputs run during the wait, and it resumes only after sibling work halts. This is not Delay parity."))];
     }
 
     public static ImmutableArray<ValidationIssue> Validate(WorkflowDefinition definition)
@@ -660,14 +665,9 @@ public static class WorkflowValidator
             }
             else if (node.Wait is not null)
                 Error("wait.unexpected", $"nodes.{id}.wait", "Only wait nodes may declare a wait duration or mode.");
-            if (node.Type == NodeTypes.Wait && node.Wait?.Mode is { } waitMode)
-            {
-                // Decision 0081 (2026-12-05), increment 1: the member is part of the contract but nothing may run latent yet.
-                if (!string.Equals(waitMode, WorkflowWaitModes.Latent, StringComparison.Ordinal))
-                    Error(WorkflowLatentWaitCodes.Invalid, $"nodes.{id}.wait.mode", "The only wait mode is \"latent\"; omit the member for a serial wait.");
-                else
-                    Error(WorkflowLatentWaitCodes.Unavailable, $"nodes.{id}.wait.mode", "Latent waits are declared but not executable yet, so this definition cannot be published or run. Remove the mode member for a serial wait.");
-            }
+            if (node.Type == NodeTypes.Wait && node.Wait?.Mode is { } waitMode &&
+                !string.Equals(waitMode, WorkflowWaitModes.Latent, StringComparison.Ordinal))
+                Error(WorkflowLatentWaitCodes.Invalid, $"nodes.{id}.wait.mode", "The only wait mode is \"latent\"; omit the member for a serial wait.");
             if (node.Type == NodeTypes.Condition)
             {
                 if (node.Condition is not { } condition || condition.Operator is not ("equals" or "contains" or "starts-with" or "is-empty") ||

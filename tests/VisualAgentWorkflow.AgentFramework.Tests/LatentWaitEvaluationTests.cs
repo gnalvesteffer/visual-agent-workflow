@@ -12,10 +12,22 @@ namespace VisualAgentWorkflow.AgentFramework.Tests;
 /// </summary>
 public sealed class LatentWaitEvaluationTests
 {
-    private sealed class WaitCapableGate : IWorkflowExecutionGate, IWorkflowWaitGate
+    /// <summary>
+    /// A wait gate that also declares the latent capability. Increment 3b: the runner refuses a definition whose closure cannot be inspected
+    /// (it may hide a latent Wait) unless the gate is latent-capable, exactly as <see cref="WorkflowLatentWaits.CanRun"/> decides. The tests that
+    /// exercise an unverified child through the segmented loop therefore run on a latent-capable gate; none of its latent members is ever reached
+    /// because those definitions hold no latent Wait of their own.
+    /// </summary>
+    private sealed class WaitCapableGate : IWorkflowExecutionGate, IWorkflowWaitGate, IWorkflowLatentWaitGate
     {
+        public int MaximumConcurrentWaits => 1;
         public ValueTask WaitForBoundaryAsync(string? nextNodeId, CancellationToken cancellationToken) => ValueTask.CompletedTask;
         public ValueTask WaitAsync(WorkflowWaitRequest request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+        public Guid RegisterLatentWait(WorkflowWaitRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public WorkflowLatentHalt ReadQuiescentHalt() => throw new NotSupportedException();
+        public Task WhenLatentSignalAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+        public ValueTask ResumeLatentWaitAsync(Guid waitId, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public void SettleLatentWaits(WorkflowLatentSettlement reason) { }
     }
 
     private static WorkflowDefinition Baseline(string workflowId) => new("1.0", workflowId, "input",

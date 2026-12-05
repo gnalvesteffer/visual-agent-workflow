@@ -236,6 +236,7 @@
 .vaw-sequence-serial { display: flex; align-items: flex-start; gap: .35rem; margin: .4rem 0 0; color: var(--vaw-muted); font-size: .68rem; line-height: 1.35; overflow-wrap: anywhere; }
 .vaw-sequence-serial strong { color: var(--vaw-text); font-weight: 600; }
 .vaw-sequence-serial svg { flex: none; inline-size: .8rem; block-size: .8rem; margin-block-start: .1rem; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.vaw-sequence-serial.is-latent svg { stroke: var(--vaw-accent); }
 .vaw-sequence-serial.is-detailed { margin-block: .5rem .75rem; font-size: .8125rem; max-inline-size: 75ch; }
 .vaw-sequence-playback.is-pass-scoped p { margin: 0; color: var(--vaw-muted); overflow-wrap: anywhere; }
 .vaw-variable-playback { display: grid; gap: .3rem; margin-block-start: .5rem; padding: .45rem .5rem; border: 1px solid var(--vaw-border); border-radius: var(--vaw-control-radius); background: color-mix(in srgb, var(--vaw-control) 42%, var(--vaw-canvas)); font-size: .68rem; }

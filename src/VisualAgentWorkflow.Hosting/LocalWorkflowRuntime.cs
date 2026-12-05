@@ -367,7 +367,7 @@ public sealed class LocalWorkflowRuntime(IWorkflowRunStore journal, ILogger<Loca
                 .ExecuteControlledWithParametersAsync(request.RunId, request.Revision, request.Input,
                 request.Parameters, request.Control.RecordAsync, request.Control, linked.Token);
         }
-        catch (OperationCanceledException) when (linked.IsCancellationRequested) { }
+        catch (OperationCanceledException cancelled) when (linked.IsCancellationRequested || cancelled is LatentRunStoppedException) { }
         catch (Exception error)
         {
             logger.LogError("Run {RunId} failed with {ExceptionType}.", request.RunId, error.GetType().Name);

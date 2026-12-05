@@ -68,9 +68,6 @@ public static class WorkflowJson
         definition.SchemaVersion == WorkflowSchemaVersions.UnifiedWorkflowGraph &&
         (issue.Code is "array.literal" or "array.element-type" or "array.contains.type" ||
          issue.Code == "variable.definition" ||
-         // A latent Wait is an editable, unpublishable draft state until the latent runtime exists (Decision 0081, 2026-12-05). Placement
-         // and invalid-mode codes stay blocking. Strict serialization, publication, packaging and execution refuse it.
-         issue.Code == WorkflowLatentWaitCodes.Unavailable ||
          issue.Code == "node.descriptor" && issue.Path.StartsWith("nodes.", StringComparison.Ordinal) &&
          definition.Nodes.TryGetValue(issue.Path["nodes.".Length..].Split('.')[0], out var arrayNode) &&
          arrayNode?.Type is NodeTypes.ForEach or NodeTypes.ArrayLiteral or NodeTypes.ArrayLength or NodeTypes.ArrayGet or NodeTypes.ArrayAppend or NodeTypes.ArrayInsert or NodeTypes.ArrayReplace or NodeTypes.ArrayRemove or NodeTypes.ArrayConcatenate or NodeTypes.ArrayContains) ||

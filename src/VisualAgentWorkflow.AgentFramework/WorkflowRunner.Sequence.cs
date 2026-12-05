@@ -389,7 +389,8 @@ public sealed partial class WorkflowRunner
         Action<Func<ValueTask>>? registerAbandonOutputsAfterGrace = null,
         WorkflowRunBudget? runBudget = null,
         StructuredActivationFrameOwner? activationFrameOwner = null,
-        string? passScopeId = null)
+        string? passScopeId = null,
+        LatentWaitRuntime? latentWaits = null)
     {
         // Decision 0070 slice (b) unblocker 3: in a pass, the four Sequence admits carry the pass scope so the frame
         // owner's EnsureFrameSettled sees work inside the Sequence. Outside a pass the scope stays null (root).
@@ -529,7 +530,7 @@ public sealed partial class WorkflowRunner
                     coordinator.Complete(lineage.OutputActivationId, terminalState);
                     await FlushSequenceEvents();
                 }, null, callSettlements.GetValueOrDefault(outputNodeId), true, callScopeCancellation,
-                afterNodeStarted: afterNodeStarted, timeProvider: clock, latentWaitScan: latentWaitScan,
+                afterNodeStarted: afterNodeStarted, timeProvider: clock, latentWaitScan: latentWaitScan, latentWaits: latentWaits,
                 activationBreakNode: sequenceDispatchSession?.BreakNodeIds.Contains(outputNodeId) == true,
                 proofBreakNodeIds: sequenceDispatchSession?.BreakNodeIds,
                 onSequenceBreakRequested: sequenceDispatchSession is null ? null : async (lineage, request) =>
@@ -557,8 +558,20 @@ public sealed partial class WorkflowRunner
             builder.AddEdge<GraphMessage>((ExecutorBinding)source, branches[output.OutputNodeId],
                 message => message?.SequenceLineage?.OutputId == output.OutputId &&
                     message.SourceNode == output.SourceNodeId && message.SourcePort == output.SourcePortId);
+        // Decision 0081 increment 3: a latent Wait's outgoing edges leave its continuation executor, not the Wait itself. The Wait posts a request to
+        // its own port and ends; the port's null-rejecting ExternalResponse edge delivers the response to the continuation.
+        var latentContinuations = new Dictionary<string, ExecutorBinding>(StringComparer.Ordinal);
+        foreach (var latentId in latentWaits?.NodeIds ?? [])
+        {
+            var owner = (StringExecutor)branches[latentId];
+            ExecutorBinding port = latentWaits!.PortFor(latentId);
+            var continuation = new LatentWaitContinuationExecutor(LatentWaitRuntime.ContinuationId(latentId), owner.ContinueLatentWaitAsync);
+            latentContinuations[latentId] = continuation;
+            builder.AddEdge((ExecutorBinding)branches[latentId], port);
+            builder.AddEdge<ExternalResponse>(port, (ExecutorBinding)continuation, response => response is not null);
+        }
         foreach (var edge in edgeTable.Edges)
-            builder.AddEdge<GraphMessage>(branches[edge.SourceId],
+            builder.AddEdge<GraphMessage>(latentContinuations.TryGetValue(edge.SourceId, out var continuationBinding) ? continuationBinding : branches[edge.SourceId],
                 edge.TargetId == SequenceDispatchEdgeTable.CollectorId ? (ExecutorBinding)collector : branches[edge.TargetId],
                 edge.Matches);
         builder.AddEdge<GraphMessage>((ExecutorBinding)source, (ExecutorBinding)sink,
