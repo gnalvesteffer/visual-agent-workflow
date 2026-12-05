@@ -64,6 +64,8 @@ export function attach(root, callback) {
             return;
         }
         if (menu && event.key === 'Escape') { event.preventDefault(); menu.hidePopover(); return; }
+        const pinItem = event.target.closest?.('[data-pin-item]');
+        if (pinItem && handlePinKey(state, pinItem, event)) return;
         const typing = event.target.closest('input,textarea,select,[contenteditable="true"]');
         if (!typing && root.dataset.contextMenu === 'true' && (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey || event.code === 'Space' && event.target === state.viewport)) {
             event.preventDefault();
@@ -167,6 +169,8 @@ export function attach(root, callback) {
     root.addEventListener('dblclick', state.double);
     root.addEventListener('click', state.click);
     root.addEventListener('keydown', state.key);
+    state.pinFocus = event => { const pin = event.target.closest?.('[data-pin-item]'); if (pin) setPinTabStop(pin); };
+    root.addEventListener('focusin', state.pinFocus);
     state.viewport.addEventListener('scroll', state.scroll, { passive: true });
     state.resize = () => {
         if (state.menu?.matches(':popover-open')) positionContextMenu(state, state.menu);
@@ -186,6 +190,39 @@ export function attach(root, callback) {
     canvases.set(root, state);
     sync(root);
     return state.handle;
+}
+
+// Per-pin keyboard focus. Each node's pins are one roving-tabindex group: exactly one pin is a Tab stop and the arrow keys move focus within the group.
+// Enter, Space and Delete are decided by the component, so a connection takes the same guarded path as a pointer drag.
+function pinGroup(pin) { return [...pin.closest('[role="group"]')?.querySelectorAll('[data-pin-item]') ?? [pin]]; }
+function setPinTabStop(pin) { for (const item of pinGroup(pin)) item.tabIndex = item === pin ? 0 : -1; }
+function normalizePinTabStops(root) {
+    for (const group of root.querySelectorAll('.vaw-socket-row[role="group"]')) {
+        const items = [...group.querySelectorAll('[data-pin-item]')];
+        const stop = items.find(item => item === document.activeElement) ?? items.find(item => item.tabIndex === 0) ?? items[0];
+        for (const item of items) item.tabIndex = item === stop ? 0 : -1;
+    }
+}
+function handlePinKey(state, pin, event) {
+    if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
+    const items = pinGroup(pin), at = items.indexOf(pin);
+    const move = target => { event.preventDefault(); items[target]?.focus({ preventScroll: false }); };
+    switch (event.key) {
+        case 'ArrowDown': move(Math.min(items.length - 1, at + 1)); return true;
+        case 'ArrowUp': move(Math.max(0, at - 1)); return true;
+        case 'Home': move(0); return true;
+        case 'End': move(items.length - 1); return true;
+        case 'Enter': case ' ':
+            event.preventDefault();
+            invoke(state, 'ActivatePin', pin.dataset.pinNode, pin.dataset.pinPort, pin.dataset.pinDirection);
+            return true;
+        case 'Delete': case 'Backspace':
+            // Handled here so the canvas-wide Delete shortcut never removes the selected node while a pin has focus.
+            event.preventDefault();
+            invoke(state, 'DisconnectPin', pin.dataset.pinNode, pin.dataset.pinPort, pin.dataset.pinDirection);
+            return true;
+        default: return false;
+    }
 }
 
 export function sync(root) {
@@ -222,6 +259,7 @@ export function sync(root) {
             (menu.querySelector('input:not(:disabled)') ?? menu.querySelector('button:not(:disabled), select:not(:disabled)'))?.focus({preventScroll:true});
         }
     }
+    normalizePinTabStops(root);
     draw(state);
 }
 
@@ -665,7 +703,7 @@ export function detach(root) {
     state.observer.disconnect(); cancelAnimationFrame(state.frame);
     state.viewport.removeEventListener('scroll', state.scroll);
     for (const [name, handler] of [['pointerdown', state.down], ['pointermove', state.move], ['pointerup', state.up],
-        ['pointercancel', state.cancel], ['lostpointercapture', state.cancel], ['dblclick', state.double], ['click', state.click], ['keydown', state.key]])
+        ['pointercancel', state.cancel], ['lostpointercapture', state.cancel], ['dblclick', state.double], ['click', state.click], ['keydown', state.key], ['focusin', state.pinFocus]])
         root.removeEventListener(name, handler);
     canvases.delete(root);
 }

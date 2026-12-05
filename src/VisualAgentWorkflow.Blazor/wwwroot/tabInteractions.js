@@ -47,6 +47,14 @@ export function focusNode(nodeId) {
     return true;
 }
 
+// Returns keyboard focus to one pin of a node after the Connect pin dialog closes; the roving tab stop follows through the canvas's focusin handler.
+export function focusPin(nodeId, portId, direction) {
+    const match = [...document.querySelectorAll('[data-pin-item]')].find(pin =>
+        pin.dataset.pinNode === nodeId && pin.dataset.pinPort === portId && pin.dataset.pinDirection === direction);
+    match?.focus({ preventScroll: true });
+    return true;
+}
+
 // Restores keyboard focus to a Studio inspector control after a keyed list edit re-created or moved it.
 export function focusShapeControl(key) {
     [...document.querySelectorAll(`[data-shape-control="${CSS.escape(key)}"]`)].find(element => !element.disabled)?.focus({ preventScroll: true });

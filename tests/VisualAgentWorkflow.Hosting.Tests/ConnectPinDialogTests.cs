@@ -425,4 +425,159 @@ public sealed class ConnectPinDialogTests
         Assert.Equal("Undid connection.", Region(html, "data-connection-status"));
         Assert.Same(definition, rendered.Host.Definition);
     }
+
+    // ---- per-pin keyboard focus (decision 0082) ----
+
+    private static string NodeHtml(string html, string nodeId)
+    {
+        var start = html.IndexOf($"data-node-id=\"{nodeId}\"", StringComparison.Ordinal);
+        Assert.True(start >= 0, nodeId + " missing");
+        var end = html.IndexOf("</li>", start, StringComparison.Ordinal);
+        return html[start..end];
+    }
+
+    private static List<string> PinItems(string nodeHtml) =>
+        Regex.Matches(nodeHtml, "<span [^>]*data-pin-item[^>]*>").Select(match => match.Value).ToList();
+
+    private static string Attribute(string tag, string name) =>
+        System.Net.WebUtility.HtmlDecode(Regex.Match(tag, "\\s" + Regex.Escape(name) + "=\"([^\"]*)\"").Groups[1].Value);
+
+    [Fact]
+    public async Task Each_node_exposes_its_pins_as_one_group_with_a_single_tab_stop()
+    {
+        var definition = Graph();
+        await using var rendered = await Render(definition, Placed(definition));
+        var node = NodeHtml(await rendered.Settled(), "up-a");
+
+        Assert.Contains("role=\"group\"", node);
+        Assert.Equal("Uppercase 1 pins", Attribute(Regex.Match(node, "<div [^>]*role=\"group\"[^>]*>").Value, "aria-label"));
+        var pins = PinItems(node);
+        Assert.True(pins.Count >= 2);
+        Assert.All(pins, pin => Assert.Equal("button", Attribute(pin, "role")));
+        // Inputs come first in the DOM, and only the first pin is a Tab stop; the others are reached with the arrow keys.
+        Assert.Equal("input", Attribute(pins[0], "data-pin-direction"));
+        Assert.Equal(["0"], pins.Select(pin => Attribute(pin, "tabindex")).Where(value => value == "0").ToList());
+        Assert.All(pins.Skip(1), pin => Assert.Equal("-1", Attribute(pin, "tabindex")));
+    }
+
+    [Fact]
+    public async Task A_pin_is_named_by_its_node_direction_name_type_and_what_it_is_wired_to()
+    {
+        var definition = Graph();
+        await using var rendered = await Render(definition, Placed(definition));
+        var html = await rendered.Settled();
+
+        var connectedInput = PinItems(NodeHtml(html, "up-a")).Single(pin => Attribute(pin, "data-pin-direction") == "input");
+        Assert.Equal("Uppercase 1, input pin in, string, connected to Input out", Attribute(connectedInput, "aria-label"));
+        Assert.Equal("true", Attribute(connectedInput, "data-pin-connected"));
+
+        var loneInput = PinItems(NodeHtml(html, "up-b")).Single(pin => Attribute(pin, "data-pin-direction") == "input");
+        Assert.Equal("Uppercase 2, input pin in, string, not connected", Attribute(loneInput, "aria-label"));
+
+        var output = PinItems(NodeHtml(html, "up-a")).Single(pin => Attribute(pin, "data-pin-direction") == "output");
+        Assert.Equal("Uppercase 1, output pin out, string, connected to Output in", Attribute(output, "aria-label"));
+    }
+
+    [Fact]
+    public async Task A_pin_name_follows_an_edit_without_changing_the_roving_tab_stop()
+    {
+        var definition = Graph();
+        await using var rendered = await Render(definition, Placed(definition));
+        await OpenDialog(rendered, "input");
+        await SelectAndConnect(rendered, "input", "out", "up-b", "in");
+
+        var pin = PinItems(NodeHtml(await rendered.Settled(), "up-b")).Single(item => Attribute(item, "data-pin-direction") == "input");
+        Assert.Equal("Uppercase 2, input pin in, string, connected to Input out", Attribute(pin, "aria-label"));
+    }
+
+    [Fact]
+    public async Task A_read_only_graph_keeps_pins_inspectable_but_marks_them_disabled()
+    {
+        var definition = Graph();
+        await using var rendered = await Render(definition, Placed(definition), readOnly: true);
+        var pins = PinItems(NodeHtml(await rendered.Settled(), "up-a"));
+
+        Assert.NotEmpty(pins);
+        Assert.All(pins, pin =>
+        {
+            Assert.Equal("true", Attribute(pin, "aria-disabled"));
+            Assert.DoesNotContain("aria-haspopup", pin);
+        });
+    }
+
+    private static Task ActivatePin(Rendered rendered, string nodeId, string portId, string direction) =>
+        rendered.Run(() => Call<Task>(Canvas(rendered.Editor), "ActivatePin", nodeId, portId, direction));
+
+    private static Task DisconnectPin(Rendered rendered, string nodeId, string portId, string direction) =>
+        rendered.Run(() => Call<Task>(Canvas(rendered.Editor), "DisconnectPin", nodeId, portId, direction));
+
+    [Fact]
+    public async Task Enter_on_a_pin_opens_the_connect_dialog_already_on_that_pin()
+    {
+        var definition = Graph();
+        await using var rendered = await Render(definition, Placed(definition));
+
+        await ActivatePin(rendered, "up-a", "out", "output");
+        var html = await rendered.Settled();
+
+        Assert.Contains("connect-pin-title", html);
+        var chosen = Call<ConnectPinOption>(rendered.Editor, "ChosenConnectPin", "up-a");
+        Assert.Equal(("out", WorkflowPortDirection.Output), (chosen.PortId, chosen.Direction));
+        Assert.Contains("Existing wires on this pin", html);
+    }
+
+    [Fact]
+    public async Task Enter_on_a_pin_of_a_read_only_graph_announces_and_opens_nothing()
+    {
+        var definition = Graph();
+        await using var rendered = await Render(definition, Placed(definition), readOnly: true);
+
+        await ActivatePin(rendered, "up-a", "out", "output");
+        var html = await rendered.Settled();
+
+        Assert.DoesNotContain("connect-pin-title", html);
+        Assert.Contains("read-only", Region(html, "data-connection-status"));
+    }
+
+    [Fact]
+    public async Task Delete_on_a_connected_pin_disconnects_through_the_editor_path_and_announces()
+    {
+        var definition = Graph();
+        await using var rendered = await Render(definition, Placed(definition));
+
+        await DisconnectPin(rendered, "up-a", "in", "input");
+        var html = await rendered.Settled();
+
+        Assert.DoesNotContain("in-a", rendered.Host.Definition.Connections.Keys);
+        Assert.Equal("Disconnected Input out from Uppercase 1 in.", Region(html, "data-connection-status"));
+    }
+
+    [Fact]
+    public async Task Delete_on_a_pin_without_a_wire_or_with_several_wires_changes_nothing_and_says_why()
+    {
+        var definition = Graph();
+        var fanOut = GraphEditing.ConnectPins(definition, "up-a", "out", "up-b", "in");
+        await using var rendered = await Render(fanOut, Placed(fanOut));
+
+        await DisconnectPin(rendered, "up-b", "out", "output");
+        Assert.Equal("Uppercase 2 out is not connected.", Region(await rendered.Settled(), "data-connection-status"));
+
+        await DisconnectPin(rendered, "up-a", "out", "output");
+        Assert.Equal("Uppercase 1 out has 2 wires. Press Enter to choose which one to disconnect.", Region(await rendered.Settled(), "data-connection-status"));
+        Assert.Same(fanOut, rendered.Host.Definition);
+    }
+
+    [Fact]
+    public async Task Closing_the_dialog_opened_from_a_pin_returns_focus_to_that_pin_and_not_the_node()
+    {
+        var definition = Graph();
+        await using var rendered = await Render(definition, Placed(definition));
+        await ActivatePin(rendered, "up-a", "out", "output");
+
+        await rendered.Run(() => Call<Task>(rendered.Editor, "CancelConnectPin"));
+
+        var focus = (GraphPinReference?)typeof(WorkflowEditor).GetField("pendingPinFocus", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(rendered.Editor);
+        Assert.Equal(new GraphPinReference("up-a", "out", WorkflowPortDirection.Output), focus);
+        Assert.Null(typeof(WorkflowEditor).GetField("pendingNodeFocus", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(rendered.Editor));
+    }
 }

@@ -560,7 +560,8 @@ public partial class WorkflowGraphCanvas
 
     private string FailureText(ArgumentException exception) => IssueLocation.Humanize(ArgumentGuidance.Of(exception), Definition, Layout);
 
-    private string NodeLabel(string id) => Definition.Nodes.ContainsKey(id) && Layout.Nodes.ContainsKey(id) ? Title(id) : "a step";
+    // The ordinal-disambiguated name the Connect pin dialog uses, so two steps with one display name are told apart in every announcement.
+    private string NodeLabel(string id) => Definition.Nodes.ContainsKey(id) && Layout.Nodes.ContainsKey(id) ? Pins().Names.GetValueOrDefault(id) ?? Title(id) : "a step";
 
     private string PinLabel(string nodeId, string portId)
     {
