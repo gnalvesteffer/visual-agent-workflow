@@ -3260,29 +3260,32 @@ public static class WorkflowValidator
     }
 
     /// <summary>
-    /// The named refusal (<c>foreach.sequence.entry</c>) for a definition that carries the inline For Each Sequence marker, or null.
-    /// Validation admits a correctly shaped marker so it can be edited, saved and packaged; this refusal is what keeps it from being
-    /// published or run until the runtime increment ships. It is deliberately not part of <see cref="Validate"/>.
+    /// The named refusal (<c>foreach.sequence.entry</c>) for a run entry that may not run a definition carrying the inline For Each
+    /// Sequence marker, or null. Validation admits a correctly shaped marker so it can be edited, saved, packaged and published; this
+    /// is the run-entry rule (Decision 0070, increment 2). Only <see cref="ForEachSequenceEntry.Ordinary"/> with a nonzero
+    /// <paramref name="abandonGrace"/> is allowed. It is deliberately not part of <see cref="Validate"/>. Without an entry argument the
+    /// call asks for the ordinary entry with no grace, which refuses every marked definition.
     /// </summary>
-    public static ValidationIssue? ExecutionRefusal(WorkflowDefinition definition)
+    public static ValidationIssue? ExecutionRefusal(WorkflowDefinition definition,
+        ForEachSequenceEntry entry = ForEachSequenceEntry.Ordinary, TimeSpan? abandonGrace = null)
     {
         ArgumentNullException.ThrowIfNull(definition);
-        return ForEachBodySequence.ExecutionRefusal(definition);
+        return ForEachBodySequence.ExecutionRefusal(definition, entry, abandonGrace);
     }
 
-    /// <summary>Throws <see cref="ArgumentException"/> naming <c>foreach.sequence.entry</c> when the definition carries the marker; otherwise does nothing.</summary>
-    public static void ThrowIfExecutionRefused(WorkflowDefinition definition)
+    /// <summary>Throws <see cref="ArgumentException"/> naming <c>foreach.sequence.entry</c> when the entry may not run the definition; otherwise does nothing.</summary>
+    public static void ThrowIfExecutionRefused(WorkflowDefinition definition,
+        ForEachSequenceEntry entry = ForEachSequenceEntry.Ordinary, TimeSpan? abandonGrace = null)
     {
-        if (ExecutionRefusal(definition) is { } refusal)
+        if (ExecutionRefusal(definition, entry, abandonGrace) is { } refusal)
             throw new ArgumentException($"{refusal.Code} at {refusal.Path}: {refusal.Message}", nameof(definition));
     }
 
-    /// <summary><see cref="ThrowIfInvalid"/> for publish and run entries: also refuses a marked definition, which validation admits for editing.</summary>
-    public static void ThrowIfInvalidForExecution(WorkflowDefinition definition)
-    {
-        ThrowIfExecutionRefused(definition);
-        ThrowIfInvalid(definition);
-    }
+    /// <summary>
+    /// <see cref="ThrowIfInvalid"/> for executors and brokers inside a run. A marked definition is valid here: the run entry
+    /// (<see cref="ThrowIfExecutionRefused"/>) already applied the entry rules before any executor was reached.
+    /// </summary>
+    public static void ThrowIfInvalidForExecution(WorkflowDefinition definition) => ThrowIfInvalid(definition);
 
     public static void ThrowIfInvalid(WorkflowDefinition definition)
     {

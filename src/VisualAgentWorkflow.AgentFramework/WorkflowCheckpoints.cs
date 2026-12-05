@@ -249,6 +249,9 @@ public sealed partial class WorkflowRunner
     public static void ValidateCheckpointGraph(WorkflowDefinition definition, bool allowLoopCheckpointRecovery = false,
         bool allowForEachCheckpointRecovery = false)
     {
+        // Decision 0070 (inline Sequence in For Each): a named refusal ahead of every other rule, including the pure-node allowlist,
+        // for checkpoint admission, native resume and the Hosting recovery readers, which all pass through here.
+        WorkflowValidator.ThrowIfExecutionRefused(definition, ForEachSequenceEntry.Checkpoint);
         WorkflowValidator.ThrowIfInvalidForExecution(definition);
         // Decision 0081: a wait is in-process and non-resumable, so a checkpoint can never promise to recover it.
         if (definition.Nodes.Values.Any(node => node.Type == NodeTypes.Wait))

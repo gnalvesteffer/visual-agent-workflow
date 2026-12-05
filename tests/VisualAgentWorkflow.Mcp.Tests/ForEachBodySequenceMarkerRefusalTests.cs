@@ -7,8 +7,8 @@ using Xunit;
 namespace VisualAgentWorkflow.Mcp.Tests;
 
 /// <summary>
-/// Decision 0070, inline Sequence in For Each, increment 1: the MCP broker is a run entry and refuses a definition that carries the
-/// marker with <c>foreach.sequence.entry</c> before it resolves any tool or grant. The marker makes validation pass; only execution refuses.
+/// Decision 0070, inline Sequence in For Each, increment 2: the MCP broker runs inside a run, so the entry rules are applied by the runner
+/// funnel (<c>foreach.sequence.entry</c>), not by the broker. The broker validates the definition and the marker passes.
 /// </summary>
 public sealed class ForEachBodySequenceMarkerRefusalTests
 {
@@ -42,17 +42,17 @@ public sealed class ForEachBodySequenceMarkerRefusalTests
     };
 
     [Fact]
-    public void The_broker_refuses_a_marked_revision_before_opening_any_scope()
+    public void The_broker_opens_a_scope_for_a_marked_revision_because_the_run_entry_not_the_broker_applies_the_entry_rules()
     {
         var definition = MarkedDefinition();
         Assert.Empty(WorkflowValidator.Validate(definition));
-        // A stored revision is rehydrated without the publish-time refusal, so the broker's own entry check is what stops it.
         var revision = WorkflowRevision.Rehydrate(Guid.NewGuid(), definition, "stored", null, DateTimeOffset.UtcNow, WorkflowJson.ComputeHash(definition));
         var broker = new McpToolBroker([], new StudioToolPolicy());
         var invocation = new NodeInvocationContext(Guid.NewGuid(), revision, "step-a", Guid.NewGuid(), (_, _) => ValueTask.CompletedTask);
 
-        var error = Assert.Throws<ArgumentException>(() => broker.OpenScope(invocation));
+        // The broker still validates the definition, which admits the marker; it no longer refuses it by name.
+        var error = Record.Exception(() => broker.OpenScope(invocation));
 
-        Assert.Contains("foreach.sequence.entry", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("foreach.sequence.entry", error?.Message ?? "", StringComparison.Ordinal);
     }
 }

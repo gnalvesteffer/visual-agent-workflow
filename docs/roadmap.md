@@ -406,9 +406,30 @@ serialization, publish and run still refuse it.
 absent), reader row `for-each-body-sequence`, and a marker-keyed validator carve-out with the negative
 cycle suite are implemented and tested. Nothing runs: the marked shape validates for editing, drafts and
 packages, while `WorkflowRevision.Create`, every runner entry, the Agent executor, the MCP broker and
-checkpoint admission refuse it with `foreach.sequence.entry`. Studio does not write the marker, there is
-no runtime, and `foreach.sequence.unsupported` stays the state of an unmarked inline Sequence. Increments 2
-(runtime) and 3 (Studio) are not started.
+checkpoint admission refused it with `foreach.sequence.entry`. Studio does not write the marker, and
+`foreach.sequence.unsupported` stays the state of an unmarked inline Sequence.
+
+**Inline Sequence in For Each, increment 2 (2026-12-05, runtime for the narrow slice):** a marked
+definition now runs through the public ordinary runner entries (`ExecuteAsync`,
+`ExecuteWithParametersAsync`, `ExecuteWithOutcomeAsync`) on the ordinary dispatcher, with the real Agent
+executor, when the runner has a nonzero abandon grace. The blanket `foreach.sequence.entry` refusal is
+replaced by entry rules in `WorkflowValidator.ExecutionRefusal(definition, entry, grace)`: refused by name
+for no or zero grace, controlled runs (which includes every `LocalWorkflowRuntime` and Studio run),
+checkpoint and resume, child workflow runs, a parent that pins a child carrying the marker, and every
+internal proof entry. Publishing (`WorkflowRevision.Create`) and the Agent executor and MCP broker no longer
+refuse. One run-wide 1+N charge pool (failed charges not refunded, two runs never share a pool); a failing
+pass k means pass k+1 never starts; a cancel honored within the grace is `run.cancelled`; past the grace the
+item is abandoned and the run ends `run.outcome-unknown` with `RevokeUnstarted` deliberately not called, and
+reconciliation reports `UnresolvedWork` (File and SQLite reopen tested for complete, fail, cancel and
+abandon). Limits: top-level only; one linear Sequence of 2 to 4 outputs; Agent (no tools), Reverse and
+Uppercase routes only; the grace is an internal runner setting, so no public host can run it yet and
+`LocalWorkflowRuntime` refuses it; no Studio authoring or per-pass playback (increment 3); no checkpoint,
+pause, MCP, approval, Wait or Fork routes. **Rollback hazard (release note):** a stored or published
+definition now carries `forEach` in its snapshot and run history; a strict older reader fails on the
+member (a File or SQLite hash mismatch, and a strict older `List()` throws), and run history of a marked
+run shows pass-scoped Sequence events an older reader refuses (`foreach.sequence.pass-scoped-evidence`).
+Do not roll a host back across marked workflows or runs.
+Increment 3 (Studio) is not started.
 
 **Progress:** ordinary execution and the private iterator proof now share the
 same serialized event writer for event construction, accepted sequence

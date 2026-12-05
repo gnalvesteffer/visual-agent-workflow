@@ -151,6 +151,9 @@ public sealed class LocalWorkflowRuntime(IWorkflowRunStore journal, ILogger<Loca
         ArgumentNullException.ThrowIfNull(revision);
         ArgumentNullException.ThrowIfNull(input);
         if (input.Length > 16_384) throw new ArgumentException("Input exceeds 16,384 characters.", nameof(input));
+        // Decision 0070 (inline Sequence in For Each): every service run is controlled (pause, step, breakpoints), which the narrow slice does not
+        // support, so refuse by name before anything is admitted or written.
+        WorkflowValidator.ThrowIfExecutionRefused(revision.Definition, ForEachSequenceEntry.Controlled, sequenceDrainOptions?.AbandonGrace);
         var resolved = WorkflowParameters.Resolve(revision.Definition, parameters);
         // An over-bound wait is rejected at admission, never clamped (Decision 0081).
         if (waitOptions.Check(revision.Definition) is { IsEmpty: false } waitIssues)

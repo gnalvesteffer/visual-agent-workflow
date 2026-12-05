@@ -53,13 +53,12 @@ public sealed record WorkflowRevision
     }
 
     /// <summary>
-    /// Publishes a new revision. A marked inline For Each Sequence is valid to edit and save but refused here until the runtime increment ships;
-    /// <see cref="Rehydrate"/> still reads a stored marked revision so history is never unreadable, and every run entry refuses it separately.
+    /// Publishes a new revision. A marked inline For Each Sequence is valid to publish; whether a run entry may run it (ordinary top-level entry,
+    /// nonzero abandon grace) is decided at the run entry (<see cref="WorkflowValidator.ExecutionRefusal"/>), because a revision does not know its host.
     /// </summary>
     public static WorkflowRevision Create(WorkflowDefinition definition, string author, Guid? parentRevisionId = null)
     {
         ArgumentNullException.ThrowIfNull(definition);
-        WorkflowValidator.ThrowIfExecutionRefused(definition);
         return new(definition, author, parentRevisionId);
     }
 

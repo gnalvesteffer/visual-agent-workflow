@@ -3,9 +3,9 @@ using System.Collections.Immutable;
 namespace VisualAgentWorkflow.Core;
 
 /// <summary>
-/// Decision 0070, inline Sequence in For Each, increment 1: the persisted marker (<see cref="NodeDefinition.ForEach"/>) and the
-/// marker-keyed validation carve-out. A marked For Each admits exactly one body-local Sequence barrier. This increment is persisted shape
-/// and validation only: nothing in this build executes a marked definition, and <see cref="ExecutionRefusal"/> names the refusal.
+/// Decision 0070, inline Sequence in For Each: the persisted marker (<see cref="NodeDefinition.ForEach"/>), the marker-keyed validation
+/// carve-out (increment 1) and the run-entry rules (increment 2). A marked For Each admits exactly one body-local Sequence barrier.
+/// <see cref="ExecutionRefusal"/> names which entries may run it: only the ordinary top-level runner entry with a nonzero abandon grace.
 /// </summary>
 internal static class ForEachBodySequence
 {
@@ -17,9 +17,7 @@ internal static class ForEachBodySequence
     public const string ShapeCode = "foreach.sequence.shape";
     public const string EntryCode = "foreach.sequence.entry";
 
-    /// <summary>Refusal text for a marked definition at publish and run entries until the runtime increment ships.</summary>
-    public const string NotEnabledMessage =
-        "An inline Sequence in a For Each body (forEach.bodySequence) is not enabled in this build: the marker is accepted for editing and saving, but a definition that carries it cannot be published or run. Put the per-item work in a pinned child workflow to run it.";
+    private const string PinnedChildAdvice = " Put the per-item work in a pinned child workflow to run it elsewhere.";
 
     /// <summary>Total body passes one run may charge, shared by every iterator and pinned child (Decision 0070 pool).</summary>
     public const int PassPool = WorkflowLoopLimits.MaximumTotalBodyPassesPerRun;
@@ -39,11 +37,39 @@ internal static class ForEachBodySequence
     /// <summary>True when the static bound items x (1 + outputs) cannot be charged to <paramref name="pool"/> in one run.</summary>
     public static bool ExceedsPool(int maximumItems, int outputs, int pool) => (long)maximumItems * (1 + outputs) > pool;
 
-    /// <summary>The run-time refusal for a definition carrying the marker, or null. Every publish and run entry applies it.</summary>
-    public static ValidationIssue? ExecutionRefusal(WorkflowDefinition definition)
+    /// <summary>Whether this definition, or a pinned child workflow embedded in it, carries the persisted member.</summary>
+    public static bool CarriesMemberDeep(WorkflowDefinition definition) => CarriesMemberDeep(definition, 0);
+
+    private static bool CarriesMemberDeep(WorkflowDefinition definition, int depth) =>
+        CarriesMember(definition) || depth < 16 && definition.Nodes.Values.Any(node =>
+            node?.WorkflowCall?.Definition is { } child && CarriesMemberDeep(child, depth + 1));
+
+    /// <summary>
+    /// The run-time refusal for a definition carrying the marker, or null when this entry may run it. Only
+    /// <see cref="ForEachSequenceEntry.Ordinary"/> with a nonzero <paramref name="abandonGrace"/> runs a marked definition; every other
+    /// entry is refused with its own named reason (Decision 0070, increment 2 entry rules).
+    /// </summary>
+    public static ValidationIssue? ExecutionRefusal(WorkflowDefinition definition, ForEachSequenceEntry entry, TimeSpan? abandonGrace)
     {
+        // A pinned child that carries the marker cannot run: child runs never inherit the grace, and the parent would already be running.
+        var (callId, _) = definition.Nodes.FirstOrDefault(pair => pair.Value?.WorkflowCall?.Definition is { } child && CarriesMemberDeep(child));
+        if (callId is not null)
+            return new(EntryCode, $"nodes.{callId}.workflowCall",
+                "A pinned child workflow with an inline For Each Sequence (forEach.bodySequence) cannot run: child runs do not inherit the abandon grace." + PinnedChildAdvice);
         var (nodeId, _) = definition.Nodes.FirstOrDefault(pair => pair.Value?.ForEach is not null);
-        return nodeId is null ? null : new(EntryCode, $"nodes.{nodeId}.forEach", NotEnabledMessage);
+        if (nodeId is null) return null;
+        var path = $"nodes.{nodeId}.forEach";
+        var reason = entry switch
+        {
+            ForEachSequenceEntry.Controlled => "controlled runs (pause, step, breakpoints) are not supported for an inline For Each Sequence",
+            ForEachSequenceEntry.Checkpoint => "checkpoint runs are not supported for an inline For Each Sequence",
+            ForEachSequenceEntry.Resume => "resuming a run is not supported for an inline For Each Sequence",
+            ForEachSequenceEntry.ChildCall => "a child workflow run cannot run an inline For Each Sequence: child runs do not inherit the abandon grace",
+            ForEachSequenceEntry.Nested => "only a top-level run on the ordinary dispatcher can run an inline For Each Sequence",
+            _ => abandonGrace is { } grace && grace > TimeSpan.Zero ? null : "a nonzero abandon grace is required to run an inline For Each Sequence (a hung executor would otherwise hang the run)"
+        };
+        return reason is null ? null : new(EntryCode, path, $"{char.ToUpperInvariant(reason[0])}{reason[1..]}." +
+            (entry == ForEachSequenceEntry.Ordinary ? "" : PinnedChildAdvice));
     }
 
     /// <summary>Member checks that hold on every schema: the value, the node type and the schema family.</summary>
@@ -118,4 +144,21 @@ internal static class ForEachBodySequence
             }
         }
     }
+}
+
+/// <summary>The kind of run entry asking to run a definition that carries the inline For Each Sequence marker (Decision 0070).</summary>
+public enum ForEachSequenceEntry
+{
+    /// <summary>The public ordinary runner entry at the top level of a run. The only entry that may run a marked definition, and only with a nonzero abandon grace.</summary>
+    Ordinary,
+    /// <summary>A controlled run (gate, pause, step), including the local workflow runtime service.</summary>
+    Controlled,
+    /// <summary>A checkpointed run.</summary>
+    Checkpoint,
+    /// <summary>A resumed run.</summary>
+    Resume,
+    /// <summary>A pinned child workflow run started by a Workflow Call.</summary>
+    ChildCall,
+    /// <summary>Anything else: a nested activation frame or an internal proof entry.</summary>
+    Nested
 }
