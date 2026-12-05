@@ -344,7 +344,7 @@ public sealed class ShapedJsonObjectMakeNestedTests
     [Fact]
     public void The_reader_registry_is_unchanged_and_the_nested_make_uses_only_existing_members()
     {
-        Assert.Equal(["shaped-json-output", "shaped-json-function-ports", "shaped-json-array-fields", "shaped-json-nested-fields", "shaped-json-array-of-objects", "for-each", "object-make-node", "object-make-shape"],
+        Assert.Equal(["shaped-json-output", "shaped-json-function-ports", "shaped-json-array-fields", "shaped-json-nested-fields", "shaped-json-array-of-objects", "for-each", "object-make-node", "object-make-shape", "latent-wait"],
             ReaderFeatureRegistry.Default.Features.Select(feature => feature.Id).ToArray());
         var text = WorkflowJson.Serialize(NestedGraph());
         var make = System.Text.Json.Nodes.JsonNode.Parse(text)!["nodes"]!["make"]!.AsObject();

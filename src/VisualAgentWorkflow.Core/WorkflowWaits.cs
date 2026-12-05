@@ -8,7 +8,24 @@ namespace VisualAgentWorkflow.Core;
 /// absolute deadline, and the value is a bounded count of milliseconds measured on a monotonic clock by the host.
 /// </summary>
 public sealed record WaitConfiguration(
-    [property: JsonPropertyName("durationMilliseconds")] long DurationMilliseconds);
+    [property: JsonPropertyName("durationMilliseconds")] long DurationMilliseconds)
+{
+    /// <summary>
+    /// Opt-in execution mode (Decision 0081, 2026-12-05). Omitted from the serialized form when null, which is a serial Wait, so every
+    /// existing definition and hash is unchanged. <see cref="WorkflowWaitModes.Latent"/> is the only well-formed value and is not yet
+    /// executable: the validator rejects it with <c>wait.mode.unavailable</c> until the latent runtime exists. Declared last so no
+    /// earlier member moves.
+    /// </summary>
+    [JsonPropertyName("mode"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Mode { get; init; }
+}
+
+/// <summary>The author-chosen Wait execution modes. Absent means serial.</summary>
+public static class WorkflowWaitModes
+{
+    /// <summary>Sibling Sequence outputs may run during the wait. Declared in the contract; not executable yet.</summary>
+    public const string Latent = "latent";
+}
 
 /// <summary>Fixed, workflow-independent bounds for the Wait node. The host may only tighten them.</summary>
 public static class WorkflowWaitLimits
@@ -114,7 +131,8 @@ public sealed record WorkflowWaitOptions
 /// <param name="Path">Validation-style path from the root definition, for example <c>nodes.call.workflowCall.definition.nodes.pause</c>.</param>
 /// <param name="DurationMilliseconds">The configured duration.</param>
 /// <param name="Executions">Provable upper bound of executions in one run (call bound times the child's own bound), or null when unprovable.</param>
-public sealed record WorkflowWaitOccurrence(string Path, string NodeId, long? DurationMilliseconds, long? Executions, int Depth);
+/// <param name="Mode">The Wait's configured mode member, or null for a serial Wait.</param>
+public sealed record WorkflowWaitOccurrence(string Path, string NodeId, long? DurationMilliseconds, long? Executions, int Depth, string? Mode = null);
 
 /// <summary>A call node whose child definition could not be inspected, so it must be treated as possibly containing a Wait.</summary>
 public sealed record WorkflowWaitUnverifiedChild(string Path, string Reason);
@@ -200,7 +218,7 @@ public static class WorkflowWaitClosure
         foreach (var (id, node) in definition.Nodes.OrderBy(entry => entry.Key, StringComparer.Ordinal))
             if (node?.Type == NodeTypes.Wait)
                 found.Add(new($"{path}nodes.{id}", id, node.Wait?.DurationMilliseconds,
-                    Multiply(multiplier, bounds.GetValueOrDefault(id)), depth));
+                    Multiply(multiplier, bounds.GetValueOrDefault(id)), depth, node.Wait?.Mode));
         // Cheap early exit: no call nodes means nothing to recurse into.
         if (!definition.Nodes.Values.Any(IsCall)) return;
         Interlocked.Increment(ref callWalks);
@@ -396,6 +414,38 @@ public static class WorkflowWaitPlacement
         var outgoing = Outgoing(edges);
         return [.. sequences.Where(id => OutputReach(definition, outgoing, id).Any(reached => Waits(definition.Nodes.GetValueOrDefault(reached))))
             .Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>
+    /// One verdict per Wait node of the definition: whether it sits where a latent Wait could run (Decision 0081, 2026-12-05). A latent Wait is
+    /// eligible only on a linear, top-level Sequence output path, the same set <see cref="WaitsOnLinearSequenceOutputs"/> lifts for serial Waits;
+    /// every other placement carries a named code from <see cref="WorkflowLatentWaitCodes"/>. A missing edge table proves nothing, so every Wait
+    /// is ineligible with <see cref="WorkflowLatentWaitCodes.Unproven"/>. This is a placement predicate only: it does not say a latent Wait can run.
+    /// </summary>
+    public static ImmutableArray<WorkflowLatentWaitVerdict> LatentWaitVerdicts(WorkflowDefinition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        if (definition.Nodes is null) return [];
+        var waits = definition.Nodes.Where(entry => entry.Value?.Type == NodeTypes.Wait).Select(entry => entry.Key).Order(StringComparer.Ordinal).ToArray();
+        if (waits.Length == 0) return [];
+        if (definition.ExecutionConnections is not { } edges)
+            return [.. waits.Select(id => new WorkflowLatentWaitVerdict(id, WorkflowLatentWaitCodes.Unproven))];
+        var outgoing = Outgoing(edges);
+        var lifted = WaitsOnLinearSequenceOutputs(definition, edges);
+        var forkRegion = ReachableFromOpeners(definition, edges, node => node?.Type == NodeTypes.ParallelFork);
+        var loopReach = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var loopId in definition.Nodes.Where(entry => entry.Value?.Type is NodeTypes.Loop or NodeTypes.ForEach).Select(entry => entry.Key))
+            loopReach.UnionWith(LoopBodyNodes(definition, outgoing, loopId));
+        var sequenceReach = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var sequenceId in SequencesWithWaitingOutputs(definition))
+            sequenceReach.UnionWith(OutputReach(definition, outgoing, sequenceId));
+        string? CodeOf(string id) =>
+            forkRegion.Contains(id) ? WorkflowLatentWaitCodes.Fork
+            : loopReach.Contains(id) ? WorkflowLatentWaitCodes.Loop
+            : lifted.Contains(id) ? null
+            : sequenceReach.Contains(id) ? WorkflowLatentWaitCodes.Nested
+            : WorkflowLatentWaitCodes.NotInSequence;
+        return [.. waits.Select(id => new WorkflowLatentWaitVerdict(id, CodeOf(id)))];
     }
 
     /// <summary>True when <paramref name="sequenceNodeId"/> is one of <see cref="SequencesWithWaitingOutputs"/>.</summary>
@@ -599,6 +649,63 @@ public sealed record WorkflowWaitRequest(string NodeId, Guid InvocationId, TimeS
 public interface IWorkflowWaitGate
 {
     ValueTask WaitAsync(WorkflowWaitRequest request, CancellationToken cancellationToken);
+}
+
+/// <summary>Whether one Wait may be latent by placement. <see cref="Code"/> is null when eligible, otherwise one of <see cref="WorkflowLatentWaitCodes"/>.</summary>
+public sealed record WorkflowLatentWaitVerdict(string NodeId, string? Code)
+{
+    public bool Eligible => Code is null;
+}
+
+/// <summary>Stable validation codes for a latent Wait (Decision 0081, 2026-12-05). Placement codes are blocking, never draftable.</summary>
+public static class WorkflowLatentWaitCodes
+{
+    /// <summary>The mode member is not a known mode.</summary>
+    public const string Invalid = "wait.mode.invalid";
+
+    /// <summary>The mode is well formed but latent execution does not exist yet, so the definition cannot be published or run. Draftable.</summary>
+    public const string Unavailable = "wait.mode.unavailable";
+
+    /// <summary>The Wait is on a path that no Sequence output reaches, so there is no sibling work to overlap.</summary>
+    public const string NotInSequence = "wait.mode.placement.not-in-sequence";
+
+    /// <summary>The Wait is inside a Fork/Join branch.</summary>
+    public const string Fork = "wait.mode.placement.fork";
+
+    /// <summary>The Wait is in a Loop or For Each body.</summary>
+    public const string Loop = "wait.mode.placement.loop";
+
+    /// <summary>The Wait is on a Sequence output path that is not linear: a nested region, iterator or Sequence, or a Sequence that is itself in a region.</summary>
+    public const string Nested = "wait.mode.placement.nested";
+
+    /// <summary>The definition has no execution edge table, so no placement can be proven.</summary>
+    public const string Unproven = "wait.mode.placement.unproven";
+}
+
+/// <summary>
+/// Optional trusted capability of an <see cref="IWorkflowExecutionGate"/>: run a latent Wait, letting sibling Sequence outputs execute during
+/// the wait (Decision 0081, 2026-12-05). It is separate from <see cref="IWorkflowWaitGate"/> so a host opts in explicitly and a gate that lacks it
+/// fails closed: <see cref="WorkflowLatentWaits.CanRun"/> is false for a definition that contains a latent Wait. No host implements it yet, and the
+/// validator rejects a latent Wait, so this increment only fixes the shape of the opt-in.
+/// </summary>
+public interface IWorkflowLatentWaitGate
+{
+    /// <summary>Host cap on latent waits parked at once in one run. The workflow's own limit is derived from the definition and capped by this value.</summary>
+    int MaximumConcurrentWaits { get; }
+}
+
+/// <summary>Fail-closed helpers for latent Waits.</summary>
+public static class WorkflowLatentWaits
+{
+    /// <summary>True when the definition, or any pinned child it calls, holds a Wait whose mode is <see cref="WorkflowWaitModes.Latent"/>.</summary>
+    public static bool Contains(WorkflowDefinition definition) =>
+        WorkflowWaitClosure.Analyze(definition).Waits.Any(wait => string.Equals(wait.Mode, WorkflowWaitModes.Latent, StringComparison.Ordinal));
+
+    /// <summary>True only when the gate implements <see cref="IWorkflowLatentWaitGate"/>. A null or ordinary wait gate does not.</summary>
+    public static bool IsSupportedBy(object? gate) => gate is IWorkflowLatentWaitGate;
+
+    /// <summary>Whether a host with this gate may start the definition: always when it has no latent Wait, otherwise only with a latent-capable gate.</summary>
+    public static bool CanRun(WorkflowDefinition definition, object? gate) => !Contains(definition) || IsSupportedBy(gate);
 }
 
 /// <summary>A workflow's waits exceed a host-owned bound. The definition is rejected, never clamped.</summary>

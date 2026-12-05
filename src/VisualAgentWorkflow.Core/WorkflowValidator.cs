@@ -659,7 +659,15 @@ public static class WorkflowValidator
                         $"A wait requires a duration of {WorkflowWaitLimits.MinimumDurationMilliseconds} to {WorkflowWaitLimits.MaximumDurationMilliseconds} milliseconds (24 hours). It is rejected, never clamped.");
             }
             else if (node.Wait is not null)
-                Error("wait.unexpected", $"nodes.{id}.wait", "Only wait nodes may declare a wait duration.");
+                Error("wait.unexpected", $"nodes.{id}.wait", "Only wait nodes may declare a wait duration or mode.");
+            if (node.Type == NodeTypes.Wait && node.Wait?.Mode is { } waitMode)
+            {
+                // Decision 0081 (2026-12-05), increment 1: the member is part of the contract but nothing may run latent yet.
+                if (!string.Equals(waitMode, WorkflowWaitModes.Latent, StringComparison.Ordinal))
+                    Error(WorkflowLatentWaitCodes.Invalid, $"nodes.{id}.wait.mode", "The only wait mode is \"latent\"; omit the member for a serial wait.");
+                else
+                    Error(WorkflowLatentWaitCodes.Unavailable, $"nodes.{id}.wait.mode", "Latent waits are declared but not executable yet, so this definition cannot be published or run. Remove the mode member for a serial wait.");
+            }
             if (node.Type == NodeTypes.Condition)
             {
                 if (node.Condition is not { } condition || condition.Operator is not ("equals" or "contains" or "starts-with" or "is-empty") ||
@@ -847,6 +855,11 @@ public static class WorkflowValidator
         foreach (var waitId in WorkflowWaitPlacement.NodesInsideRegions(definition))
             Error("wait.placement", $"nodes.{waitId}",
                 "A wait is legal only on a top-level execution path, a sequential Loop or For Each body, or a linear Sequence output path (whose Sequence then runs its outputs one at a time); not inside a Fork/Join branch or a region nested in a Sequence output. Put the wait before the Sequence or Fork, or put the waiting work in a pinned child workflow that a top-level path calls (a waiting call inside a Fork branch is also rejected).");
+
+        foreach (var verdict in WorkflowWaitPlacement.LatentWaitVerdicts(definition))
+            if (!verdict.Eligible && definition.Nodes[verdict.NodeId].Wait?.Mode == WorkflowWaitModes.Latent)
+                Error(verdict.Code!, $"nodes.{verdict.NodeId}.wait.mode",
+                    "A latent wait is legal only on a linear, top-level Sequence output path (not a Fork branch, a Loop or For Each body, a nested region, or a path no Sequence output reaches).");
 
         // A call whose pinned child (at any depth) contains a Wait holds a wait slot while the call runs, so it follows the Wait rule.
         foreach (var callId in WorkflowWaitPlacement.WaitingCallsInsideRegions(definition))

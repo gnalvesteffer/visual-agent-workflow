@@ -78,7 +78,7 @@ public sealed class ShapedJsonObjectMakeNestedPersistenceTests
         var required = WorkflowRequiredFeatures.Of(package);
         Assert.Contains("object-make-node", required);
         Assert.Contains("object-make-shape", required);
-        Assert.Equal(["shaped-json-output", "shaped-json-function-ports", "shaped-json-array-fields", "shaped-json-nested-fields", "shaped-json-array-of-objects", "for-each", "object-make-node", "object-make-shape"],
+        Assert.Equal(["shaped-json-output", "shaped-json-function-ports", "shaped-json-array-fields", "shaped-json-nested-fields", "shaped-json-array-of-objects", "for-each", "object-make-node", "object-make-shape", "latent-wait"],
             ReaderFeatureRegistry.Default.Features.Select(feature => feature.Id).ToArray());
         Assert.Empty(WorkflowRunDependencyClosure.Create(original).Dependencies);
 
