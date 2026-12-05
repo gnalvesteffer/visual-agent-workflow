@@ -3174,7 +3174,7 @@ public sealed class SequenceProductionRunnerTests
     private static bool HasSequenceLineage(ExecutionEvent executionEvent) =>
         executionEvent.Data?.Contains("sequenceLineage", StringComparison.Ordinal) == true;
 
-    private static WorkflowDefinition PersistedSequenceDefinition()
+    internal static WorkflowDefinition PersistedSequenceDefinition()
     {
         var nodes = ImmutableSortedDictionary<string, NodeDefinition>.Empty.WithComparers(StringComparer.Ordinal)
             .Add("input", new(NodeTypes.Input, "1.0.0"))

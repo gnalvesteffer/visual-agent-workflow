@@ -603,6 +603,11 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
                 : default;
             GraphMessage? output = null;
             GraphMessage? activationBreakOutput = null;
+            if (ForceSegmentedRunLoop || HasLatentWait(revision.Definition))
+                // Decision 0081 increment 2: a SEPARATE segment loop, selected only by a latent Wait (or the test seam). The
+                // post-loop invariants below stay one shared copy that runs once after the final segment.
+                (output, activationBreakOutput) = await ConsumeSegmentsAsync(run, observationCts.Token, cancellationToken);
+            else
             await foreach (var evt in run.WatchStreamAsync(observationCts.Token))
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -743,6 +748,49 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
             }
             _ = disposal.ContinueWith(static task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
         }
+    }
+
+    private int segmentedRunLoopEntries;
+
+    /// <summary>Test seam (Decision 0081 increment 2): forces the segmented run loop for a run with no latent Wait.</summary>
+    internal bool ForceSegmentedRunLoop { get; init; }
+
+    /// <summary>How many times this runner entered the segmented run loop. Zero unless a latent Wait or the seam selected it.</summary>
+    internal int SegmentedRunLoopEntries => Volatile.Read(ref segmentedRunLoopEntries);
+
+    /// <summary>
+    /// Whether the definition holds a latent Wait. TODO(Decision 0081 increment 1): derive from <c>WaitConfiguration.Mode == "latent"</c>
+    /// once that member exists; until then no definition can author one, so the segmented loop is unreachable in production.
+    /// </summary>
+    internal static bool HasLatentWait(WorkflowDefinition definition) => false;
+
+    /// <summary>
+    /// Consumes the run's event stream as segments. With nothing parked there is exactly one segment, so this is the same
+    /// event handling as the default loop; increment 3 adds parked Waits that start further segments. It returns the
+    /// selected outputs and leaves every post-stream invariant to the caller, which runs them once after the final segment.
+    /// </summary>
+    private async Task<(GraphMessage? Output, GraphMessage? ActivationBreakOutput)> ConsumeSegmentsAsync(
+        StreamingRun run, CancellationToken observationToken, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref segmentedRunLoopEntries);
+        GraphMessage? output = null;
+        GraphMessage? activationBreakOutput = null;
+        await foreach (var evt in run.WatchStreamAsync(observationToken))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (evt is WorkflowErrorEvent error)
+                throw new InvalidOperationException("Agent Framework execution failed.", error.Exception);
+            if (evt is ExecutorFailedEvent failed)
+                throw new InvalidOperationException($"Executor {failed.ExecutorId} failed.", failed.Data);
+            if (evt is WorkflowOutputEvent result && result.Data is GraphMessage message)
+            {
+                if (message.ActivationBreakRequest is not null)
+                    activationBreakOutput = message;
+                else if (activationBreakOutput is null)
+                    output = message;
+            }
+        }
+        return (output, activationBreakOutput);
     }
 
     private static async Task CancelStreamingRunAsync(StreamingRun run)

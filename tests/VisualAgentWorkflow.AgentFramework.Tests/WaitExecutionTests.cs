@@ -26,7 +26,7 @@ public sealed class WaitExecutionTests : IDisposable
     private static NodeDefinition Wait(long milliseconds) => new(NodeTypes.Wait, "1.0.0") { Wait = new(milliseconds) };
 
     /// <summary>Input -> wait1 -> ... -> output, the input text reaching the output by a data edge.</summary>
-    private static WorkflowDefinition WaitWorkflow(params long[] durations)
+    internal static WorkflowDefinition WaitWorkflow(params long[] durations)
     {
         var nodes = ImmutableSortedDictionary.CreateBuilder<string, NodeDefinition>(StringComparer.Ordinal);
         nodes["input"] = new(NodeTypes.Input, "1.0.0");

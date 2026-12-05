@@ -15,7 +15,7 @@ namespace VisualAgentWorkflow.AgentFramework.Tests;
 /// </summary>
 public sealed class SequencePassAbandonAndPauseTests : IDisposable
 {
-    private const string PassScope = "each/1";
+    internal const string PassScope = "each/1";
     private readonly string directory = Path.Combine(Path.GetTempPath(), "vaw-seqpass-" + Guid.NewGuid());
     private readonly SemaphoreSlim slot = new(1, 1);
 
@@ -32,7 +32,7 @@ public sealed class SequencePassAbandonAndPauseTests : IDisposable
         new(NodeTypes.McpTool, "1.0.0", new ToolBindingRequest(binding, new string('a', 64))) { McpArgumentsJson = "{}" };
 
     /// <summary>input -> Sequence[first, second]; first: tool demo.first -> output; second: tool demo.second -> output.</summary>
-    private static WorkflowDefinition TwoOutputGraph() =>
+    internal static WorkflowDefinition TwoOutputGraph() =>
         new(WorkflowSchemaVersions.UnifiedWorkflowGraph, "sequence-pass-abandon-pause", "input",
             new Dictionary<string, NodeDefinition>
             {
@@ -54,7 +54,7 @@ public sealed class SequencePassAbandonAndPauseTests : IDisposable
         };
 
     /// <summary>Holds each tool until released; optionally ignores cancellation like a token-ignoring executor.</summary>
-    private sealed class HeldBroker(bool honorCancellation) : INodeToolBroker
+    internal sealed class HeldBroker(bool honorCancellation) : INodeToolBroker
     {
         public bool HonorCancellation { get; } = honorCancellation;
         public ConcurrentDictionary<string, TaskCompletionSource<string>> Release { get; } = new();

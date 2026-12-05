@@ -11,7 +11,7 @@ namespace VisualAgentWorkflow.AgentFramework.Tests;
 /// </summary>
 public sealed class ForEachExecutionTests
 {
-    private sealed class RecordingAgent(Func<string, string?>? failOn = null) : IAgentNodeExecutor
+    internal sealed class RecordingAgent(Func<string, string?>? failOn = null) : IAgentNodeExecutor
     {
         public ConcurrentQueue<string> Inputs { get; } = new();
 
@@ -28,7 +28,7 @@ public sealed class ForEachExecutionTests
     }
 
     /// <summary>Input → array literal → For Each → body agent fed by item+index → feedback; completed → Output.</summary>
-    private static WorkflowDefinition Workflow(string elementType, string json, bool outputFromAgent = true)
+    internal static WorkflowDefinition Workflow(string elementType, string json, bool outputFromAgent = true)
     {
         var nodes = new Dictionary<string, NodeDefinition>
         {
@@ -255,7 +255,7 @@ public sealed class ForEachExecutionTests
     }
 
     /// <summary>For Each over [a,b,c]; the body breaks when the item contains "b", otherwise runs the agent.</summary>
-    private static WorkflowDefinition BreakWorkflow()
+    internal static WorkflowDefinition BreakWorkflow()
     {
         var definition = Workflow(WorkflowDataTypes.String, "[\"a\",\"b\",\"c\"]", outputFromAgent: false);
         return definition with
