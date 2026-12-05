@@ -10,6 +10,8 @@
     [Parameter] public ImmutableArray<JsonObjectFieldShape> Fields { get; set; } = [];
     [Parameter] public bool ReadOnly { get; set; }
     [Parameter] public bool Disabled { get; set; }
+    /// <summary>Offer the Object kind. A Make object node assembles scalar and scalar-array fields only, so it turns this off.</summary>
+    [Parameter] public bool AllowObject { get; set; } = true;
     /// <summary>Offer the List of objects kind. Only a workflow Input can author one; a function port's shape cannot hold an element shape.</summary>
     [Parameter] public bool AllowObjectList { get; set; }
     [Parameter] public string EmptyHelp { get; set; } = "No shape: any valid JSON is accepted. Declare fields to accept only a closed object and read its fields with Get object field.";

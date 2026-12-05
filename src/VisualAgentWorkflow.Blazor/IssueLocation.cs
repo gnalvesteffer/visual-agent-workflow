@@ -22,8 +22,14 @@ public static partial class IssueLocation
         var name = Name(id, node, layout);
         var siblings = definition.Nodes.Where(pair => pair.Value is not null && Name(pair.Key, pair.Value, layout) == name).Select(pair => pair.Key).Order(StringComparer.Ordinal).ToArray();
         if (siblings.Length > 1) name = $"{name} {Array.IndexOf(siblings, id) + 1} of {siblings.Length}";
-        return dot < 0 ? name : $"{name} · {rest[(dot + 1)..]}";
+        return dot < 0 ? name : $"{name} · {Member(node, rest[(dot + 1)..])}";
     }
+
+    /// <summary>A Make object pin is keyed by a generated field ID; the author knows it by its display name.</summary>
+    private static string Member(NodeDefinition node, string member) =>
+        node.Type == NodeTypes.ObjectMake && member.StartsWith("inputs.", StringComparison.Ordinal) &&
+        JsonObjectShapes.Find(node.ObjectMake, member["inputs.".Length..]) is { Name: { Length: > 0 } fieldName } && !string.IsNullOrWhiteSpace(fieldName)
+            ? $"pin {fieldName.Trim()}" : member;
 
     private static string Name(string id, NodeDefinition node, WorkflowLayout? layout) =>
         layout?.Nodes.GetValueOrDefault(id)?.Label is { Length: > 0 } label && !string.IsNullOrWhiteSpace(label) ? label : WorkflowGraphCanvas.FriendlyName(node);

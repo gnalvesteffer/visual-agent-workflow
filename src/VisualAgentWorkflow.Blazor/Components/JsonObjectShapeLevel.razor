@@ -33,7 +33,7 @@
                             @onchange="args => Owner.ChangeKind(path, shapeField, args.Value?.ToString() ?? string.Empty)" disabled="@(!editable)">
                         <option value="string">Text</option><option value="integer">Integer</option><option value="number">Number</option><option value="boolean">Boolean</option>
                         <option value="@JsonObjectFieldKinds.List">List</option>
-                        @if (IsRoot || shapeField.Type == JsonObjectFieldKinds.Object)
+                        @if ((IsRoot && Owner.AllowObject) || shapeField.Type == JsonObjectFieldKinds.Object)
                         { <option value="@JsonObjectFieldKinds.Object">Object</option> }
                         @if ((IsRoot && Owner.AllowObjectList) || JsonObjectShapes.IsObjectListField(shapeField))
                         { <option value="@JsonObjectFieldKinds.ObjectList">List of objects</option> }

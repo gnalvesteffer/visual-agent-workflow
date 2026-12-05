@@ -410,6 +410,7 @@ public partial class WorkflowEditor
             ContractEntry(NodeTypes.JsonProject, canAdd),
             ContractEntry(NodeTypes.JsonMerge, canAdd),
             ContractEntry(NodeTypes.ObjectGet, canAdd, "Read one field of a shaped JSON Input by its stable field ID. Wire it to the Input, then pick the field in the inspector."),
+            ContractEntry(NodeTypes.ObjectMake, canAdd, "Build one closed JSON object from typed values. Declare text, number, Boolean or list fields in the inspector; each field becomes an input pin. Wire it to a Get object field or a shaped Output."),
             ContractEntry(NodeTypes.Approval, canAdd),
             ContractEntry(NodeTypes.WorkflowInterfaceCall, canAdd, "Call one typed operation from a pinned workflow interface implementation."),
             ContractEntry(NodeTypes.Condition, canAdd),
