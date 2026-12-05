@@ -115,7 +115,7 @@ public static class JsonObjectShapes
     public const string MakePinShapeCode = "object.make.pin.shape";
     /// <summary>A required field's input pin has no wire; a draftable state that is never publishable.</summary>
     public const string MakeMissingPinCode = "object.make.pin.missing";
-    /// <summary>A function body declared a make node; make is a workflow-graph node.</summary>
+    /// <summary>A function-body make declared a nested object or list-of-objects field; bodies make only scalar and scalar-array fields.</summary>
     public const string MakeFunctionCode = "function.object.make.unsupported";
 
     /// <summary>
@@ -500,12 +500,21 @@ public static class JsonObjectShapes
         call.GraphFunction?.Definition?.Inputs is { } inputs && inputs.TryGetValue(portId, out var port) &&
         port is { DataType: WorkflowDataTypes.Json, Shape: { } shape } && Validate(shape) is null && !ContainsElementShape(shape) ? shape : null;
 
-    /// <summary>The shape guaranteed on a pin inside a function body: only a FunctionInput whose declared port is a shaped json port.</summary>
-    public static JsonObjectShape? SourceShape(GraphFunctionDefinition function, PortReference source) =>
-        source.PortId == "out" && function.Nodes is not null && function.Inputs is not null &&
-        function.Nodes.TryGetValue(source.NodeId, out var node) && node is { Type: NodeTypes.FunctionInput, FunctionPortId: { } portId } &&
-        function.Inputs.TryGetValue(portId, out var port) && port is { DataType: WorkflowDataTypes.Json, Shape: { } shape } &&
-        Validate(shape) is null && !ContainsElementShape(shape) && (node.OutputDataType ?? port.DataType) == WorkflowDataTypes.Json ? shape : null;
+    /// <summary>
+    /// The shape guaranteed on a pin inside a function body: a FunctionInput whose declared port is a shaped json port, or a make node whose
+    /// well-formed shape holds only scalar and scalar-array fields (function ports declare no nested objects or element shapes, so a body make
+    /// that declares them guarantees nothing here and is refused by the body validator).
+    /// </summary>
+    public static JsonObjectShape? SourceShape(GraphFunctionDefinition function, PortReference source)
+    {
+        if (source.PortId != "out" || function.Nodes is null || function.Inputs is null ||
+            !function.Nodes.TryGetValue(source.NodeId, out var node) || node is null) return null;
+        if (node.Type == NodeTypes.ObjectMake)
+            return node.ObjectMake is { } made && CheckMakeShape(made) is null && !made.Fields.Any(field => IsObjectField(field) || IsObjectListField(field)) ? made : null;
+        return node is { Type: NodeTypes.FunctionInput, FunctionPortId: { } portId } &&
+               function.Inputs.TryGetValue(portId, out var port) && port is { DataType: WorkflowDataTypes.Json, Shape: { } shape } &&
+               Validate(shape) is null && !ContainsElementShape(shape) && (node.OutputDataType ?? port.DataType) == WorkflowDataTypes.Json ? shape : null;
+    }
 
     /// <summary>The shape of the only Output, and only when it is json; hand-edited children with several Outputs or a non-json Output yield none.</summary>
     private static JsonObjectShape? SingleJsonOutputShape(IEnumerable<NodeDefinition?> nodes)
