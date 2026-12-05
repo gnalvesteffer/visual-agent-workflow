@@ -500,14 +500,16 @@
 .vaw-function-interface .vaw-layout-columns { margin-block-start: 1rem; }
 .vaw-function-interface .vaw-layout-columns > section { min-inline-size: 0; border: 1px solid var(--vaw-color-border); border-radius: .35rem; padding: 1rem; }
 .vaw-function-interface h3 { margin-block: 0 .7rem; font-size: .95rem; }
-.vaw-function-port, .vaw-function-add-port { display: grid; grid-template-columns: minmax(8rem, 1fr) auto auto; gap: .6rem; align-items: end; padding-block: .5rem; border-block-start: 1px solid var(--vaw-color-border); }
+.vaw-function-port, .vaw-function-add-port { display: flex; flex-wrap: wrap; gap: .6rem; align-items: end; padding-block: .5rem; border-block-start: 1px solid var(--vaw-color-border); }
+/* Fields wrap beneath each other when the interface column is narrow instead of pushing Remove or Add past the section edge. */
+.vaw-function-port > label, .vaw-function-add-port > label { flex: 1 1 8rem; min-inline-size: 0; }
 .vaw-function-port-group { border-block-start: 1px solid var(--vaw-color-border); }
 .vaw-function-port-group > .vaw-function-port { border-block-start: 0; }
 .vaw-function-port-group > .vaw-object-shape { margin-block: .25rem .75rem; }
 .vaw-function-port > label:has(select), .vaw-function-add-port > label:has(select) { min-inline-size: 7.5rem; }
 .vaw-function-port > span { padding-block: .7rem; color: var(--vaw-color-muted); font-size: .8125rem; }
 .vaw-function-port label input, .vaw-function-add-port :where(input, select) { margin-block-start: .25rem; }
-.vaw-function-add-port { grid-template-columns: repeat(3, minmax(5rem, 1fr)) auto; margin-block-start: .75rem; padding-block-start: 1rem; }
+.vaw-function-add-port { margin-block-start: .75rem; padding-block-start: 1rem; }
 .vaw-function-editor .vaw-graph-editor { min-inline-size: 0; }
 .vaw-function-editor .vaw-canvas-workspace { min-block-size: 35rem; }
 .vaw-function-editor .vaw-canvas-viewport { block-size: min(50rem, 70vh); }
@@ -534,8 +536,6 @@
     .vaw-provider-form { grid-template-columns: minmax(0, 1fr); padding-inline: 1.1rem; }
     .vaw-function-metadata { grid-template-columns: minmax(0, 1fr); }
     .vaw-function-editor { padding-inline: 1.1rem; }
-    .vaw-function-add-port { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .vaw-function-port { grid-template-columns: minmax(0, 1fr) auto; }
     .vaw-provider-form-wide { grid-column: auto; }
     .vaw-provider-presets, .vaw-provider-tip { margin-inline: 1.1rem; }
     .vaw-provider-presets { padding-inline: 0; }

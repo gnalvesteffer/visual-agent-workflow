@@ -103,7 +103,7 @@
 
     @if (!functionIssues.IsEmpty)
     {
-        <section class="vaw-graph-issues" aria-label="Function validation issues"><h3>Resolve these issues before saving</h3><ul>@foreach (var issue in functionIssues) { <li><strong title="@($"{issue.Code} · {issue.Path}")">@VisualAgentWorkflow.Blazor.IssueLocation.DescribeFunctionIssue(editor, layout, issue.Path)</strong> · @issue.Message</li> }</ul></section>
+        <section class="vaw-graph-issues" aria-label="Function validation issues"><h3>Resolve these issues before saving</h3><ul>@foreach (var issue in functionIssues) { <li><strong title="@($"{issue.Code} · {issue.Path}")">@VisualAgentWorkflow.Blazor.IssueLocation.DescribeFunctionIssue(editor, layout, issue.Path)</strong> · @VisualAgentWorkflow.Blazor.IssueLocation.DescribeFunctionIssueMessage(editor, issue.Path, issue.Message)</li> }</ul></section>
     }
     @if (error is not null) { <p class="vaw-error" role="alert">@error</p> }
     <p class="vaw-provider-form-note">Saving adds an immutable versioned graph function directly to this project. Workflows embedding older snapshots remain unchanged.</p>

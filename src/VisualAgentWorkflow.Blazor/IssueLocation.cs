@@ -34,6 +34,20 @@ public static partial class IssueLocation
     public static string DescribeFunctionIssue(WorkflowDefinition draft, WorkflowLayout? layout, string path) =>
         path.StartsWith(FunctionDefinitionPrefix + NodesPrefix, StringComparison.Ordinal) ? Describe(draft, layout, path[FunctionDefinitionPrefix.Length..]) : path;
 
+    /// <summary>
+    /// A validator message for a Make object pin quotes the generated field ID (<c>'field-1a2b'</c>); the author knows the field by its display name,
+    /// so the quoted ID is replaced with it. Messages for any other path are returned unchanged.
+    /// </summary>
+    public static string DescribeFunctionIssueMessage(WorkflowDefinition draft, string path, string message)
+    {
+        const string nodes = FunctionDefinitionPrefix + NodesPrefix;
+        if (!path.StartsWith(nodes, StringComparison.Ordinal)) return message;
+        var parts = path[nodes.Length..].Split('.');
+        if (parts.Length < 3 || parts[1] != "inputs" || draft.Nodes is null || !draft.Nodes.TryGetValue(parts[0], out var node) || node is null || node.Type != NodeTypes.ObjectMake) return message;
+        return JsonObjectShapes.Find(node.ObjectMake, parts[2]) is { Name: { Length: > 0 } name } && !string.IsNullOrWhiteSpace(name)
+            ? message.Replace($"'{parts[2]}'", $"'{name.Trim()}'", StringComparison.Ordinal) : message;
+    }
+
     /// <summary>A Make object pin is keyed by a generated field ID; the author knows it by its display name.</summary>
     private static string Member(NodeDefinition node, string member) =>
         node.Type == NodeTypes.ObjectMake && member.StartsWith("inputs.", StringComparison.Ordinal) &&

@@ -96,4 +96,20 @@ public sealed class FunctionBodyMakeEditorRenderingTests
         Assert.Equal("Make object · pin Quantity", IssueLocation.DescribeFunctionIssue(draft, null, issue.Path));
         Assert.Equal("graphFunction.definition.outputs.person", IssueLocation.DescribeFunctionIssue(draft, null, "graphFunction.definition.outputs.person"));
     }
+    [Fact]
+    public void A_function_problem_message_names_the_make_field_by_its_display_name_not_the_generated_id()
+    {
+        var function = Function(wireQty: false);
+        var issue = Assert.Single(GraphFunctionJson.Validate(function, allowNumber: true, allowNumberAdd: true, allowPrimitiveArrays: true, allowJsonArrays: true, allowJsonPorts: true),
+            candidate => candidate.Code == "object.make.pin.missing");
+        var draft = new WorkflowDefinition(WorkflowSchemaVersions.PureGraphFunctions, "function-editor", "make", function.Nodes, function.Connections);
+        var generated = issue.Path[(issue.Path.LastIndexOf('.') + 1)..];
+        Assert.Contains(generated, issue.Message, StringComparison.Ordinal);
+
+        var message = IssueLocation.DescribeFunctionIssueMessage(draft, issue.Path, issue.Message);
+
+        Assert.DoesNotContain(generated, message, StringComparison.Ordinal);
+        Assert.Contains("'Quantity'", message, StringComparison.Ordinal);
+        Assert.Equal("The required field is unaffected", IssueLocation.DescribeFunctionIssueMessage(draft, "graphFunction.definition.outputs.person", "The required field is unaffected"));
+    }
 }

@@ -341,6 +341,7 @@
 .vaw-project-tree-icon { font-family: var(--vaw-font-mono, ui-monospace, monospace); }
 .vaw-project-tree-legend { display: none; }
 .vaw-folder-workflow-editor { min-inline-size: 0; overflow: hidden; }
+.vaw-source-project .vaw-folder-workflow-editor:has(> .vaw-function-editor) { overflow: auto; }
 .vaw-folder-workflow-editor > .vaw-settings-section-heading { min-block-size: 2.75rem; margin: 0; padding: .45rem .7rem; border-block-end: 1px solid var(--vaw-color-border); background: var(--vaw-color-surface); }
 .vaw-folder-workflow-editor > .vaw-settings-section-heading h2 { margin: 0; font-size: .9rem; }
 .vaw-folder-workflow-editor > .vaw-settings-section-heading p { display: none; }

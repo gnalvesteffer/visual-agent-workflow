@@ -45,6 +45,23 @@ public sealed partial class StudioResponsiveLayoutCssTests
     }
 
     [Fact]
+    public void The_project_folder_function_editor_scrolls_inside_its_clipped_editor_host()
+    {
+        // The host clips overflow and the project IDE wrapper that once made the function editor scroll no longer exists, so a live
+        // rule must hand the host a scroll container; otherwise the mouse wheel cannot reach the canvas below the interface section.
+        Assert.Matches(new Regex(@"\.vaw-folder-workflow-editor:has\(> \.vaw-function-editor\)\s*\{[^}]*overflow:\s*auto", RegexOptions.None, TimeSpan.FromSeconds(2)), Polish);
+    }
+
+    [Fact]
+    public void Function_interface_port_rows_wrap_instead_of_overflowing_a_narrow_section()
+    {
+        // At 1024 px the two interface sections are about 15 rem wide; a fixed three-track grid pushed Remove and Add past the section edge.
+        var css = File.ReadAllText(Path.Combine(StudioRoot, "wwwroot", "studio.css"));
+
+        Assert.Matches(new Regex(@"\.vaw-function-port, \.vaw-function-add-port\s*\{[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap", RegexOptions.None, TimeSpan.FromSeconds(2)), css);
+    }
+
+    [Fact]
     public void Splitters_keep_an_eight_pixel_look_with_a_twenty_four_pixel_hit_area()
     {
         var css = File.ReadAllText(Path.Combine(BlazorRoot, "wwwroot", "workflow.css"));

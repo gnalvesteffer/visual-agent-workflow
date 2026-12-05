@@ -128,7 +128,7 @@
 
             @if (!functionIssues.IsEmpty)
             {
-                <section class="vaw-graph-issues" aria-label="Function validation issues"><h3>Resolve these issues before saving</h3><ul>@foreach (var issue in functionIssues) { <li><strong title="@($"{issue.Code} · {issue.Path}")">@VisualAgentWorkflow.Blazor.IssueLocation.DescribeFunctionIssue(editor, layout, issue.Path)</strong> · @issue.Message</li> }</ul></section>
+                <section class="vaw-graph-issues" aria-label="Function validation issues"><h3>Resolve these issues before saving</h3><ul>@foreach (var issue in functionIssues) { <li><strong title="@($"{issue.Code} · {issue.Path}")">@VisualAgentWorkflow.Blazor.IssueLocation.DescribeFunctionIssue(editor, layout, issue.Path)</strong> · @VisualAgentWorkflow.Blazor.IssueLocation.DescribeFunctionIssueMessage(editor, issue.Path, issue.Message)</li> }</ul></section>
             }
             <div class="vaw-provider-form-actions"><button type="button" class="vaw-primary" @onclick="Save" disabled="@(!functionIssues.IsEmpty)">Save immutable function version</button><button type="button" class="vaw-secondary" @onclick="NewFunction">Discard editor changes</button></div>
         </div>
