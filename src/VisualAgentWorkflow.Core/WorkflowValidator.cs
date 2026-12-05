@@ -3278,7 +3278,15 @@ public static class WorkflowValidator
         ForEachSequenceEntry entry = ForEachSequenceEntry.Ordinary, TimeSpan? abandonGrace = null)
     {
         if (ExecutionRefusal(definition, entry, abandonGrace) is { } refusal)
-            throw new ArgumentException($"{refusal.Code} at {refusal.Path}: {refusal.Message}", nameof(definition));
+            throw new WorkflowExecutionRefusedException(refusal, nameof(definition));
+    }
+
+    /// <summary>Throws <see cref="WorkflowExecutionRefusedException"/> naming <c>foreach.sequence.control</c> for pause, step, breakpoints or a paused start on a marked definition.</summary>
+    public static void ThrowIfControlRefused(WorkflowDefinition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        if (ForEachBodySequence.ControlRefusal(definition) is { } refusal)
+            throw new WorkflowExecutionRefusedException(refusal, nameof(definition));
     }
 
     /// <summary>

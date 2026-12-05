@@ -41,12 +41,12 @@ public sealed class ForEachBodySequenceMarkerRefusalTests
         ValueTask Count(ExecutionEvent _) { events++; return ValueTask.CompletedTask; }
         var runner = new WorkflowRunner();
 
-        Assert.Contains(Code, (await Assert.ThrowsAsync<ArgumentException>(() => runner.ExecuteAsync(Guid.NewGuid(), revision, "in", Count))).Message);
+        Assert.Contains(Code, (await Assert.ThrowsAnyAsync<ArgumentException>(() => runner.ExecuteAsync(Guid.NewGuid(), revision, "in", Count))).Message);
         Assert.Contains(Code, (await Assert.ThrowsAnyAsync<ArgumentException>(() => runner.ExecuteWithOutcomeAsync(Guid.NewGuid(), revision, "in", null, Count))).Message);
         // The internal body-local barrier seam and the proof seams share the same funnel and are refused too.
-        Assert.Contains(Code, (await Assert.ThrowsAsync<ArgumentException>(() => runner.ExecuteBodyLocalSequenceBarrierProofAsync(Guid.NewGuid(), revision, "in", Count))).Message);
+        Assert.Contains(Code, (await Assert.ThrowsAnyAsync<ArgumentException>(() => runner.ExecuteBodyLocalSequenceBarrierProofAsync(Guid.NewGuid(), revision, "in", Count))).Message);
         // With a grace the ordinary entry would run it, but the internal proof seams stay refused for a marked definition.
-        Assert.Contains(Code, (await Assert.ThrowsAsync<ArgumentException>(() => new WorkflowRunner() { SequenceAbandonGrace = TimeSpan.FromSeconds(1) }
+        Assert.Contains(Code, (await Assert.ThrowsAnyAsync<ArgumentException>(() => new WorkflowRunner() { SequenceAbandonGrace = TimeSpan.FromSeconds(1) }
             .ExecuteBodyLocalSequenceBarrierProofAsync(Guid.NewGuid(), revision, "in", Count))).Message);
         Assert.Equal(0, events);
     }
@@ -54,7 +54,7 @@ public sealed class ForEachBodySequenceMarkerRefusalTests
     [Fact]
     public void Checkpoint_admission_refuses_a_marked_definition_with_the_named_code_ahead_of_the_allowlist()
     {
-        Assert.Contains(Code, Assert.Throws<ArgumentException>(() => WorkflowRunner.ValidateCheckpointGraph(Marked(), allowLoopCheckpointRecovery: true,
+        Assert.Contains(Code, Assert.ThrowsAny<ArgumentException>(() => WorkflowRunner.ValidateCheckpointGraph(Marked(), allowLoopCheckpointRecovery: true,
             allowForEachCheckpointRecovery: true)).Message);
     }
 
@@ -73,6 +73,8 @@ public sealed class ForEachBodySequenceMarkerRefusalTests
     [Theory]
     [InlineData(ForEachSequenceEntry.Ordinary, null, "nonzero abandon grace")]
     [InlineData(ForEachSequenceEntry.Ordinary, 0, "nonzero abandon grace")]
+    [InlineData(ForEachSequenceEntry.Service, null, "SequenceDrainOptions")]
+    [InlineData(ForEachSequenceEntry.Service, 0, "WorkflowStudio:SequenceAbandonGrace")]
     [InlineData(ForEachSequenceEntry.Controlled, 5, "controlled runs")]
     [InlineData(ForEachSequenceEntry.Checkpoint, 5, "checkpoint runs")]
     [InlineData(ForEachSequenceEntry.Resume, 5, "resuming a run")]
@@ -89,8 +91,12 @@ public sealed class ForEachBodySequenceMarkerRefusalTests
     }
 
     [Fact]
-    public void Only_the_ordinary_entry_with_a_nonzero_grace_may_run_a_marked_definition()
+    public void Only_the_ordinary_and_service_entries_with_a_nonzero_grace_may_run_a_marked_definition()
     {
+        Assert.Null(WorkflowValidator.ExecutionRefusal(Marked(), ForEachSequenceEntry.Service, TimeSpan.FromMilliseconds(1)));
+        Assert.NotNull(WorkflowValidator.ExecutionRefusal(Marked(), ForEachSequenceEntry.Service));
+        Assert.NotNull(WorkflowValidator.ExecutionRefusal(Marked(), ForEachSequenceEntry.Service, TimeSpan.Zero));
+        Assert.NotNull(WorkflowValidator.ExecutionRefusal(Marked(), ForEachSequenceEntry.Controlled, TimeSpan.FromSeconds(5)));
         Assert.Null(WorkflowValidator.ExecutionRefusal(Marked(), ForEachSequenceEntry.Ordinary, TimeSpan.FromMilliseconds(1)));
         Assert.NotNull(WorkflowValidator.ExecutionRefusal(Marked(), ForEachSequenceEntry.Ordinary));
         Assert.NotNull(WorkflowValidator.ExecutionRefusal(Marked(), ForEachSequenceEntry.Ordinary, TimeSpan.Zero));

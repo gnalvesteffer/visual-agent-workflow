@@ -785,6 +785,8 @@ public partial class WorkflowDesigner
         { if (Current(current)) error = "Another editor changed this workflow. Your local edits are preserved. Discard local changes and reload before continuing."; }
         catch (VisualAgentWorkflow.Core.WorkflowAdmissionException admission)
         { if (Current(current)) error = FormatAdmissionError(admission); }
+        catch (VisualAgentWorkflow.Core.WorkflowExecutionRefusedException refusal)
+        { if (Current(current)) error = "Cannot start this run. " + refusal.Issue.Message; }
         catch (Exception exception) when (exception is ArgumentException or System.Text.Json.JsonException)
         { if (Current(current)) error = "Invalid workflow, layout, or JSON. Check the supported workflow and graph limits."; }
         catch

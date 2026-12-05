@@ -423,13 +423,24 @@ item is abandoned and the run ends `run.outcome-unknown` with `RevokeUnstarted` 
 reconciliation reports `UnresolvedWork` (File and SQLite reopen tested for complete, fail, cancel and
 abandon). Limits: top-level only; one linear Sequence of 2 to 4 outputs; Agent (no tools), Reverse and
 Uppercase routes only; the grace is an internal runner setting, so no public host can run it yet and
-`LocalWorkflowRuntime` refuses it; no Studio authoring or per-pass playback (increment 3); no checkpoint,
+`LocalWorkflowRuntime` refused it until increment 2c below; no Studio authoring or per-pass playback (increment 3); no checkpoint,
 pause, MCP, approval, Wait or Fork routes. **Rollback hazard (release note):** a stored or published
 definition now carries `forEach` in its snapshot and run history; a strict older reader fails on the
 member (a File or SQLite hash mismatch, and a strict older `List()` throws), and run history of a marked
 run shows pass-scoped Sequence events an older reader refuses (`foreach.sequence.pass-scoped-evidence`).
 Do not roll a host back across marked workflows or runs.
-Increment 3 (Studio) is not started.
+
+**Inline Sequence in For Each, increment 2c (2026-12-05, service and Studio entry):** `LocalWorkflowRuntime`
+(so Studio and hosted runs) now runs a marked definition through all start paths when the host supplied a
+nonzero `SequenceDrainOptions` abandon grace, via a new `ForEachSequenceEntry.Service` value in the single
+decision point `ExecutionRefusal(definition, entry, grace)`. Without a grace the start is refused with
+`foreach.sequence.entry` and a message naming the setting, before anything is written. Pause, step,
+breakpoints and a paused start are refused with `foreach.sequence.control` (unproven at the barrier); the
+refusals are `WorkflowExecutionRefusedException` (an `ArgumentException` subtype carrying the issue), which
+Studio's run endpoints and run dialog now show instead of the generic invalid-definition text. Studio reads
+`WorkflowStudio:SequenceAbandonGrace` (seconds, unset by default). Checkpoint, resume, child and public
+controlled runner entries stay refused. Studio still does not author the marker or play back per pass.
+Increment 3 (Studio authoring) is not started.
 
 **Progress:** ordinary execution and the private iterator proof now share the
 same serialized event writer for event construction, accepted sequence

@@ -151,9 +151,10 @@ public sealed class LocalWorkflowRuntime(IWorkflowRunStore journal, ILogger<Loca
         ArgumentNullException.ThrowIfNull(revision);
         ArgumentNullException.ThrowIfNull(input);
         if (input.Length > 16_384) throw new ArgumentException("Input exceeds 16,384 characters.", nameof(input));
-        // Decision 0070 (inline Sequence in For Each): every service run is controlled (pause, step, breakpoints), which the narrow slice does not
-        // support, so refuse by name before anything is admitted or written.
-        WorkflowValidator.ThrowIfExecutionRefused(revision.Definition, ForEachSequenceEntry.Controlled, sequenceDrainOptions?.AbandonGrace);
+        // Decision 0070 (inline Sequence in For Each, increment 2c): the service entry runs a marked definition only with a nonzero host abandon
+        // grace, and never paused (pause, step and breakpoints are unproven for the barrier). Refuse by name before anything is admitted or written.
+        WorkflowValidator.ThrowIfExecutionRefused(revision.Definition, ForEachSequenceEntry.Service, sequenceDrainOptions?.AbandonGrace);
+        if (startPaused) WorkflowValidator.ThrowIfControlRefused(revision.Definition);
         var resolved = WorkflowParameters.Resolve(revision.Definition, parameters);
         // An over-bound wait is rejected at admission, never clamped (Decision 0081).
         if (waitOptions.Check(revision.Definition) is { IsEmpty: false } waitIssues)
@@ -229,10 +230,10 @@ public sealed class LocalWorkflowRuntime(IWorkflowRunStore journal, ILogger<Loca
     public Task<IReadOnlyList<RunSnapshot>> ListRunsAsync() => Task.FromResult(journal.List());
     public Task<ReadableRunList> ListReadableRunsAsync() => Task.FromResult(journal.ListReadable());
 
-    public Task PauseRunAsync(Guid runId) { RequireOwnedRun(runId).RequestPause(); return Task.CompletedTask; }
+    public Task PauseRunAsync(Guid runId) { RequireControllableRun(runId).RequestPause(); return Task.CompletedTask; }
     public Task ResumeRunAsync(Guid runId) { RequireOwnedRun(runId).Resume(); return Task.CompletedTask; }
-    public Task SetBreakpointsAsync(Guid runId, IReadOnlyCollection<string> nodeIds) { RequireOwnedRun(runId).SetBreakpoints(nodeIds); return Task.CompletedTask; }
-    public Task StepRunAsync(Guid runId) { RequireOwnedRun(runId).Step(); return Task.CompletedTask; }
+    public Task SetBreakpointsAsync(Guid runId, IReadOnlyCollection<string> nodeIds) { RequireControllableRun(runId).SetBreakpoints(nodeIds); return Task.CompletedTask; }
+    public Task StepRunAsync(Guid runId) { RequireControllableRun(runId).Step(); return Task.CompletedTask; }
     public Task CancelRunAsync(Guid runId)
     {
         if (ownedRuns.TryGetValue(runId, out var run)) run.Cancel();
@@ -296,6 +297,14 @@ public sealed class LocalWorkflowRuntime(IWorkflowRunStore journal, ILogger<Loca
         return true; // A retry acknowledges the original record and actor, including after terminal cleanup.
     }
 
+    /// <summary>The owned run for pause, step or breakpoints; a marked inline For Each Sequence run refuses these by name (Decision 0070, 2c).</summary>
+    private ControlledRun RequireControllableRun(Guid id)
+    {
+        var control = RequireOwnedRun(id);
+        WorkflowValidator.ThrowIfControlRefused(control.Definition);
+        return control;
+    }
+
     private ControlledRun RequireOwnedRun(Guid id)
     {
         if (ownedRuns.TryGetValue(id, out var control)) return control;
@@ -354,7 +363,7 @@ public sealed class LocalWorkflowRuntime(IWorkflowRunStore journal, ILogger<Loca
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, request.Control.Cancellation.Token);
         try
         {
-            await new WorkflowRunner(tools, agents, collaborationOptions) { Clock = clock, SequenceAbandonGrace = sequenceDrainOptions?.AbandonGrace }
+            await new WorkflowRunner(tools, agents, collaborationOptions) { Clock = clock, SequenceAbandonGrace = sequenceDrainOptions?.AbandonGrace, ServiceEntry = true }
                 .ExecuteControlledWithParametersAsync(request.RunId, request.Revision, request.Input,
                 request.Parameters, request.Control.RecordAsync, request.Control, linked.Token);
         }

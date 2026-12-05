@@ -19,6 +19,25 @@ public static class StudioApprovalPayloadSetting
 }
 
 /// <summary>
+/// Host setting for the Sequence abandon grace (Decision 0070): <c>WorkflowStudio:SequenceAbandonGrace</c> in seconds (environment
+/// <c>WorkflowStudio__SequenceAbandonGrace</c>). Unset by default, which keeps every run that does not need it unchanged and refuses a
+/// marked inline For Each Sequence workflow at start with <c>foreach.sequence.entry</c>. A set value must be positive, finite and at most
+/// 24 hours (an invalid value stops Studio at startup). It applies host-wide: workflow authors and run input cannot change it, and a
+/// root Sequence also uses it to bound how long it waits for in-flight outputs after a failure or cancellation.
+/// </summary>
+public static class StudioSequenceDrainSetting
+{
+    public const string Key = "WorkflowStudio:SequenceAbandonGrace";
+
+    public static SequenceDrainOptions FromConfiguration(IConfiguration configuration) =>
+        new(configuration.GetValue<double?>(Key) is { } seconds
+            ? double.IsFinite(seconds) && seconds <= SequenceDrainOptions.MaximumAbandonGrace.TotalSeconds
+                ? TimeSpan.FromSeconds(seconds)
+                : throw new InvalidOperationException($"{Key} must be a finite number of seconds no larger than {SequenceDrainOptions.MaximumAbandonGrace.TotalSeconds:0}.")
+            : null);
+}
+
+/// <summary>
 /// <c>GET /api/runs/{id}/approvals/{requestId}/payload</c>: the exact input of the one live pending protected request, read from
 /// the process that holds it. It sits behind Studio's development loopback containment, the same as the decision route; that is
 /// development containment, not production authentication, and nothing here is a production control. Every response, including

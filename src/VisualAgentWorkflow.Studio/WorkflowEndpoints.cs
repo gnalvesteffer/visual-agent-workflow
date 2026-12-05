@@ -10,6 +10,13 @@ public sealed record BreakpointRequest(IReadOnlyCollection<string>? NodeIds);
 
 public static class WorkflowEndpoints
 {
+    /// <summary>A named run refusal (Decision 0070) is the caller's actionable error, not a server fault.</summary>
+    private static async ValueTask<object?> RefusalAsBadRequest(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    {
+        try { return await next(context); }
+        catch (WorkflowExecutionRefusedException refusal) { return Results.BadRequest(new { error = refusal.Message, code = refusal.Issue.Code }); }
+    }
+
     internal static IResult AdmissionError(WorkflowAdmissionException admission)
     {
         var issues = admission.Report.Issues.Select(issue => new
@@ -96,7 +103,7 @@ public static class WorkflowEndpoints
                     ? await ((IPublishedWorkflowRunControl)client).StartPublishedPausedRunAsync(revisionId, request.Input)
                     : await client.StartPublishedRunAsync(revisionId, request.Input);
             return Results.Accepted($"/api/runs/{run.Header.RunId}", new { runId = run.Header.RunId });
-        });
+        }).AddEndpointFilter(RefusalAsBadRequest);
         group.MapPost("/revisions/{revisionId:guid}/runs", async (Guid revisionId, PublishedRunRequest request, IPublishedWorkflowClient client) =>
         {
             if (request.Input is null) return Results.BadRequest();
@@ -110,7 +117,7 @@ public static class WorkflowEndpoints
                     ? await ((IPublishedWorkflowRunControl)client).StartPublishedPausedRunAsync(revisionId, request.Input)
                     : await client.StartPublishedRunAsync(revisionId, request.Input);
             return Results.Accepted($"/api/runs/{run.Header.RunId}", run);
-        });
+        }).AddEndpointFilter(RefusalAsBadRequest);
 
         // Create a new workflow from template or empty graph
         group.MapPost("/workflows", async (CreateWorkflowRequest request, IWorkflowCatalog catalog) =>
@@ -285,6 +292,7 @@ public static class WorkflowEndpoints
                 await control.PauseRunAsync(runId);
                 return Results.Accepted($"/api/runs/{runId}");
             }
+            catch (WorkflowExecutionRefusedException refusal) { return Results.Conflict(new { error = refusal.Message, code = refusal.Issue.Code }); }
             catch (KeyNotFoundException)
             {
                 return Results.NotFound(new { error = "Run not found." });
@@ -320,6 +328,7 @@ public static class WorkflowEndpoints
                 await control.SetBreakpointsAsync(runId, request.NodeIds);
                 return Results.Accepted($"/api/runs/{runId}");
             }
+            catch (WorkflowExecutionRefusedException refusal) { return Results.Conflict(new { error = refusal.Message, code = refusal.Issue.Code }); }
             catch (ArgumentException error) { return Results.BadRequest(new { error = error.Message }); }
             catch (KeyNotFoundException) { return Results.NotFound(new { error = "Run not found." }); }
             catch (WorkflowRunControlException) { return Results.Conflict(new { error = "This runtime no longer owns an active continuation for that run." }); }
@@ -332,6 +341,7 @@ public static class WorkflowEndpoints
                 await control.StepRunAsync(runId);
                 return Results.Accepted($"/api/runs/{runId}");
             }
+            catch (WorkflowExecutionRefusedException refusal) { return Results.Conflict(new { error = refusal.Message, code = refusal.Issue.Code }); }
             catch (KeyNotFoundException) { return Results.NotFound(new { error = "Run not found." }); }
             catch (WorkflowRunControlException) { return Results.Conflict(new { error = "This runtime no longer owns an active continuation for that run." }); }
             catch (InvalidOperationException error) { return Results.Conflict(new { error = error.Message }); }

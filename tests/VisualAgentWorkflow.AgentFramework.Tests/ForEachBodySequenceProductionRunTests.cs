@@ -615,10 +615,10 @@ public sealed class ForEachBodySequenceProductionRunTests
         var runner = zero ? new WorkflowRunner(null, null) { SequenceAbandonGrace = TimeSpan.Zero } : new WorkflowRunner(null, null);
         var revision = WorkflowRevision.Create(Marked(), "author");
 
-        var error = await Assert.ThrowsAsync<ArgumentException>(() => runner.ExecuteAsync(Guid.NewGuid(), revision, "in", Count));
+        var error = await Assert.ThrowsAnyAsync<ArgumentException>(() => runner.ExecuteAsync(Guid.NewGuid(), revision, "in", Count));
         Assert.Contains(Code, error.Message);
         Assert.Contains("nonzero abandon grace is required", error.Message);
-        Assert.Contains(Code, (await Assert.ThrowsAsync<ArgumentException>(() => runner.ExecuteWithOutcomeAsync(Guid.NewGuid(), revision, "in", null, Count))).Message);
+        Assert.Contains(Code, (await Assert.ThrowsAnyAsync<ArgumentException>(() => runner.ExecuteWithOutcomeAsync(Guid.NewGuid(), revision, "in", null, Count))).Message);
         Assert.Equal(0, events);
     }
 
@@ -629,7 +629,7 @@ public sealed class ForEachBodySequenceProductionRunTests
         ValueTask Count(ExecutionEvent _) { events++; return ValueTask.CompletedTask; }
         var revision = WorkflowRevision.Create(Marked(), "author");
 
-        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+        var error = await Assert.ThrowsAnyAsync<ArgumentException>(() =>
             Runner(RealAgents(new ScriptedModel((item, _) => Text(item)))).ExecuteControlledAsync(Guid.NewGuid(), revision, "in", Count, new NoGate()));
 
         Assert.Contains(Code, error.Message);
@@ -646,7 +646,7 @@ public sealed class ForEachBodySequenceProductionRunTests
     public async Task Checkpoint_admission_and_a_checkpointed_run_refuse_by_name_ahead_of_the_pure_node_allowlist()
     {
         var definition = Marked();
-        var error = Assert.Throws<ArgumentException>(() => WorkflowRunner.ValidateCheckpointGraph(definition,
+        var error = Assert.ThrowsAny<ArgumentException>(() => WorkflowRunner.ValidateCheckpointGraph(definition,
             allowLoopCheckpointRecovery: true, allowForEachCheckpointRecovery: true));
         Assert.Contains(Code, error.Message);
         Assert.Contains("checkpoint runs", error.Message, StringComparison.OrdinalIgnoreCase);
@@ -654,7 +654,7 @@ public sealed class ForEachBodySequenceProductionRunTests
         Assert.DoesNotContain("deterministic", error.Message);
 
         var revision = WorkflowRevision.Create(definition, "author");
-        var runnerError = await Assert.ThrowsAsync<ArgumentException>(() => Runner(null!).ExecuteCheckpointedAsync(Guid.NewGuid(), revision, "in",
+        var runnerError = await Assert.ThrowsAnyAsync<ArgumentException>(() => Runner(null!).ExecuteCheckpointedAsync(Guid.NewGuid(), revision, "in",
             _ => ValueTask.CompletedTask, new NoCheckpointSink()));
         Assert.Contains(Code, runnerError.Message);
     }
@@ -676,7 +676,7 @@ public sealed class ForEachBodySequenceProductionRunTests
         ValueTask Count(ExecutionEvent _) { events++; return ValueTask.CompletedTask; }
         var revision = WorkflowRevision.Create(parent, "parent");
 
-        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+        var error = await Assert.ThrowsAnyAsync<ArgumentException>(() =>
             Runner(RealAgents(new ScriptedModel((item, _) => Text(item)))).ExecuteAsync(Guid.NewGuid(), revision, "in", Count));
 
         Assert.Contains(Code, error.Message);
@@ -693,9 +693,9 @@ public sealed class ForEachBodySequenceProductionRunTests
         var revision = WorkflowRevision.Create(Marked(), "author");
         var runner = Runner(RealAgents(new ScriptedModel((item, _) => Text(item))));
 
-        Assert.Contains(Code, (await Assert.ThrowsAsync<ArgumentException>(() =>
+        Assert.Contains(Code, (await Assert.ThrowsAnyAsync<ArgumentException>(() =>
             runner.ExecuteBodyLocalSequenceBarrierProofAsync(Guid.NewGuid(), revision, "in", _ => ValueTask.CompletedTask))).Message);
-        Assert.Contains(Code, (await Assert.ThrowsAsync<ArgumentException>(() =>
+        Assert.Contains(Code, (await Assert.ThrowsAnyAsync<ArgumentException>(() =>
             runner.ExecuteWithProductionDispatchAdmissionProofAsync(Guid.NewGuid(), revision, "in", _ => { },
                 _ => ValueTask.CompletedTask, sequencePassScopeId: "each/1"))).Message);
     }

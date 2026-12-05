@@ -97,6 +97,8 @@ else if (runStoreKind != "file") throw new InvalidOperationException("RunStore m
 // EXPERIMENTAL and off by default (Decision 0075): the default Studio run keeps today's plaintext approval request.
 var approvalPayloadOptions = StudioApprovalPayloadSetting.FromConfiguration(builder.Configuration);
 builder.Services.AddSingleton(approvalPayloadOptions);
+// Decision 0070: the abandon grace is host-owned and unset by default, so a marked inline For Each Sequence workflow is refused at start until set.
+builder.Services.AddSingleton(StudioSequenceDrainSetting.FromConfiguration(builder.Configuration));
 builder.Services.AddLocalWorkflowRuntime(Path.Combine(studioDataDirectory, "runs"));
 builder.Services.AddScoped<IWorkflowCatalog>(services => services.GetRequiredService<StudioProjectWorkspace>().Catalog);
 builder.Services.AddScoped<PublishedWorkflowClient>(services => (PublishedWorkflowClient)services.GetRequiredService<StudioProjectWorkspace>().Client);
@@ -354,6 +356,7 @@ app.MapPost("/api/runs", async (StartRunRequest request, IWorkflowClient client)
         return Results.Accepted($"/api/runs/{snapshot.Header.RunId}", snapshot);
     }
     catch (WorkflowAdmissionException admission) { return WorkflowEndpoints.AdmissionError(admission); }
+    catch (WorkflowExecutionRefusedException refusal) { return Results.BadRequest(new { error = refusal.Message, code = refusal.Issue.Code }); }
     catch (Exception error) when (error is ArgumentException or JsonException)
     {
         return Results.BadRequest(new { error = "Invalid workflow definition or input. Only validated string workflows are supported." });

@@ -20,6 +20,8 @@ internal sealed class ControlledRun(IWorkflowRunStore journal, RunHeader header,
     private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
     private readonly WorkflowWaitOptions waits = waitOptions ?? WorkflowWaitOptions.Default;
     /// <summary>True while this run counts toward the host's waiting-run cap (its definition contains a Wait node).</summary>
+    /// <summary>The definition this run executes.</summary>
+    public WorkflowDefinition Definition => header.Definition;
     public bool HoldsWaitCapacity { get; } = WorkflowWaitOptions.ContainsWait(header.Definition);
     /// <summary>
     /// Pending waits keyed by waitId, each with its own settle action. Guarded by <see cref="gate"/>. A settle action removes

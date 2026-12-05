@@ -59,6 +59,12 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
     /// </summary>
     internal TimeSpan? SequenceAbandonGrace { get; init; }
 
+    /// <summary>
+    /// Set only by <c>LocalWorkflowRuntime</c>: its gated run is the service entry, which may run an inline For Each Sequence (it refuses
+    /// pause, step and breakpoints for such a run itself). Every other gated run stays a refused controlled entry (Decision 0070, 2c).
+    /// </summary>
+    internal bool ServiceEntry { get; init; }
+
     public async Task<string> ExecuteAsync(Guid runId, WorkflowRevision revision, string input,
         Func<ExecutionEvent, ValueTask> record, CancellationToken cancellationToken = default) =>
         (await ExecuteCoreAsync(runId, revision, input, null, record, null, cancellationToken)).Output ?? string.Empty;
@@ -393,7 +399,7 @@ public sealed partial class WorkflowRunner(INodeToolBroker? tools = null, IAgent
         WorkflowValidator.ThrowIfExecutionRefused(revision.Definition,
             !workflowPath.IsDefaultOrEmpty ? ForEachSequenceEntry.ChildCall
             : internalProofEntry ? ForEachSequenceEntry.Nested
-            : gate is not null ? ForEachSequenceEntry.Controlled
+            : gate is not null ? ServiceEntry ? ForEachSequenceEntry.Service : ForEachSequenceEntry.Controlled
             : ForEachSequenceEntry.Ordinary, SequenceAbandonGrace);
         // A marked definition runs the body-local barrier on the ordinary dispatcher. Hung or token-ignoring work is a deliberate
         // production outcome here (the grace abandons it and the run ends outcome-unknown), so outcome-unknown is always allowed.

@@ -135,29 +135,61 @@ public sealed class ForEachBodySequenceMarkerPersistenceTests
         return root.ToJsonString();
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task The_local_workflow_runtime_service_refuses_a_marked_revision_by_name_before_anything_is_written(bool withGrace)
+    [Fact]
+    public async Task The_local_workflow_runtime_service_without_a_host_grace_refuses_a_marked_revision_with_guidance_before_anything_is_written()
     {
-        // Decision 0070 increment 2: every service run is controlled (pause, step, breakpoints), which the narrow slice does not support, so the
-        // service refuses even with a nonzero host abandon grace, before it admits or writes anything.
+        // Decision 0070 increment 2c: the service entry needs a nonzero host abandon grace. Without one every start path refuses by name,
+        // with the message telling the host how to set it, before anything is admitted or written.
         var directory = TempDirectory();
         try
         {
             var store = new FileRunJournal(directory);
-            using var runtime = withGrace
-                ? new LocalWorkflowRuntime(store, Microsoft.Extensions.Logging.Abstractions.NullLogger<LocalWorkflowRuntime>.Instance, null, null, null, null,
-                    new SequenceDrainOptions(TimeSpan.FromSeconds(1)))
-                : new LocalWorkflowRuntime(store, Microsoft.Extensions.Logging.Abstractions.NullLogger<LocalWorkflowRuntime>.Instance);
+            using var runtime = new LocalWorkflowRuntime(store, Microsoft.Extensions.Logging.Abstractions.NullLogger<LocalWorkflowRuntime>.Instance);
             var revision = WorkflowRevision.Create(Marked(), "author");
 
-            var error = await Assert.ThrowsAsync<ArgumentException>(() => runtime.StartRevisionAsync(revision, "input"));
-            var paused = await Assert.ThrowsAsync<ArgumentException>(() => runtime.StartRevisionPausedAsync(revision, "input"));
+            var error = await Assert.ThrowsAsync<WorkflowExecutionRefusedException>(() => runtime.StartRevisionAsync(revision, "input"));
+            var paused = await Assert.ThrowsAsync<WorkflowExecutionRefusedException>(() => runtime.StartRevisionPausedAsync(revision, "input"));
+            var withParameters = await Assert.ThrowsAsync<WorkflowExecutionRefusedException>(() => runtime.StartRevisionWithParametersAsync(revision, "input", null));
+            var context = await Assert.ThrowsAsync<WorkflowExecutionRefusedException>(() =>
+                runtime.StartRevisionWithStartContextAsync(revision, "input", null, null));
+            var direct = await Assert.ThrowsAsync<WorkflowExecutionRefusedException>(() => runtime.StartRunAsync(Marked(), "input"));
 
-            Assert.Contains("foreach.sequence.entry", error.Message);
-            Assert.Contains("controlled runs", error.Message, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("foreach.sequence.entry", paused.Message);
+            foreach (var refusal in new[] { error, paused, withParameters, context, direct })
+            {
+                Assert.Equal("foreach.sequence.entry", refusal.Issue.Code);
+                Assert.Contains("foreach.sequence.entry", refusal.Message);
+                Assert.Contains("nonzero abandon grace", refusal.Message);
+                Assert.Contains("SequenceDrainOptions", refusal.Message);
+                Assert.Contains("WorkflowStudio:SequenceAbandonGrace", refusal.Message);
+            }
+            Assert.Empty(store.List());
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task The_local_workflow_runtime_service_with_a_host_grace_refuses_a_paused_start_by_name_before_anything_is_written()
+    {
+        var directory = TempDirectory();
+        try
+        {
+            var store = new FileRunJournal(directory);
+            using var runtime = new LocalWorkflowRuntime(store, Microsoft.Extensions.Logging.Abstractions.NullLogger<LocalWorkflowRuntime>.Instance,
+                null, null, null, null, new SequenceDrainOptions(TimeSpan.FromSeconds(1)));
+            var revision = WorkflowRevision.Create(Marked(), "author");
+
+            var paused = await Assert.ThrowsAsync<WorkflowExecutionRefusedException>(() => runtime.StartRevisionPausedAsync(revision, "input"));
+            var pausedDirect = await Assert.ThrowsAsync<WorkflowExecutionRefusedException>(() => runtime.StartPausedRunAsync(Marked(), "input"));
+            var pausedParameters = await Assert.ThrowsAsync<WorkflowExecutionRefusedException>(() => runtime.StartRevisionWithParametersAsync(revision, "input", null, startPaused: true));
+
+            foreach (var refusal in new[] { paused, pausedDirect, pausedParameters })
+            {
+                Assert.Equal("foreach.sequence.control", refusal.Issue.Code);
+                Assert.Contains("starting paused", refusal.Message);
+            }
             Assert.Empty(store.List());
         }
         finally

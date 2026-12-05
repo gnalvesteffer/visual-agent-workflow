@@ -5,7 +5,8 @@ namespace VisualAgentWorkflow.Core;
 /// <summary>
 /// Decision 0070, inline Sequence in For Each: the persisted marker (<see cref="NodeDefinition.ForEach"/>), the marker-keyed validation
 /// carve-out (increment 1) and the run-entry rules (increment 2). A marked For Each admits exactly one body-local Sequence barrier.
-/// <see cref="ExecutionRefusal"/> names which entries may run it: only the ordinary top-level runner entry with a nonzero abandon grace.
+/// <see cref="ExecutionRefusal"/> names which entries may run it: the ordinary top-level runner entry and the local service entry, each
+/// with a nonzero abandon grace.
 /// </summary>
 internal static class ForEachBodySequence
 {
@@ -16,6 +17,11 @@ internal static class ForEachBodySequence
     public const string RouteCode = "foreach.sequence.route";
     public const string ShapeCode = "foreach.sequence.shape";
     public const string EntryCode = "foreach.sequence.entry";
+    /// <summary>Pause, step and breakpoint controls are refused for a marked run (the barrier's pause behaviour is unproven).</summary>
+    public const string ControlCode = "foreach.sequence.control";
+
+    private const string GraceAdvice = " The host must supply a nonzero abandon grace: register SequenceDrainOptions with an AbandonGrace before AddLocalWorkflowRuntime " +
+        "(Studio: set WorkflowStudio:SequenceAbandonGrace, in seconds).";
 
     private const string PinnedChildAdvice = " Put the per-item work in a pinned child workflow to run it elsewhere.";
 
@@ -46,7 +52,7 @@ internal static class ForEachBodySequence
 
     /// <summary>
     /// The run-time refusal for a definition carrying the marker, or null when this entry may run it. Only
-    /// <see cref="ForEachSequenceEntry.Ordinary"/> with a nonzero <paramref name="abandonGrace"/> runs a marked definition; every other
+    /// <see cref="ForEachSequenceEntry.Ordinary"/> and <see cref="ForEachSequenceEntry.Service"/> with a nonzero <paramref name="abandonGrace"/> run a marked definition; every other
     /// entry is refused with its own named reason (Decision 0070, increment 2 entry rules).
     /// </summary>
     public static ValidationIssue? ExecutionRefusal(WorkflowDefinition definition, ForEachSequenceEntry entry, TimeSpan? abandonGrace)
@@ -68,8 +74,21 @@ internal static class ForEachBodySequence
             ForEachSequenceEntry.Nested => "only a top-level run on the ordinary dispatcher can run an inline For Each Sequence",
             _ => abandonGrace is { } grace && grace > TimeSpan.Zero ? null : "a nonzero abandon grace is required to run an inline For Each Sequence (a hung executor would otherwise hang the run)"
         };
+        var runsHere = entry is ForEachSequenceEntry.Ordinary or ForEachSequenceEntry.Service;
         return reason is null ? null : new(EntryCode, path, $"{char.ToUpperInvariant(reason[0])}{reason[1..]}." +
-            (entry == ForEachSequenceEntry.Ordinary ? "" : PinnedChildAdvice));
+            (runsHere ? GraceAdvice : PinnedChildAdvice));
+    }
+
+    /// <summary>
+    /// The refusal for pausing, stepping or setting breakpoints on a marked run (or starting one paused), or null for an unmarked
+    /// definition. The barrier holds a pass open across several Sequence routes and no test shows a pause at a node boundary inside it
+    /// resumes or steps correctly, so the controls are refused rather than offered unproven. Cancel is unaffected.
+    /// </summary>
+    public static ValidationIssue? ControlRefusal(WorkflowDefinition definition)
+    {
+        var (nodeId, _) = definition.Nodes.FirstOrDefault(pair => pair.Value?.ForEach is not null);
+        return nodeId is null ? null : new(ControlCode, $"nodes.{nodeId}.forEach",
+            "Pause, step, breakpoints and starting paused are not supported for an inline For Each Sequence; start the run normally and cancel it if needed.");
     }
 
     /// <summary>Member checks that hold on every schema: the value, the node type and the schema family.</summary>
@@ -151,8 +170,13 @@ public enum ForEachSequenceEntry
 {
     /// <summary>The public ordinary runner entry at the top level of a run. The only entry that may run a marked definition, and only with a nonzero abandon grace.</summary>
     Ordinary,
-    /// <summary>A controlled run (gate, pause, step), including the local workflow runtime service.</summary>
+    /// <summary>A controlled run (gate, pause, step) started through a public controlled runner method. Refused: pause and step are unproven for the barrier.</summary>
     Controlled,
+    /// <summary>
+    /// The local workflow runtime service (<c>LocalWorkflowRuntime</c>, so Studio and hosted runs). It drives the runner through a gate like a
+    /// controlled run but refuses pause, step and breakpoints for a marked definition itself, so it may run one with a nonzero abandon grace.
+    /// </summary>
+    Service,
     /// <summary>A checkpointed run.</summary>
     Checkpoint,
     /// <summary>A resumed run.</summary>
